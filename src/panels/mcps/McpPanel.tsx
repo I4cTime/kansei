@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
-import { Braces, ChevronDown, ChevronRight, Eye, EyeOff, FileText, HeartPulse, Plus, Trash } from "lucide-react";
+import { Braces, ChevronDown, ChevronRight, Eye, EyeOff, FileText, HeartPulse, Plus, Puzzle, Trash } from "lucide-react";
 import { mcp, type McpExtras, type McpServer } from "../../lib/ipc";
 import { Badge, Button, Field, IconButton, Select, TextArea, TextInput, cx } from "../ui";
 import { CodeEditor } from "../shared/CodeEditor";
@@ -12,6 +12,7 @@ import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
 import { refreshProject } from "../../app/project";
 import { checkAll, checkingAtom, connectorTarget, healthKey, pluginTarget } from "./health";
 import { CheckButton, CheckingBadge, HealthDetail, HealthDot } from "./HealthBits";
+import { showPlugin } from "../plugins/state";
 import { configFromForm, emptyForm, formFromConfig, shortVersion, summaryOf, targetOf, transportOf, type McpForm } from "./model";
 
 /** Same key as the health results (health.ts healthKey). */
@@ -286,6 +287,7 @@ function ExtrasGroups({ data, home }: { data: McpExtras | null; home: string | u
                         title={`Open ${tildify(p.file, home)} (read only)`}
                         onClick={() => openEditor({ path: p.file, title: `${p.plugin} .mcp.json`, readOnly: true, note: "Installed by the plugin. Claude Code manages this file; Kansei only shows it." })}
                       />
+                      {p.marketplace && <IconButton icon={Puzzle} title={`Show ${p.plugin} in Plugins`} onClick={() => showPlugin(`${p.plugin}@${p.marketplace}`)} />}
                     </>
                   }
                 />

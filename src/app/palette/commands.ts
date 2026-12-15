@@ -171,11 +171,11 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
 
 /** "Open <label>" per panel in nav order (hint: its shortcut), then Toggle sidebar and Open (or Close) scratchpad. */
 export function panelCommands(panels: { id: string; label: string }[], act: PaletteActions, scratchOpen = false): Command[] {
-  const out: Command[] = panels.map((p, i) => ({
+  const out: Command[] = panels.map((p) => ({
     id: `panel:${p.id}`,
     group: "Panels",
     title: `Open ${p.label}`,
-    hint: panelShortcut(p.id, i) ?? undefined,
+    hint: panelShortcut(p.id) ?? undefined,
     keywords: [p.label],
     run: () => act.openPanel(p.id),
   }));

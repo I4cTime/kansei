@@ -31,11 +31,6 @@ function run(a: ShortcutAction) {
     case "toggleSidebar":
       setPrefs({ sidebarCollapsed: !store.get(prefsAtom).sidebarCollapsed });
       return;
-    case "section": {
-      const panel = PANELS[a.index];
-      if (panel) setPrefs({ sidebarSection: panel.id, sidebarCollapsed: false });
-      return;
-    }
     case "panel":
       if (PANELS.some((p) => p.id === a.id)) setPrefs({ sidebarSection: a.id, sidebarCollapsed: false });
       return;

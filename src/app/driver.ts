@@ -4,7 +4,7 @@
 // helpers below and the JSON result is handed back through driver_result.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { activity as activityIpc, hookEvents as hookEventsIpc, pty, files, memory, mcp, projects as projectsIpc, sessions as sessionsIpc, project as projectIpc, workspace as workspaceIpc, board as boardIpc, schedule as scheduleIpc } from "../lib/ipc";
+import { activity as activityIpc, hookEvents as hookEventsIpc, pty, files, memory, mcp, plugins as pluginsIpc, projects as projectsIpc, sessions as sessionsIpc, project as projectIpc, workspace as workspaceIpc, board as boardIpc, schedule as scheduleIpc } from "../lib/ipc";
 import { projectAtom, refreshProject } from "./project";
 import * as terminals from "./terminals";
 import * as tabs from "./tabs";
@@ -52,6 +52,8 @@ import { openContextSheet } from "../panels/context/ContextSheet";
 import * as contextModel from "../panels/context/model";
 import { closeFind, findAtom, findSnapshot, findStep, findTargetKey, openFind, setFindFlag, setFindQuery } from "./findState";
 import { counterText as findCounterText, matchColors as findMatchColors, queryError as findQueryError } from "./find";
+import * as pluginsModel from "../panels/plugins/model";
+import { focusAtom as pluginsFocusAtom, loadPlugins, reportAtom as pluginsReportAtom, setEnabled as pluginsSetEnabled, showPlugin } from "../panels/plugins/state";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -76,7 +78,7 @@ export function installDriver() {
     dismissOverlay,
     invoke,
     listen,
-    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
+    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, plugins: pluginsIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
     /**
      * Board atoms and pure helpers (boardConfigAtom, snapshotAtom, ghStatusAtom, laneGroups, areaProject...) and its
      * actions (configureBoard, disconnectBoard, refreshBoard, setItemField: writes to GitHub).
@@ -394,6 +396,13 @@ export function installDriver() {
       queryError: findQueryError,
       matchColors: findMatchColors,
     },
+    /**
+     * Plugins: load(project?) runs plugins_list and stores it in reportAtom; show(id) opens the panel on a plugin
+     * (focusAtom); setEnabled(path, id, true | false | null) writes enabledPlugins in that settings file (null
+     * removes the entry), so point it at a throwaway project's settings in live checks; model is the pure helpers
+     * (groupByMarketplace, searchPlugins, switchState, applyEnabled, cliCommand, contentSummary, sourceLabel).
+     */
+    plugins: { load: loadPlugins, show: showPlugin, setEnabled: pluginsSetEnabled, reportAtom: pluginsReportAtom, focusAtom: pluginsFocusAtom, model: pluginsModel },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {
       const el = document.querySelector<HTMLElement>(sel);

@@ -27,6 +27,24 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Plugins panel** (2026-12-14). A new sidebar panel after Skills lists the
+  installed Claude Code plugins (`~/.claude/plugins/installed_plugins.json`)
+  grouped by marketplace, with a search box over names, descriptions and
+  everything a plugin adds. Each row shows its version, what it contributes
+  (skills, commands, agents, hook events, MCP and LSP servers, output styles,
+  workflows, themes, monitors, executables) and an enabled switch; the detail
+  lists every item with its `/plugin:name` form, opens skills, commands and
+  agents read only in the editor, and says which settings file decides the
+  state. The switch writes `enabledPlugins` in `~/.claude/settings.json`, or
+  in the project's `.claude/settings.json` or `.claude/settings.local.json`,
+  keeping every other key, and warns when a higher-precedence file overrides
+  it. Install, update and uninstall stay with the CLI: the panel shows the
+  exact `claude plugin` command with a copy button and never runs it. A
+  read-only Marketplaces list shows each marketplace's source, and ids enabled
+  in a settings file but not installed get their install command. Missing or
+  malformed manifests are listed with a note. The MCPs panel's plugin servers
+  get "Show in Plugins". Ctrl+Shift+1..9,0 are now bound to their panels by
+  id, so Workflows keeps Ctrl+Shift+0; Plugins has no key of its own.
 - **Model breakdown** (2026-12-14). See which model did the work. The
   Calendar's Usage block gets a Models block for the day, the visible week or
   month, or the last 14 days: per model the input, cache write, cache read

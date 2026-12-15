@@ -117,22 +117,23 @@ describe("tabCommands", () => {
 describe("panelCommands", () => {
   it("opens each panel with its shortcut as the hint, then Toggle sidebar and the scratchpad", () => {
     const a = act();
-    const panels = ["projects", "board", "calendar", "sessions", "memory", "rules", "mcps", "agents", "skills", "workflows", "hooks", "settings"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
+    const panels = ["projects", "board", "calendar", "sessions", "memory", "rules", "mcps", "agents", "skills", "plugins", "workflows", "hooks", "settings"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
     const list = panelCommands(panels, a);
-    expect(list).toHaveLength(14);
+    expect(list).toHaveLength(15);
     expect(list[0]).toMatchObject({ id: "panel:projects", title: "Open Projects", hint: "Ctrl+Shift+1" });
-    expect(list[9].hint).toBe("Ctrl+Shift+0");
-    expect(list[10]).toMatchObject({ id: "panel:hooks", hint: "Ctrl+Shift+H" });
-    expect(list[11]).toMatchObject({ id: "panel:settings", title: "Open Settings", hint: "Ctrl+Shift+," });
-    expect(list[12]).toMatchObject({ id: "sidebar:toggle", title: "Toggle sidebar" });
-    void list[11].run();
+    expect(list[9]).toMatchObject({ id: "panel:plugins", title: "Open Plugins", hint: undefined });
+    expect(list[10]).toMatchObject({ id: "panel:workflows", hint: "Ctrl+Shift+0" });
+    expect(list[11]).toMatchObject({ id: "panel:hooks", hint: "Ctrl+Shift+H" });
+    expect(list[12]).toMatchObject({ id: "panel:settings", title: "Open Settings", hint: "Ctrl+Shift+," });
+    expect(list[13]).toMatchObject({ id: "sidebar:toggle", title: "Toggle sidebar" });
     void list[12].run();
+    void list[13].run();
     expect(a.openPanel).toHaveBeenCalledWith("settings");
     expect(a.toggleSidebar).toHaveBeenCalled();
-    expect(list[13]).toMatchObject({ id: "scratch:toggle", title: "Open scratchpad", hint: "Ctrl+Shift+Space" });
-    void list[13].run();
+    expect(list[14]).toMatchObject({ id: "scratch:toggle", title: "Open scratchpad", hint: "Ctrl+Shift+Space" });
+    void list[14].run();
     expect(a.toggleScratch).toHaveBeenCalled();
-    expect(panelCommands(panels, a, true)[13]).toMatchObject({ id: "scratch:toggle", title: "Close scratchpad" });
+    expect(panelCommands(panels, a, true)[14]).toMatchObject({ id: "scratch:toggle", title: "Close scratchpad" });
   });
 });
 

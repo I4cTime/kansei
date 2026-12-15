@@ -22,6 +22,7 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 |  MCPs       |                                                    |
 |  Agents     |                                                    |
 |  Skills     |                                                    |
+|  Plugins    |                                                    |
 |  Workflows  |                                                    |
 |  Hooks      |                                                    |
 |  Settings   |                                                    |
@@ -48,8 +49,8 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 - Ctrl+Shift+N new tab with options (see "Launch options")
 - Ctrl+PageUp / Ctrl+PageDown previous / next tab
 - Ctrl+Shift+B toggle sidebar collapse
-- Ctrl+Shift+1..9 and 0 jump to the first ten sidebar sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills, Workflows; 0 is Workflows)
-- Ctrl+Shift+H opens Hooks, Ctrl+Shift+, (comma) opens Settings (`PANEL_KEYS` in `src/app/shortcuts.ts`; the nav tooltips come from `panelShortcut`)
+- Ctrl+Shift+1..9 and 0 open Projects, Board, Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills, Workflows (0 is Workflows). Since 2026-12-14 the digits are bound to these ids (`DIGIT_PANELS`), not to nav positions, so Plugins (between Skills and Workflows in the nav) did not renumber them
+- Ctrl+Shift+H opens Hooks, Ctrl+Shift+, (comma) opens Settings (`PANEL_KEYS` in `src/app/shortcuts.ts`; the nav tooltips come from `panelShortcut(id)`). Plugins has no key (P is the palette); the palette's "Open Plugins" reaches it
 - Ctrl+Shift+P opens the command palette (see "Command palette")
 - Ctrl+Shift+\ toggles the split terminal (see "Split terminal")
 - Ctrl+Shift+Space toggles the prompt scratchpad (see "Prompt scratchpad")
@@ -166,6 +167,9 @@ claude.ai, not editable here"; "None recorded" when the list is empty) and
 "Built-in". The count next to each editable group's header still counts only
 editable servers. The editor sheet gained `readOnly` (no Save, Ctrl+S ignored).
 The files allowlist needed no change: `~/.claude/**` was already readable.
+Since 2026-12-14 a plugin row whose plugin has a marketplace also has a "Show
+in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
+(see "Plugins").
 
 ## Front-end module ownership
 
@@ -176,6 +180,7 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
   rename tokens.
 - `src/app/**` - shell: layout, sidebar frame + nav, tab rail, terminal, tab
   store, persistence, shortcuts, toasts. (Agent B)
+- `src/panels/plugins/**` - the Plugins panel (see "Plugins"); `src-tauri/src/plugins.rs` its command.
 - `src/panels/**` - the seven panels and the editor sheet. Export
   `PANELS: PanelDef[]` from `src/panels/index.ts`. (Agent C)
 - `src-tauri/**` - Rust. (Agent A)
@@ -3212,3 +3217,166 @@ only, no prices.
 ### Docs
 
 README Sessions and Calendar usage paragraphs, CHANGELOG under Unreleased.
+
+## Plugins (added 2026-12-14)
+
+A sidebar panel, after Skills, listing the installed Claude Code plugins: what
+each adds to a session, whether it is enabled and which settings file decides
+it, with a switch that writes `enabledPlugins`. Until now plugins showed only as
+read-only MCP servers in the MCPs panel.
+
+### What the docs and the files say (checked 2026-12-14)
+
+- Docs: https://code.claude.com/docs/en/plugins (overview, scopes),
+  https://code.claude.com/docs/en/plugins/manifest-reference (plugin.json,
+  standard layout, which keys replace, add to or merge with a default),
+  https://code.claude.com/docs/en/plugins/loading (ids, enabledPlugins sources
+  and precedence, files on disk), https://code.claude.com/docs/en/plugins/cli-reference
+  (`claude plugin install|uninstall|enable|disable|update`, `/reload-plugins`).
+- Id: `<name>@<marketplace>`, the key in `installed_plugins.json` and in
+  `enabledPlugins`. `@inline`, `@skills-dir` and `@synced` are reserved origins
+  (session plugins, `~/.claude/skills` plugins, claude.ai sync); they have no
+  install record and are not listed.
+- Enabled state: `enabledPlugins: { "<id>": true | false }` in a settings file.
+  Sources, lowest precedence first: user `~/.claude/settings.json`, project
+  `<project>/.claude/settings.json` (shared, committed), local
+  `<project>/.claude/settings.local.json` (you, this repo), the `--settings`
+  flag, managed (`/etc/claude-code/managed-settings.json` on Linux). They merge
+  key by key: the highest source that mentions the id wins. With no entry,
+  `defaultEnabled` applies (marketplace entry over plugin.json, default true).
+- On disk: `~/.claude/plugins/installed_plugins.json` (`{ version: 2, plugins:
+  { id: [ { scope, installPath, version, projectPath?, installedAt,
+  lastUpdated } ] } }`), `known_marketplaces.json` (`{ name: { source,
+  installLocation, lastUpdated, autoUpdate? } }`),
+  `cache/<marketplace>/<plugin>/<version>/` (the install path),
+  `marketplaces/<name>/` (clones), `data/<id>/`.
+- Plugin folder (standard layout): `.claude-plugin/plugin.json` (optional),
+  `skills/<name>/SKILL.md`, `commands/*.md`, `agents/**/*.md`,
+  `hooks/hooks.json` (`{ "hooks": { Event: [...] } }`), `.mcp.json`, `.lsp.json`,
+  `output-styles/`, `workflows/*.js`, `themes/*.json`,
+  `monitors/monitors.json`, `bin/`. Manifest keys `commands`, `agents`,
+  `outputStyles`, `workflows`, `experimental.themes`, `experimental.monitors`
+  replace the default folder; `skills` adds to `skills/`; `hooks`,
+  `mcpServers`, `lspServers` merge with the default file. Paths start with
+  `./` and must stay inside the plugin. Without plugin.json a marketplace
+  entry can be the manifest (the official `rust-analyzer-lsp` has no
+  plugin.json; its LSP server is in the entry).
+- A running session picks up an enable or disable done outside `/plugin`
+  after `/reload-plugins` in it, or at its next start.
+
+### Rust (`src-tauri/src/plugins.rs`)
+
+| command | args | returns |
+|---|---|---|
+| `plugins_list` | `{ project?: string }` | `PluginsReport` (see ipc.ts) |
+
+- `project` is the active project's root; `<project>/.claude/settings.json`
+  must pass the files allowlist (read). Without it only user and managed
+  settings are read.
+- `PluginsReport { plugins, missing, marketplaces, installedFile, settings: { user, project, local, managed }, notes }`.
+- `Plugin { id, name, marketplace, namespace, displayName, version,
+  installPath, scope, projectPath, installs, description, author, homepage,
+  license, manifestPath, manifestSource: "plugin" | "marketplace" | "none",
+  defaultEnabled, enabled, enabledBy, states: { user, project, local, managed },
+  contents, notes }`, in installed_plugins.json order. `contents` has
+  `skills`, `commands`, `agents`, `outputStyles`, `workflows`, `themes` as
+  `{ name, description, path }` items (`path` null for an inline command;
+  names and descriptions from the Markdown frontmatter, commands named after
+  their file) and `hooks` (event names), `mcpServers`, `lspServers`,
+  `monitors`, `bin` as names. `namespace` is the manifest `name` (what
+  `/namespace:item` uses), else the id's name. `enabledBy` is null when the
+  default applies.
+- An id with several installs is shown from the install for this project
+  (project or local scope with this `projectPath`), else the user install,
+  else the first; `installs` lists them all.
+- `missing`: ids set `true` in some settings file with no install record
+  (the docs' "enabled in project settings but not installed").
+- `marketplaces`: `known_marketplaces.json` (source type and repo, url, path
+  or package), plus names only declared in some `extraKnownMarketplaces`
+  (`known: false`); `declaredIn` lists the settings files that declare each,
+  `installed` counts its installed plugins.
+- Tolerance: a missing or invalid installed_plugins.json, settings file or
+  known_marketplaces.json is a report note, never an error; a missing or
+  malformed plugin.json is a plugin note and the plugin is still listed from
+  its folder (or its marketplace entry). Paths that escape the plugin or do
+  not exist are noted with the docs' wording (`<key> path escapes plugin
+  directory: <path>`, `<key> path not found: <path>`), as is a manifest key
+  that hides an existing default folder.
+- Reads stay below `~/.claude/plugins` (as written and with symlinks resolved;
+  an install path elsewhere is listed with a note and its files are not read),
+  and inside each plugin's root. The one exception is the marketplace's own
+  `.claude-plugin/marketplace.json` at the `installLocation` recorded in
+  `known_marketplaces.json`, read for the plugin's entry. JSON over 8 MiB is
+  skipped, Markdown is read for 16 KiB of frontmatter, at most 500 items per
+  kind. When the marketplace is a local directory and the entry's source a
+  relative path, a note says Claude Code loads the plugin in place from there
+  (the docs' in-place rule) and that the files listed are the install copy.
+- Never writes, never runs `claude`.
+- Tests (temp homes): every default folder; manifest replace, add and merge
+  rules with inline commands, hooks, MCP and LSP servers, bundles and
+  monitors; escape and missing paths; malformed plugin.json; marketplace
+  entry as the manifest; an install outside the plugins dir; precedence over
+  user, project, local and managed; missing ids; marketplaces; the primary
+  install per project; in-place loading; unreadable files; frontmatter forms;
+  a symlink out of a plugin.
+
+### Panel (`src/panels/plugins/`)
+
+- Registry: `{ id: "plugins", label: "Plugins", icon: Puzzle }` after Skills.
+  No shortcut (see Keyboard); the palette lists "Open Plugins" in the Panels
+  group like every panel.
+- `PluginsPanel.tsx`: the User / project scope switch; in the project scope a
+  second switch picks the file, `settings.json` (shared, the default) or
+  `settings.local.json` (you only; wins over settings.json). A search box
+  (every word must match the id, names, description, author or the name of
+  any contributed item). A muted line names the file the switch writes and
+  says a running session picks the change up after `/reload-plugins` or at its
+  next start. Plugins are grouped by marketplace (sorted, plugins by display
+  name). A row: chevron, display name, version chip (hex cut to 7), install
+  scope chip when not user, description (2 lines), one chip per non-empty
+  kind ("40 skills", "3 hook events"), "from User" / "default" when the value
+  is inherited, a warn chip when a higher source overrides the value shown
+  ("Local: off"), a notes chip; the enabled switch on the right, always
+  visible. The name is muted when sessions here get the plugin off.
+- Detail (click the row or chevron): id, author, license and homepage, the
+  effective state and its deciding file (and each source that sets it),
+  installs with scope, project, version and last update, the folder with an
+  "Open plugin.json" action (read only), then one group per kind: skills,
+  commands and agents (and output styles, workflows, themes) with their
+  invocation (`/ns:skill`, `/ns:command`, `ns:agent`) and description, each
+  opening its file in the editor sheet read only with the note "Installed by
+  a plugin. Claude Code manages this file; Kansei only shows it." (groups
+  over 10 fold to 8 with "Show all n"); hook events, MCP servers ("Show in
+  MCPs"), LSP servers, monitors and executables as chips; the notes; the
+  update and uninstall commands for the install shown, with copy buttons
+  (`--scope` and a `cd <project> &&` prefix for project and local installs);
+  "Clear the <scope> setting" when the selected file has an entry.
+- The switch: `setEnabled(path, id, value)` in `state.ts` re-reads the
+  settings file, applies `applyEnabled` (sets or, with null, removes
+  `enabledPlugins[id]`, every other key kept in order; a non-object
+  `enabledPlugins` is refused) and writes it with the shared `writeJson`
+  (`fs_write_text`, so the files allowlist applies). It shows the value seen
+  from the selected scope: the highest source at or below it, else the
+  default (`switchState`). Then `plugins_list` runs again. Kansei never
+  installs, updates or removes a plugin and never runs `claude plugin`.
+- "Enabled, not installed": each missing id with its install command (project
+  scope with a `cd` when only a project file enables it). "Marketplaces"
+  (collapsible, read only): name, source, installed count, auto-update,
+  "not fetched", the settings files that declare it, last fetch. A footer
+  shows `claude plugin install <name>@<marketplace>` to copy.
+- `model.ts` (pure, `model.test.ts`): `groupByMarketplace`, `searchPlugins`,
+  `switchState`, `applyEnabled`, `contentSummary`, `kindLabel`, `invocation`,
+  `cliCommand`, `shellQuote`, `sourceLabel`. `state.ts`: `reportAtom`,
+  `focusAtom`, `loadPlugins(project)`, `showPlugin(id)`, `setEnabled`.
+- MCPs panel: plugin server rows gain "Show in Plugins" (`showPlugin`).
+- Dev driver: `t.plugins.{load, show, setEnabled, reportAtom, focusAtom,
+  model}` and `t.ipc.plugins`. DOM hooks: `[data-plugin-id]` (with
+  `data-enabled="on|off"`), `[data-plugin-detail]`, `[data-plugin-kind]`,
+  `[data-plugin-missing]`, `[data-plugin-marketplaces]`, `[data-copy-command]`.
+- `src/app/shortcuts.ts`: `DIGIT_PANELS` (ids for Ctrl+Shift+1..9,0);
+  `panelShortcut(id)` no longer takes the nav index; the "section" shortcut
+  action is gone (digits are "panel" actions).
+
+### Docs
+
+README Panels list and Keyboard, CHANGELOG under Unreleased.

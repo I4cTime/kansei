@@ -399,6 +399,90 @@ export const mcp = {
   extras: () => invoke<McpExtras>("mcp_extras"),
 };
 
+/** A settings source of `enabledPlugins`, lowest precedence first: user < project < local < managed. */
+export type PluginSettingScope = "user" | "project" | "local" | "managed";
+/** `enabledPlugins[id]` per source; null when that source does not mention the id. */
+export type PluginStates = Record<PluginSettingScope, boolean | null>;
+export type PluginInstall = {
+  scope: string | null;
+  projectPath: string | null;
+  version: string | null;
+  installPath: string | null;
+  installedAt: string | null;
+  lastUpdated: string | null;
+};
+/** One contributed item; `path` is null for an inline definition. */
+export type PluginItem = { name: string; description: string | null; path: string | null };
+export type PluginContents = {
+  skills: PluginItem[];
+  commands: PluginItem[];
+  agents: PluginItem[];
+  /** Hook event names. */
+  hooks: string[];
+  mcpServers: string[];
+  lspServers: string[];
+  outputStyles: PluginItem[];
+  workflows: PluginItem[];
+  themes: PluginItem[];
+  monitors: string[];
+  bin: string[];
+};
+/** One installed plugin (CONTRACT.md "Plugins"). */
+export type Plugin = {
+  /** "<name>@<marketplace>", the key in installed_plugins.json and enabledPlugins. */
+  id: string;
+  name: string;
+  marketplace: string | null;
+  /** Components run as /<namespace>:<item>. */
+  namespace: string;
+  displayName: string | null;
+  version: string | null;
+  installPath: string | null;
+  /** Install scope of the install shown ("user", "project", "local"). */
+  scope: string | null;
+  projectPath: string | null;
+  installs: PluginInstall[];
+  description: string | null;
+  author: string | null;
+  homepage: string | null;
+  license: string | null;
+  manifestPath: string | null;
+  manifestSource: "plugin" | "marketplace" | "none";
+  defaultEnabled: boolean;
+  enabled: boolean;
+  /** The source that decides `enabled`; null when the default applies. */
+  enabledBy: PluginSettingScope | null;
+  states: PluginStates;
+  contents: PluginContents;
+  notes: string[];
+};
+export type MissingPlugin = { id: string; name: string; marketplace: string | null; states: PluginStates };
+export type PluginMarketplace = {
+  name: string;
+  sourceType: string | null;
+  source: string | null;
+  installLocation: string | null;
+  lastUpdated: string | null;
+  autoUpdate: boolean | null;
+  declaredIn: PluginSettingScope[];
+  /** False when only declared in settings (not fetched yet). */
+  known: boolean;
+  installed: number;
+};
+export type PluginsReport = {
+  plugins: Plugin[];
+  missing: MissingPlugin[];
+  marketplaces: PluginMarketplace[];
+  installedFile: string;
+  settings: { user: string; project: string | null; local: string | null; managed: string };
+  notes: string[];
+};
+
+export const plugins = {
+  /** Installed plugins, what they add and their enabled state. `project` adds its settings files. Read only. */
+  list: (project?: string) => invoke<PluginsReport>("plugins_list", project ? { project } : {}),
+};
+
 /** One probe result (CONTRACT.md "MCP health"). */
 export type McpHealthStatus = "ok" | "auth" | "failed" | "timeout" | "skipped";
 export type McpHealth = {
