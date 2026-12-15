@@ -2782,3 +2782,169 @@ https://code.claude.com/docs/en/settings on 2026-12-14:
 
 Suggesting rules from transcripts; matching a concrete tool call against the
 rules (the Effective view lists and orders, it does not evaluate patterns).
+
+## Session context (added 2026-12-14)
+
+What every session pays: the instruction files a Claude Code session started
+in a folder has loaded before the user types anything, with their size, so the
+stack can be trimmed. On the author's machine a session in
+`~/Develop/lab/kansei` loads about 5k tokens of files: `~/.claude/CLAUDE.md`,
+two of the three rules under `~/.claude/rules/qring/` (the third has
+`paths:`), `~/Develop/CLAUDE.md` with its imports `PROJECTS.md`, `FOCUS.md`
+and `SCHEDULE.md`, the project's `CLAUDE.md` and the project's `MEMORY.md`.
+Read only: nothing here writes.
+
+### Load rules (from https://code.claude.com/docs/en/memory, read 2026-12-14)
+
+- Order: the managed policy `CLAUDE.md` (Linux `/etc/claude-code/CLAUDE.md`,
+  macOS `/Library/Application Support/ClaudeCode/CLAUDE.md`, Windows
+  `C:\Program Files\ClaudeCode\CLAUDE.md`), the user `~/.claude/CLAUDE.md`,
+  the user rules `~/.claude/rules/**/*.md` (before project rules), then each
+  directory from the highest down to the cwd (the filesystem root is skipped):
+  `CLAUDE.md`, `.claude/CLAUDE.md`, the directory's `.claude/rules/**/*.md`,
+  `CLAUDE.local.md` (appended after `CLAUDE.md` at that level). Subdirectory
+  `CLAUDE.md` files load on demand and are not listed.
+- Rules: `.md` files found recursively, symlinks followed. A `paths:`
+  frontmatter makes a rule load only when Claude touches a matching file; the
+  frontmatter is removed before loading. Unparseable YAML loads the rule as
+  if it had no `paths`.
+- Imports: `@path` anywhere in the text, relative to the file that contains
+  it, absolute or `~/`, at most four hops; a backslash escapes a space; a
+  quoted path is not imported; Markdown code spans and fenced code blocks are
+  skipped. Imports load together with the file that names them.
+- Block-level HTML comments are stripped before the content is injected
+  (comments inside code blocks are kept).
+- Auto memory: `~/.claude/projects/<project>/memory/MEMORY.md`, `<project>`
+  derived from the git repository (all worktrees share one dir; outside git,
+  the project root), the first 200 lines or 25 KB, whichever comes first.
+  Topic files load on demand. `autoMemoryEnabled` turns it off,
+  `autoMemoryDirectory` moves it.
+- Claude Code skips a `CLAUDE.md` over 4 MiB.
+- AGENTS.md: by default read only when no `CLAUDE.md`, `.claude/CLAUDE.md`
+  or `CLAUDE.local.md` is in the cwd or above (the user and managed files do
+  not count); the "Project instructions" setting
+  (`pluginConfigs["cc-plugin-agents-md@builtin"].options.instructionFiles`,
+  user settings only) can read both, `CLAUDE.md` only, or `managed-only`
+  (managed file and auto memory).
+
+Where the docs are silent, Kansei assumes (and says so here):
+- every directory on the path contributes its `.claude/rules` (not only the
+  cwd); rules are ordered after `.claude/CLAUDE.md` in their directory;
+- imports are expanded in rules and imported files too, and parsed after
+  HTML comments are removed; an on-demand rule's imports are not listed;
+- HTML comments are stripped from every file except `MEMORY.md` (the
+  author's rules have them stripped in a live session, which matches);
+- an `@` starts an import only at the start of a line or after whitespace,
+  and the path starts with a letter, digit, `.`, `/`, `~`, `_` or `-`; a path
+  that does not exist is retried without trailing punctuation (`@README.md.`);
+- 25 KB is 25,000 bytes and the memory cut falls at the last line break within
+  it;
+- the same file reached twice loads once (a repeat import is "already loaded
+  above"); binary files (invalid UTF-8 or a NUL byte) are skipped;
+- external imports (outside the cwd) are counted as loaded: Kansei cannot see
+  whether the approval dialog was accepted;
+- not modelled: `claudeMdExcludes`, `--add-dir` with
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, the managed `claudeMd`
+  settings key, `CLAUDE_CODE_DISABLE_AUTO_MEMORY` (a session's environment is
+  not Kansei's), and the external-symlink approval for project rules.
+
+### Rust (`src-tauri/src/context.rs`)
+
+```ts
+type ContextKind = "managed" | "user" | "rule" | "ancestor" | "project" | "local" | "import" | "memory";
+type ContextItem = {
+  path: string;          // absolute, as Claude Code reaches it (lexical)
+  kind: ContextKind;     // ancestor = a folder above the cwd, project = the cwd itself
+  parent: string | null; // imports: the file whose @path named it
+  depth: number;         // import hops (0 for launch files)
+  bytes: number; chars: number; lines: number;                  // the file on disk (0 when missing)
+  loadedBytes: number; loadedChars: number; loadedLines: number; // what reaches the context
+  capped: boolean;       // MEMORY.md over its cap
+  onDemand: boolean;     // a rule with paths:
+  counted: boolean;      // in the total before the first message
+  note: string | null;
+  editable: boolean;     // files::allowed(path, Write) is ok
+};
+context_stack(cwd: string): Promise<ContextItem[]>   // load order
+context_read(cwd: string, path: string): Promise<string>
+```
+
+- `context_stack` canonicalises `cwd` (an absolute existing folder, else an
+  error) and walks the rules above. Everything else is an item, never an
+  error for the whole call: a missing import ("Not found: Claude Code skips
+  it"), a directory ("A directory: not imported"), a cycle ("Import cycle:
+  this file is already being loaded"), a repeat ("Already loaded above:
+  counted once"), a fifth hop ("More than four import hops deep: not
+  loaded"), a file over 4 MiB, a binary import, MEMORY.md with auto memory
+  off ("Auto memory is off in settings: not loaded"). Those have
+  `counted: false` and `loaded*` 0. An on-demand rule has `counted: false`
+  with `loaded*` set to what it would load. A launch file reached again under
+  another role (home's `.claude/CLAUDE.md` is the user file, home's
+  `.claude/rules` the user rules) is not repeated.
+- `loaded*`: the text after the rule frontmatter and block HTML comments are
+  removed; MEMORY.md cut to 200 lines then 25,000 bytes. `chars` are Unicode
+  scalar values; `lines` is the number of lines (a final newline does not
+  add one).
+- Memory dir: `autoMemoryDirectory` (absolute or `~/`) and
+  `autoMemoryEnabled` from `~/.claude/settings.json`, then the cwd's
+  `.claude/settings.json` and `.claude/settings.local.json` (later wins);
+  otherwise `~/.claude/projects/<encode(repo root)>/memory`, where the repo
+  root is the folder holding `.git` (a worktree's `.git` file is followed to
+  the main repository through `commondir`) and `encode` is `memory::encode`.
+- `context_read` recomputes the stack for `cwd` and returns the text of the
+  listed item with that exact `path` and `bytes > 0` (lossy UTF-8, at most
+  32 MiB); anything else, and `~/.claude/.credentials.json` always, is
+  refused. It lets the editor show files outside the allowlist (ancestors'
+  imports, the managed file) without widening the allowlist: only files a
+  session in that folder would load anyway can be read.
+- The walk is pure over an `Env` (home, claude dir, managed path, mode, memory
+  dir) and an `editable` predicate, so the tests run on temp dirs: chain
+  order, AGENTS.md modes, nested and `~/` imports, cycle and repeat, missing,
+  directory and too-deep imports, path-scoped rules (list and inline forms,
+  frontmatter not loaded), the memory caps (lines and bytes), memory off,
+  HTML comments hiding an import, oversized and binary files, home's
+  `.claude` counted once, the import parser, frontmatter, worktree memory
+  root, settings, `context_read` refusals, the JSON shape.
+
+### Front end
+
+- `src/panels/context/model.ts` (pure, `model.test.ts`): `estimateTokens`
+  (characters / 4, rounded), `compactNumber`, `aboutTokens` ("about 1.2k
+  tokens"), `sectionOf` (counted, onDemand, skipped), `sortItems` (counted
+  largest first by `loadedChars`, then on-demand largest first, then the
+  not-loaded ones in load order; ties keep load order), `totals`,
+  `maxLoaded`, `barPercent` (relative to the largest counted item, at least
+  1 % for a non-empty file, capped at 100), `kindLabel` ("user rule" under
+  `~/.claude/rules`), `linesLabel` ("200 of 250 lines" when capped),
+  `importedBy`, `headline`, `canOpen` (`bytes > 0`).
+- `src/panels/context/ContextSheet.tsx`: `openContextSheet(cwd)` (false while
+  another overlay is open) shows a wide `Sheet` titled "Session context" with
+  the folder as subtitle. Top: "about N tokens before your first message",
+  then "N files, M lines" (plus the on-demand rules' estimate), then the muted
+  line "Not counted: tool and MCP server definitions, the skills list and the
+  system prompt, which Kansei cannot measure from files. Tokens are estimated
+  as characters / 4." Sections "Loaded at launch", "On demand (not in the
+  total)", "Not loaded", each row a button: tildified path, kind chip
+  (memory in the accent), about N tokens, lines, a 4 px bar (accent for
+  counted, muted for on demand), "imported by <file>" and the note. A click
+  opens the file in the editor sheet; for `editable: false` read only through
+  `context_read` with the note "Outside the files Kansei edits: view only.";
+  closing the editor (Esc, backdrop, X) reopens the context sheet.
+- `EditorSheet` options: `load?: () => Promise<string>` (read through it
+  instead of `fs_read_text`) and `onClosed?: () => void` (called after the
+  overlay is cleared).
+- Entry points: a Projects row action (ScrollText icon, disabled for a
+  missing folder) and the palette command "Show session context" (id
+  `tab:context`, Tabs group after Rename tab, hint the active tab's folder,
+  disabled "No tab open"), through `PaletteActions.showContext(cwd)`.
+- `src/lib/ipc.ts`: `context.stack(cwd)`, `context.read(cwd, path)`,
+  `ContextItem`, `ContextKind`.
+- Dev driver: `t.context.{stack, read, open}` and the pure helpers of
+  `model.ts`. DOM hooks: `[data-context-sheet]`, `[data-context-total]`,
+  `[data-context-not-counted]`, `[data-context-section]`,
+  `[data-context-path]` (with `data-counted` on counted rows).
+
+### Docs
+
+README (Projects line, the Session context paragraph under Projects and
+workspaces, the palette paragraph), CHANGELOG under Unreleased.

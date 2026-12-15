@@ -7,6 +7,7 @@ import { PANELS } from "../../panels";
 import { snapshotAtom, boardConfigAtom } from "../../panels/board/model";
 import { refreshBoard, setItemField } from "../../panels/board/actions";
 import { openWithSheet } from "../../panels/projects/openWith";
+import { openContextSheet } from "../../panels/context/ContextSheet";
 import { pickItems } from "../../panels/projects/workspace";
 import { registryAtom, treeAtom } from "../../panels/projects/workspaceStore";
 import { sessionsListAtom, projectLabel } from "../../panels/sessions/model";
@@ -64,6 +65,7 @@ export const actions: PaletteActions = {
   closeTab,
   restartTab,
   renameTab: requestRename,
+  showContext: (cwd) => void openContextSheet(cwd),
   splitWith,
   unsplit,
   openPanel: (id) => setPrefs({ sidebarSection: id, sidebarCollapsed: false }),

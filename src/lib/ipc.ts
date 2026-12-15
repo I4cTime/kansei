@@ -240,6 +240,33 @@ export const memory = {
   graph: () => invoke<MemoryGraph>("memory_graph"),
 };
 
+/** One instruction file a session loads at launch (CONTRACT.md "Session context"). */
+export type ContextKind = "managed" | "user" | "rule" | "ancestor" | "project" | "local" | "import" | "memory";
+export type ContextItem = {
+  path: string; // absolute, as Claude Code reaches it
+  kind: ContextKind;
+  parent: string | null; // the file whose @path named it (imports)
+  depth: number; // import hops below the launch file
+  bytes: number; // the file on disk (0 when missing)
+  chars: number;
+  lines: number;
+  loadedBytes: number; // what reaches the context (frontmatter and block HTML comments removed, MEMORY.md capped)
+  loadedChars: number;
+  loadedLines: number;
+  capped: boolean; // MEMORY.md over 200 lines or 25 KB
+  onDemand: boolean; // a rule with paths: frontmatter
+  counted: boolean; // part of the total before the first message
+  note: string | null;
+  editable: boolean; // inside Kansei's allowlist; otherwise view only
+};
+
+export const context = {
+  /** The instruction files a session started in `cwd` loads, in load order. Read only. */
+  stack: (cwd: string) => invoke<ContextItem[]>("context_stack", { cwd }),
+  /** The text of a file from that list (for files outside the allowlist). */
+  read: (cwd: string, path: string) => invoke<string>("context_read", { cwd, path }),
+};
+
 /** A prompt scratchpad draft, `<appData>/scratch/<key>.md` (CONTRACT.md "Prompt scratchpad"). */
 export type ScratchDraft = {
   key: string; // the encoded project path (the file stem)

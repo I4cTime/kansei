@@ -26,6 +26,13 @@ export type OpenEditorOptions = {
   readOnly?: boolean;
   /** 1-based line to put the cursor on and scroll to (clamped to the document). */
   line?: number;
+  /**
+   * Read the text with this instead of fs_read_text (a file outside the allowlist,
+   * e.g. a session context file through context_read). Use with readOnly.
+   */
+  load?: () => Promise<string>;
+  /** Called once the sheet has closed (after the overlay is cleared), e.g. to reopen the sheet it came from. */
+  onClosed?: () => void;
 };
 
 type Store = ReturnType<typeof useStore>;
@@ -45,9 +52,16 @@ export function openEditorIn(store: Store, o: OpenEditorOptions): boolean {
     return false;
   }
   const ctl: Ctl = { escape: () => true, dirty: () => false };
+  // After the overlay host has cleared this sheet (Esc clears it after onEscape returns).
+  const closed = () => {
+    if (o.onClosed) setTimeout(o.onClosed, 0);
+  };
   const close = () => {
     if (active === ctl) active = null;
-    if (store.get(overlayAtom)?.node === node) store.set(overlayAtom, null);
+    if (store.get(overlayAtom)?.node === node) {
+      store.set(overlayAtom, null);
+      closed();
+    }
   };
   const node = <EditorSheet key={`ed-${++seq}`} opts={o} ctl={ctl} close={close} />;
   active = ctl;
@@ -56,6 +70,7 @@ export function openEditorIn(store: Store, o: OpenEditorOptions): boolean {
     onEscape: () => {
       const ok = ctl.escape();
       if (ok && active === ctl) active = null;
+      if (ok) closed();
       return ok;
     },
   });
@@ -114,9 +129,10 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
     let live = true;
     (async () => {
       try {
-        const exists = await files.exists(opts.path);
+        const exists = opts.load ? true : await files.exists(opts.path);
         let content: string;
-        if (exists) content = await files.readText(opts.path);
+        if (opts.load) content = await opts.load();
+        else if (exists) content = await files.readText(opts.path);
         else if (opts.create !== undefined) content = opts.create;
         else throw new Error("File does not exist");
         if (!live) return;
@@ -131,7 +147,7 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
     return () => {
       live = false;
     };
-  }, [opts.path, opts.create]);
+  }, [opts.path, opts.create, opts.load]);
 
   const doSave = useCallback(
     async (force = false) => {

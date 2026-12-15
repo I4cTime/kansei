@@ -27,6 +27,20 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Session context** (2026-12-14). What every session pays before the first
+  message: a Projects row action (the scroll icon) and the palette command
+  "Show session context" (active tab's folder) open a sheet listing every
+  instruction file a Claude Code session started there loads, in the
+  documented order (managed policy, user `CLAUDE.md` and rules, each
+  `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules` and `CLAUDE.local.md` from
+  the top of the tree down, `@path` imports up to four hops, the first 200
+  lines or 25 KB of `MEMORY.md`), largest first with a size bar, kind, about
+  N tokens (characters / 4) and lines, and the importing file. The total at
+  the top counts only what loads at launch; path-scoped rules are listed as on
+  demand, missing imports, repeats and cycles as not loaded, and a line says
+  what files cannot show (tools, MCP definitions, skills, system prompt).
+  Clicking a file opens it in the editor, view only outside Kansei's
+  allowlist. New commands `context_stack` and `context_read`; read only.
 - **Permissions editor** (2026-12-14). Settings gets a Permissions tab for the
   `allow`, `ask` and `deny` rules and `defaultMode` of `~/.claude/settings.json`,
   a project's `.claude/settings.json` or its `.claude/settings.local.json`.

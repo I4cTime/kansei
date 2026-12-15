@@ -12,6 +12,7 @@ const act = (): PaletteActions => ({
   closeTab: vi.fn(),
   restartTab: vi.fn(),
   renameTab: vi.fn(),
+  showContext: vi.fn(),
   splitWith: vi.fn(),
   unsplit: vi.fn(),
   openPanel: vi.fn(),
@@ -48,7 +49,7 @@ describe("tabCommands", () => {
 
   it("lists Switch to per tab with the active one last, then the tab actions", () => {
     const list = tabCommands(tabs, "b", HOME, act());
-    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-options", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "split:a", "split:c"]);
+    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-options", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "tab:context", "split:a", "split:c"]);
     expect(list[0]).toMatchObject({ group: "Tabs", title: "Switch to q-ring", hint: "~/Develop/products/q-ring" });
     expect(list[1].hint).toBe("~");
     expect(list.find((c) => c.id === "tab:new-shell")!.hint).toBe("~/Develop/lab/kansei");
@@ -65,6 +66,9 @@ describe("tabCommands", () => {
     void byId("tab:rename").run();
     void byId("tab:new-shell").run();
     void byId("tab:new-options").run();
+    void byId("tab:context").run();
+    expect(a.showContext).toHaveBeenCalledWith("/home/me/Develop/lab/kansei");
+    expect(byId("tab:context")).toMatchObject({ title: "Show session context", hint: "~/Develop/lab/kansei" });
     expect(a.activateTab).toHaveBeenCalledWith("a");
     expect(a.closeTab).toHaveBeenCalledWith("b");
     expect(a.renameTab).toHaveBeenCalledWith("b");
@@ -100,6 +104,7 @@ describe("tabCommands", () => {
       ["tab:close", "No tab open"],
       ["tab:restart", "No tab open"],
       ["tab:rename", "No tab open"],
+      ["tab:context", "No tab open"],
     ]);
   });
 });
