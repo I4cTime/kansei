@@ -7,6 +7,7 @@ mod hook_events;
 mod mcp;
 mod mcp_health;
 mod memory;
+mod plugins;
 mod projects;
 mod pty;
 mod scratch;
@@ -67,6 +68,7 @@ pub fn run() {
             mcp::mcp_extras,
             mcp_health::mcp_health_check,
             mcp_health::mcp_health_cached,
+            plugins::plugins_list,
             sessions::sessions_list,
             sessions::session_resumable,
             scratch::scratch_list,

@@ -65,7 +65,7 @@ before you install it:
   [Board](#board). Until then the Board shows a setup card and the Calendar
   plans days without tasks.
 - **Everything else is generic Claude Code tooling**: Projects, Sessions,
-  Memory, Rules, MCPs, Agents, Skills, Workflows, Hooks, Settings, Themes and
+  Memory, Rules, MCPs, Agents, Skills, Plugins, Workflows, Hooks, Settings, Themes and
   the terminal tabs work on any machine with Claude Code, and they edit the
   real files under `~/.claude` and `~/.claude.json`. Kansei never touches
   `~/.claude/.credentials.json`.
@@ -136,7 +136,7 @@ pnpm tauri dev   # or ./run-dev.sh, see Run below
 
 ## Panels
 
-The sidebar has twelve panels. The first ten have Ctrl+Shift+1..9 and 0
+The sidebar has thirteen panels. Ten of them have Ctrl+Shift+1..9 and 0
 shortcuts (see [Keyboard](#keyboard)).
 
 - **Projects**: every project under your workspace roots as a tree; open one
@@ -174,6 +174,16 @@ shortcuts (see [Keyboard](#keyboard)).
 - **Agents**: subagent definitions in `~/.claude/agents` and the project's
   `.claude/agents`.
 - **Skills**: skills in `~/.claude/skills` and the project's `.claude/skills`.
+- **Plugins**: the installed Claude Code plugins, grouped by marketplace, with
+  a search box. Each shows what it adds to a session (skills, commands,
+  agents, hook events, MCP and LSP servers, output styles and more; its
+  files open read only) and an enabled switch that writes `enabledPlugins` in
+  `~/.claude/settings.json`, or in the project's `.claude/settings.json` or
+  `.claude/settings.local.json`, with a warning when another settings file
+  overrides it. Kansei never installs, updates or removes a plugin: it shows
+  the `claude plugin` command to copy. A read-only Marketplaces list shows
+  where they come from. A running session picks up a change after
+  `/reload-plugins` or at its next start.
 - **Workflows**: the workflow scripts in `~/.claude/workflows`.
 - **Hooks**: the hooks in the user `settings.json` or the project's
   `.claude/settings.json`.
@@ -186,7 +196,7 @@ shortcuts (see [Keyboard](#keyboard)).
   where each comes from: the place to look when Claude asks more, or less,
   than expected.
 
-Rules, Agents, Skills, MCPs, Hooks and Settings have a User / Project scope
+Rules, Agents, Skills, Plugins, MCPs, Hooks and Settings have a User / Project scope
 switch; Project means the folder of the active tab.
 
 **Command palette**: Ctrl+Shift+P opens a fuzzy palette over the terminal
@@ -518,10 +528,10 @@ other way round. Spec: `CONTRACT.md`, "Themes".
 ## Keyboard
 
 Ctrl+Shift+T new tab, Ctrl+Shift+N new tab with options, Ctrl+Shift+W close, Ctrl+PageUp/PageDown switch,
-Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 jump to the first ten
-sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules,
-MCPs, Agents, Skills, Workflows), Ctrl+Shift+H opens Hooks and Ctrl+Shift+,
-Settings, Ctrl+Shift+P toggles the command palette (see
+Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 open Projects, Board,
+Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills and Workflows,
+Ctrl+Shift+H opens Hooks and Ctrl+Shift+, Settings (Plugins has no key; use
+the palette), Ctrl+Shift+P toggles the command palette (see
 [Panels](#panels)), Ctrl+Shift+\\ toggles the split terminal and Ctrl+Shift+Space the
 prompt scratchpad (see [Run](#run); inside it Ctrl+Enter sends, Ctrl+Shift+Enter
 pastes, Ctrl+L clears, Esc returns to the terminal), Ctrl+Shift+F finds in the terminal (see [Run](#run); Enter and Shift+Enter step, Esc closes), Esc closes the editor sheet, the palette and the
