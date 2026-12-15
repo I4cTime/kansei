@@ -43,6 +43,8 @@ import { parseTabEntry, sessionUpdates, spawnArgs, tabEntry, withResume } from "
 import { hasSettingsFlag, hookArgs } from "./hooks";
 import { argsFromForm, formFromArgs, launchChips, recallLaunch, splitArgs, worktreeOf, type LaunchForm } from "./launch";
 import { launchSheetHandle, openLaunchSheet } from "./LaunchSheet";
+import * as permissionsModel from "../panels/settings/permissions";
+import { fileFor as permissionsFileFor, loadFile as permissionsLoadFile, loadSources as permissionsLoadSources, saveFile as permissionsSaveFile } from "../panels/settings/permissionsFiles";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -303,6 +305,23 @@ export function installDriver() {
       info: hookEventsIpc.info,
       hookArgs,
       hasSettingsFlag,
+    },
+    /**
+     * Permissions editor: the pure model (parseRule, validateRule(rule, list, scope), readPermissions, applyPermissions,
+     * addRule, removeRule, moveRule, crossListDuplicates, mergeEffective(sources), effectiveMode(sources),
+     * filterEffective, covers, MODES...) plus the file side: fileFor(scope, root), loadFile(scope, root) ->
+     * { path, draft, snapshot }, loadSources(root) -> { sources, errors }, saveFile(path, draft, snapshot, force?).
+     */
+    permissions: {
+      ...permissionsModel,
+      fileFor: permissionsFileFor,
+      loadFile: permissionsLoadFile,
+      loadSources: permissionsLoadSources,
+      saveFile: permissionsSaveFile,
+      effective: async (root: string | null) => {
+        const { sources, errors } = await permissionsLoadSources(root);
+        return { rules: permissionsModel.mergeEffective(sources), mode: permissionsModel.effectiveMode(sources), errors };
+      },
     },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {

@@ -2651,3 +2651,134 @@ chips, railChips, spawnedArgs` per tab.
 
 README (Tabs paragraph, Keyboard), CHANGELOG under Unreleased, prefs.ts doc
 comment.
+
+## Permissions editor (added 2026-12-14)
+
+The Settings panel gets a third tab, **Permissions** (Claude | Permissions |
+This app), that shows and edits the `allow`, `ask` and `deny` rule lists and
+`defaultMode` of Claude Code's settings files, plus an Effective view of every
+scope merged. It answers "why did it ask me" without opening JSON.
+
+### Source of truth
+
+Checked against https://code.claude.com/docs/en/permissions and
+https://code.claude.com/docs/en/settings on 2026-12-14:
+
+- A rule is `Tool` or `Tool(specifier)` and must end at the closing `)`;
+  parentheses inside the specifier are literal. MCP rules are
+  `mcp__<server>`, `mcp__<server>__*` or `mcp__<server>__<tool>`, never with
+  parentheses (Claude Code skips those). Deny and ask accept a glob in the tool
+  name (`*`, `mcp__*`); allow accepts one only after a literal, glob-free
+  `mcp__<server>__`. `Tool(param:value)` parameter rules match in deny and ask;
+  a parameter rule on a tool's primary content field (`Bash(command:...)`,
+  `Read(file_path:...)`, `WebFetch(url:...)`...) is ignored.
+- Rules are evaluated deny, then ask, then allow; the first match decides and
+  specificity does not change the order. Lists merge across the user, project
+  and project local files, so a deny in any scope beats an allow in any other.
+- `defaultMode` values: `default` (Manual; `manual` is an alias), `acceptEdits`,
+  `plan`, `auto`, `dontAsk`, `bypassPermissions`. It is an ordinary key: the
+  highest file that sets it wins (local, project, user), but `auto` and
+  `bypassPermissions` do not take effect from project or local files.
+- Allow rules (and `additionalDirectories`) in the shared project file apply
+  only after the folder is trusted; deny and ask apply at once.
+
+### Model (`src/panels/settings/permissions.ts`, pure, tested in `permissions.test.ts`)
+
+- `PermDraft = { allow, ask, deny: string[]; defaultMode: string | null }`: the
+  part of `permissions` the editor owns.
+- `parseRule(rule) -> { tool, specifier } | null`; `validateRule(rule, list,
+  scope) -> { errors, warnings }`. Errors (refused on add): empty, malformed,
+  spaces or dots in the tool name, empty specifier, an `mcp__` rule with
+  parentheses, an unanchored tool-name glob in allow, a parameter rule on the
+  primary content field. Warnings (accepted, shown): a parameter rule in allow,
+  `:*` not at the end, a `*` in the middle of an allowed Bash or PowerShell
+  command, WebFetch without `domain:`, `Write`/`NotebookEdit`/`Glob`/`Grep`
+  path rules (Claude Code matches only Read and Edit paths), a single leading
+  `/` in a Read, Edit or Cd rule in user settings (it anchors at `~/.claude`),
+  and a tool name that is not in the tools reference (names with `_` or `*`
+  are exempt, as in Claude Code's own startup check).
+- `readPermissions(settings)` (throws on a shape it cannot edit: permissions
+  not an object, a list that is not an array of strings, a non-string
+  defaultMode); `applyPermissions(settings, draft)` returns a new object with
+  only allow, ask, deny and defaultMode changed: every other key inside and
+  outside `permissions` keeps its value and position, `additionalDirectories`
+  is never touched, an emptied list stays as `[]` only when the file had that
+  key, a cleared defaultMode is removed, and `permissions` is added (at the
+  end) only when there is something to put in it.
+- `addRule` (trims, validates, refuses a duplicate in the same list),
+  `removeRule`, `moveRule` (into a list that already has the rule just drops
+  the source copy), `crossListDuplicates` (a rule in several lists of one file,
+  with the winner by evaluation order), `inListDuplicates`, `sameDraft`.
+- Effective: `mergeEffective(sources)` lists every rule in evaluation order
+  (deny, ask, allow; within a list local, project, user), marks `shadowedBy`
+  when an earlier-evaluated rule always matches first (`covers`: the same text,
+  a bare tool name or `Tool(*)` over any rule for that tool, a tool-name glob
+  over the tools it names, `mcp__server` over that server's tools; pattern
+  overlap such as `Bash(git *)` over `Bash(git push *)` is not decided) and
+  `needsTrust` on project allow rules. `effectiveMode(sources)` returns the
+  winning mode, its scope (null when nothing sets it) and the ignored project
+  or local values. `filterEffective(rules, q)` matches the rule text, a list
+  name or a scope label, case-insensitive.
+
+### Files (`src/panels/settings/permissionsFiles.ts`)
+
+- User scope edits `~/.claude/settings.json` (`claude_paths().settings`);
+  Project scope edits `<root>/.claude/settings.json` or
+  `<root>/.claude/settings.local.json` (a second switch under the scope
+  switch). `root` is the active tab's project (CONTRACT "Project scope"), whose
+  `.claude/**` the fs allowlist already accepts.
+- Reads and writes go through `readJsonObject` / `writeJson` (`fs_read_text`,
+  `fs_write_text`: atomic, creates parent dirs). No new Rust command.
+- Save re-reads the file and compares the managed slice (allow, ask, deny,
+  defaultMode) with what was loaded; when it changed on disk the panel shows an
+  "Overwrite?" bar (as the Hooks panel does) and writes nothing until confirmed.
+  A missing file is created with just the permissions.
+- `~/.claude/settings.local.json` (read by Claude Code only in sessions started
+  in the home directory), managed settings, `--settings` and session rules are
+  not read.
+
+### UI (`src/panels/settings/PermissionsEditor.tsx`)
+
+- Scope switch (User | project), then for a project `settings.json |
+  settings.local.json`, then `Edit | Effective`. Changing any of them, or
+  leaving the view, is refused with a toast while there are unsaved changes.
+- Edit: the file path with an "Open this file raw" button; a sticky "Unsaved
+  changes" bar with Revert and Save; a Default mode select with "(not set)",
+  the six documented values (in project files `auto` and `bypassPermissions`
+  read "(user settings only)" and a set one shows a warning) and an unknown
+  value kept as "(unknown)"; a filter over the rules; then Allow, Ask and Deny,
+  each with its count, one line on what it does, the rules (mono, a warning
+  icon whose tooltip lists the errors and warnings of a rule already in the
+  file, "twice" for an in-list duplicate, "wins" or "<list> wins" with a
+  strike-through for a rule in several lists), a move menu (Move to the other
+  two lists) and Remove per rule, and an add input (Enter or +) that shows the
+  first error or warning as you type and refuses errors and duplicates.
+- Effective: the default mode and the file it comes from, ignored project or
+  local modes in the warn colour, a filter, and every rule in evaluation
+  order with its list badge (deny danger, ask warn, allow ok), its scope badge
+  (title = file path), "Never decides: ..." under a shadowed rule (struck
+  through) and "Applies once the folder is trusted." under project allow
+  rules. Without a project only user rules are shown. A file that cannot be
+  read is named in a red line and left out.
+- The Claude tab's note now says permission rules have their own tab.
+- Dev driver: `t.permissions` = the pure model plus `fileFor(scope, root)`,
+  `loadFile(scope, root)`, `loadSources(root)`, `saveFile(path, draft,
+  snapshot, force?)` and `effective(root)` -> `{ rules, mode, errors }`. DOM
+  hooks: `[data-permissions]`, `[data-permissions-file=user|project|local]`,
+  `[data-permissions-mode]`, `[data-permissions-list=allow|ask|deny]`,
+  `[data-rule]`, `[data-permissions-add=<list>]`, `[data-permissions-save]`,
+  `[data-permissions-effective]`, `[data-effective-rule]` with `data-list` and
+  `data-scope`, `[data-effective-mode]`.
+
+### Module ownership
+
+- `src/panels/settings/permissions.ts`: rules, validation, merge and precedence.
+- `src/panels/settings/permissionsFiles.ts`: file paths, load and save.
+- `src/panels/settings/PermissionsEditor.tsx`: the tab.
+- The Projects panel keeps owning `permissions.additionalDirectories`
+  (`project_additional_dirs`); this editor only preserves it.
+
+### Out of scope
+
+Suggesting rules from transcripts; matching a concrete tool call against the
+rules (the Effective view lists and orders, it does not evaluate patterns).

@@ -175,7 +175,13 @@ shortcuts (see [Keyboard](#keyboard)).
 - **Hooks**: the hooks in the user `settings.json` or the project's
   `.claude/settings.json`.
 - **Settings**: Claude Code's settings files (and a project's `CLAUDE.md`
-  files), plus Kansei's own preferences (Appearance, This app).
+  files), plus Kansei's own preferences (Appearance, This app). The
+  Permissions tab edits the allow, ask and deny rules and the default mode of
+  the user, project or project local `settings.json`, checks each new rule
+  against Claude Code's syntax, and its Effective view lists every rule from
+  every scope in the order Claude Code checks them (deny, ask, allow), with
+  where each comes from: the place to look when Claude asks more, or less,
+  than expected.
 
 Rules, Agents, Skills, MCPs, Hooks and Settings have a User / Project scope
 switch; Project means the folder of the active tab.

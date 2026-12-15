@@ -18,8 +18,9 @@ import { addWorkspaceRootWithPicker, removeWorkspaceRoot } from "../projects/act
 import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
 import { BoardConnectForm, RequiredFieldsNote } from "../board/BoardConnect";
 import { disconnectBoard } from "../board/actions";
+import { PermissionsEditor } from "./PermissionsEditor";
 
-type Tab = "claude" | "app";
+type Tab = "claude" | "permissions" | "app";
 
 const CLAUDE_THEMES = ["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"];
 
@@ -32,6 +33,7 @@ export function SettingsPanel() {
         {(
           [
             ["claude", "Claude"],
+            ["permissions", "Permissions"],
             ["app", "This app"],
           ] as const
         ).map(([id, label]) => (
@@ -50,7 +52,7 @@ export function SettingsPanel() {
           </button>
         ))}
       </div>
-      {tab === "claude" ? <ClaudeScoped reloadKey={reloadKey} /> : <AppSettings />}
+      {tab === "claude" ? <ClaudeScoped reloadKey={reloadKey} /> : tab === "permissions" ? <PermissionsEditor reloadKey={reloadKey} /> : <AppSettings />}
     </Panel>
   );
 }
@@ -212,7 +214,7 @@ function ClaudeSettings() {
       ) : (
         <Note>Loading...</Note>
       )}
-      <Note>Permissions, plugins, marketplaces and the rest are edited raw for now.</Note>
+      <Note>Permission rules have their own tab. Plugins, marketplaces and the rest are edited raw for now.</Note>
 
       <SectionHeader title="Raw files" />
       <div className="flex flex-col gap-1.5 px-3 py-1">
