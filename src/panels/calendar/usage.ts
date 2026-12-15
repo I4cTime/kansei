@@ -157,7 +157,7 @@ function flush() {
   if (!req) return;
   // One load at a time: a load asked for while one runs waits for it.
   const p = chain.then(() => run(req.from, req.to));
-  chain = p.catch(() => {});
+  chain = p.catch(() => {}); // the chain only orders loads; the error reaches the waiters below
   p.then(
     (r) => ws.forEach((w) => w.resolve(r)),
     (e) => ws.forEach((w) => w.reject(e)),

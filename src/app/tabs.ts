@@ -98,7 +98,7 @@ export function closeTab(key: string) {
   const idx = tabs.findIndex((t) => t.key === key);
   if (idx < 0) return;
   const tab = tabs[idx];
-  if (tab.id) pty.kill(tab.id).catch(() => {});
+  if (tab.id) pty.kill(tab.id).catch(() => {}); // a pty that already exited needs no kill
   const rest = tabs.filter((t) => t.key !== key);
   const split = afterClose(store.get(splitAtom), key);
   if (store.get(activeKeyAtom) === key) {
@@ -232,6 +232,7 @@ export async function restoreTabs(): Promise<void> {
   store.sub(splitAtom, persist);
   // First launch: write the default tab so the file exists.
   files.exists(target).then((ok) => {
+    // A failed first write is harmless: the next change persists (and reports a failure).
     if (!ok) files.writeText(target, lastWritten).catch(() => {});
   });
 }

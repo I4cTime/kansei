@@ -252,6 +252,7 @@ pub fn real_gh(args: &[&str], stdin: Option<&str>) -> io::Result<GhOut> {
         let mut pipe = child.stdin.take()?;
         let input = input.to_owned();
         Some(std::thread::spawn(move || {
+            // A gh that exits early closes the pipe; its status and stderr say why.
             let _ = pipe.write_all(input.as_bytes());
         }))
     });
@@ -928,7 +929,11 @@ fn cache_upsert(dir: &Path, item: &BoardItem) {
         Some(slot) => *slot = item.clone(),
         None => snap.items.push(item.clone()),
     }
-    let _ = write_cache(dir, &snap);
+    // Background path after a successful write to GitHub: a stale cache is
+    // replaced by the next fetch, so only log it.
+    if let Err(e) = write_cache(dir, &snap) {
+        crate::watchdog::note(&format!("board.json not updated: {e}"));
+    }
 }
 
 /// Fetch the whole board (paginated at 100) and cache it. Without `force` a
@@ -1580,8 +1585,16 @@ fn trim_root(s: &str) -> Option<PathBuf> {
 }
 
 /// prefs.json `workspaceRoots` (default `[<home>/Develop]` when the key is
-/// missing and that folder exists; an explicit `[]` stays empty).
+/// missing and that folder exists; an explicit `[]` stays empty). An instance
+/// whose data dir comes from `KANSEI_DATA_DIR` gets no default: a scratch
+/// instance without prefs must not render SCHEDULE.md or touch CLAUDE.md in
+/// the real workspace.
 pub fn workspace_roots(dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    workspace_roots_in(dir, home, crate::files::data_dir_overridden())
+}
+
+/// `workspace_roots` with the override decided by the caller (tests).
+fn workspace_roots_in(dir: &Path, home: Option<&Path>, overridden: bool) -> Vec<PathBuf> {
     let prefs: Option<Value> = fs::read_to_string(dir.join("prefs.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
@@ -1591,6 +1604,7 @@ pub fn workspace_roots(dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
             .filter_map(Value::as_str)
             .filter_map(trim_root)
             .collect(),
+        _ if overridden => Vec::new(),
         _ => home
             .map(|h| h.join("Develop"))
             .filter(|d| d.is_dir())
@@ -3082,24 +3096,48 @@ nothing scheduled\n";
     fn workspace_roots_from_prefs() {
         let data = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
+        let first = |d: &Path| {
+            workspace_roots_in(d, Some(home.path()), false)
+                .into_iter()
+                .find(|r| r.is_dir())
+        };
         // No prefs, no ~/Develop: nothing.
-        assert_eq!(first_workspace_root(data.path(), Some(home.path())), None);
+        assert_eq!(first(data.path()), None);
         fs::create_dir(home.path().join("Develop")).unwrap();
-        assert_eq!(
-            first_workspace_root(data.path(), Some(home.path())),
-            Some(home.path().join("Develop"))
-        );
+        assert_eq!(first(data.path()), Some(home.path().join("Develop")));
         // Explicit roots: the first existing one, trailing slash dropped.
         let other = tempfile::tempdir().unwrap();
         let prefs = json!({ "workspaceRoots": ["/does/not/exist", format!("{}/", other.path().display()), "relative"] });
         fs::write(data.path().join("prefs.json"), prefs.to_string()).unwrap();
-        assert_eq!(
-            first_workspace_root(data.path(), Some(home.path())),
-            Some(other.path().to_path_buf())
-        );
+        assert_eq!(first(data.path()), Some(other.path().to_path_buf()));
         // An explicit empty list stays empty.
         fs::write(data.path().join("prefs.json"), r#"{"workspaceRoots":[]}"#).unwrap();
-        assert_eq!(first_workspace_root(data.path(), Some(home.path())), None);
+        assert_eq!(first(data.path()), None);
+    }
+
+    #[test]
+    fn overridden_data_dir_has_no_default_root() {
+        // A KANSEI_DATA_DIR instance without workspaceRoots: no roots even
+        // though <home>/Develop exists (the real workspace stays untouched).
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("Develop")).unwrap();
+        assert!(workspace_roots_in(data.path(), Some(home.path()), true).is_empty());
+        fs::write(data.path().join("prefs.json"), r#"{"fontSize":13}"#).unwrap();
+        assert!(workspace_roots_in(data.path(), Some(home.path()), true).is_empty());
+        // The normal data dir keeps the default.
+        assert_eq!(
+            workspace_roots_in(data.path(), Some(home.path()), false),
+            vec![home.path().join("Develop")]
+        );
+        // Explicit roots apply either way.
+        let other = tempfile::tempdir().unwrap();
+        let prefs = json!({ "workspaceRoots": [other.path()] });
+        fs::write(data.path().join("prefs.json"), prefs.to_string()).unwrap();
+        assert_eq!(
+            workspace_roots_in(data.path(), Some(home.path()), true),
+            vec![other.path().to_path_buf()]
+        );
     }
 
     #[test]

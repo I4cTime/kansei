@@ -20,7 +20,7 @@
 //   sidebarSection:   string | null        id of the active sidebar panel
 //   pinnedProjects:   string[]             folders pinned in the Projects panel (absolute paths)
 //   hiddenProjects:   string[]             folders hidden from the Projects panel's default views
-//   workspaceRoots:   string[]             folders the Projects tree scans (default [~/Develop] when it exists)
+//   workspaceRoots:   string[]             folders the Projects tree scans (default [~/Develop] when it exists; none under KANSEI_DATA_DIR)
 //   collapsedPaths:   string[]             tree roots and groups the user collapsed (default: expanded)
 //   expandedPaths:    string[]             tree projects whose subprojects the user expanded (default: collapsed)
 //   board:            BoardConfig | null   the connected GitHub Project (owner, projectNumber, hubRepo and
@@ -66,7 +66,7 @@
 // persists every change after a short debounce. Terminals pick up font and theme
 // changes live.
 import { atom } from "jotai";
-import { files, projects, type BoardConfig } from "../lib/ipc";
+import { files, projects, type BoardConfig, type Paths } from "../lib/ipc";
 import { debounce, getPaths, joinPath, store, toastError } from "./store";
 import { findPreset } from "./theme/presets";
 import { SCRATCH_DEFAULT, SCRATCH_MIN, SCRATCH_PREF_MAX } from "./scratch";
@@ -269,13 +269,25 @@ export function setPrefs(patch: Partial<Prefs>) {
   store.set(prefsAtom, { ...store.get(prefsAtom), ...patch });
 }
 
-/** [<home>/Develop] when it is a folder, else []. */
+/**
+ * The folder workspaceRoots defaults to when prefs.json has no such key:
+ * <home>/Develop, or null for an instance whose data dir comes from
+ * KANSEI_DATA_DIR (a scratch instance must not write PROJECTS.md or
+ * CLAUDE.md into the real workspace). Same rule as board::workspace_roots.
+ */
+export function defaultWorkspaceRoot(paths: Pick<Paths, "home" | "appDataOverride">): string | null {
+  return paths.appDataOverride ? null : joinPath(paths.home, "Develop");
+}
+
+/** [defaultWorkspaceRoot] when it is a folder, else []. */
 async function defaultWorkspaceRoots(): Promise<string[]> {
   try {
-    const dev = joinPath((await getPaths()).home, "Develop");
+    const dev = defaultWorkspaceRoot(await getPaths());
+    if (!dev) return [];
     const [info] = await projects.info([dev]);
     return info?.exists ? [dev] : [];
   } catch {
+    // Unknown home or the check failed: no default root (the user can add one).
     return [];
   }
 }
@@ -353,7 +365,8 @@ export async function loadPrefs(): Promise<void> {
       if (v && typeof v === "object") raw = v as Record<string, unknown>;
       store.set(prefsAtom, sanitizePrefs(raw));
     }
-    // No workspaceRoots key yet: default to ~/Develop when that folder exists.
+    // No workspaceRoots key yet: default to ~/Develop when that folder exists
+    // (no default under KANSEI_DATA_DIR, see defaultWorkspaceRoot).
     if (!Array.isArray(raw.workspaceRoots)) {
       const roots = await defaultWorkspaceRoots();
       store.set(prefsAtom, { ...store.get(prefsAtom), workspaceRoots: roots });

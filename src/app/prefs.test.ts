@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PREFS, sanitizeBoard, sanitizePrefs } from "./prefs";
+import { DEFAULT_PREFS, defaultWorkspaceRoot, sanitizeBoard, sanitizePrefs } from "./prefs";
 
 describe("sanitizePrefs theme keys", () => {
   it("defaults the new keys", () => {
@@ -148,5 +148,15 @@ describe("sanitizePrefs scratchpad", () => {
     expect(sanitizePrefs({ scratchHeight: 99999 }).scratchHeight).toBe(4000);
     expect(sanitizePrefs({ scratchHeight: "300" }).scratchHeight).toBe(220);
     expect(sanitizePrefs({ scratchHeight: Number.POSITIVE_INFINITY }).scratchHeight).toBe(220);
+  });
+});
+
+describe("defaultWorkspaceRoot", () => {
+  it("is <home>/Develop for the normal data dir", () => {
+    expect(defaultWorkspaceRoot({ home: "/home/me", appDataOverride: false })).toBe("/home/me/Develop");
+  });
+
+  it("is none when the data dir comes from KANSEI_DATA_DIR", () => {
+    expect(defaultWorkspaceRoot({ home: "/home/me", appDataOverride: true })).toBeNull();
   });
 });

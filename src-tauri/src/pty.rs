@@ -277,6 +277,7 @@ pub async fn pty_spawn(
         .to_string()
         + hooked;
     let spawned = spawn(&state, cwd, command, args, cols, rows, opts, move |ev| {
+        // Emit fails only while the app shuts down; nobody is left to tell.
         let _ = match ev {
             PtyEvent::Data { id, data } => app.emit("pty:data", DataEvent { id, data }),
             PtyEvent::Exit { id, code } => {

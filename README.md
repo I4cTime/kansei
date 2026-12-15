@@ -226,6 +226,13 @@ processes by name, so an installed `kansei` keeps running. `./run-dev.sh stop`
 only stops it. `drive.py --shot` prefers the dev window (`target/debug/kansei`)
 when both are open.
 
+A dev instance on a scratch data dir (`KANSEI_DATA_DIR=/tmp/kansei-scratch
+./run-dev.sh`) starts with no projects: workspace roots default to
+`~/Develop` only for the normal data dir. To try the Projects panel or the
+calendar there, put a throwaway root in the scratch prefs first, for example
+`{"workspaceRoots": ["/tmp/kansei-scratch-root"]}` in
+`/tmp/kansei-scratch/prefs.json`.
+
 Claude tabs run `~/.local/bin/claude` when that file is executable (a launcher
 that can load MCP credentials before starting claude), otherwise `claude` from
 PATH; set Settings, This app, "Claude command" to use something else.
@@ -306,6 +313,10 @@ built-in Chrome server, below the editable ones.
 
 `KANSEI_DATA_DIR=/some/dir` runs an instance with its own tabs.json and
 prefs.json (useful for trying the release binary while a dev instance runs).
+Such an instance has no default workspace root: until its prefs.json sets
+`workspaceRoots`, it sees no projects and writes nothing into a workspace
+(no `PROJECTS.md`, `SCHEDULE.md` or `CLAUDE.md` import), so a scratch data
+dir cannot overwrite the files the real instance generates in `~/Develop`.
 
 ## Projects and workspaces
 

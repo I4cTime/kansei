@@ -13,7 +13,8 @@
 import { atom } from "jotai";
 import { activity, pty, type TabActivity } from "../lib/ipc";
 import { prefsAtom } from "./prefs";
-import { store } from "./store";
+import { store, toastError } from "./store";
+import { streaks } from "./streaks";
 import { activeKeyAtom, getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { effectiveRight, focusedPaneAtom, splitAtom } from "./split";
 import { sessionUpdates } from "./resume";
@@ -188,7 +189,13 @@ function publish() {
     const tab = tabByPid(pid);
     if (!tab) continue;
     const reason = next[pid].waitingFor;
-    activity.notify({ title: tab.title, body: reason ? capitalize(reason) : "Waiting for you" }).catch(() => {});
+    // No notification daemon (or it failed): say so once per failure streak.
+    activity.notify({ title: tab.title, body: reason ? capitalize(reason) : "Waiting for you" }).then(
+      () => streaks.ok("notify"),
+      (e) => {
+        if (streaks.fail("notify")) toastError(e, "Could not show the waiting notification");
+      },
+    );
   }
 }
 

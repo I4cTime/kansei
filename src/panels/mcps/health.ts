@@ -176,6 +176,7 @@ export async function checkAll(): Promise<McpHealth[]> {
   let list: McpServer[];
   let extras: McpExtras | null;
   try {
+    // Unreadable plugin or connector lists: check the user's servers alone (the MCPs panel shows that error).
     [list, extras] = await Promise.all([mcp.list(root ?? undefined), mcp.extras().catch(() => null)]);
   } catch (e) {
     toastError(e, "Could not list MCP servers");

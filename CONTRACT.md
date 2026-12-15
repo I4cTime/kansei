@@ -447,7 +447,12 @@ the root knows the other projects.
 - `workspaceRoots: string[]`: absolute folders (trimmed, trailing slashes
   dropped, relative entries and duplicates dropped). When prefs.json has no
   `workspaceRoots` key, it defaults at load to `[<home>/Develop]` if that is a
-  folder, else `[]`; an explicit `[]` stays empty.
+  folder, else `[]`; an explicit `[]` stays empty. When the data dir comes
+  from `KANSEI_DATA_DIR` there is no default: a missing key means `[]`, so a
+  scratch instance never writes `PROJECTS.md`, `SCHEDULE.md` or a `CLAUDE.md`
+  import into the real workspace. `claude_paths` reports this as
+  `appDataOverride: boolean`; the front end (`defaultWorkspaceRoot` in
+  `src/app/prefs.ts`) and Rust (`board::workspace_roots`) apply the same rule.
 - `collapsedPaths: string[]`: roots and groups the user collapsed (default expanded).
 - `expandedPaths: string[]`: projects whose subprojects the user expanded
   (default collapsed). Two lists because the defaults differ by kind.
@@ -797,7 +802,8 @@ No em dashes anywhere in the file. Dates are `YYYY-MM-DD` plus the weekday name.
 - SCHEDULE.md is also rendered after `board_set_field` and the create commands,
   and the front end asks for a render when the local date changes. The first
   workspace root is read from `<appData>/prefs.json` (`workspaceRoots`, same
-  default as the front end: `~/Develop` when the key is missing); the file is
+  default as the front end: `~/Develop` when the key is missing, none under
+  `KANSEI_DATA_DIR`); the file is
   only written when its text changes. The `Schedule: @SCHEDULE.md` paragraph
   is appended once per root, remembered in `<appData>/schedule-imports.json`
   (a removed line stays removed); a root without CLAUDE.md is skipped and
