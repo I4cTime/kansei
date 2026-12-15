@@ -41,6 +41,8 @@ import { describeLink, fileTarget, stripLine } from "./links";
 import { activeKeyAtom, tabsAtom } from "./tabState";
 import { parseTabEntry, sessionUpdates, spawnArgs, tabEntry, withResume } from "./resume";
 import { hasSettingsFlag, hookArgs } from "./hooks";
+import { argsFromForm, formFromArgs, launchChips, recallLaunch, splitArgs, worktreeOf, type LaunchForm } from "./launch";
+import { launchSheetHandle, openLaunchSheet } from "./LaunchSheet";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -209,6 +211,68 @@ export function installDriver() {
       parseTabEntry,
       tabEntry,
       sessionUpdates,
+    },
+    /**
+     * Launch options (New tab with options): open({ cwd?, title?, ...form fields }) opens the sheet (refuses while
+     * another overlay is open), applies the fields and returns state(); state() is the open sheet's
+     * { folder, form, fallbackName, args, error } or null; set(patch), setFolder(path), reset() and start() (returns
+     * the new tab key, or null when the form has an error) act on it. tabs() lists each tab's { key, title, cwd,
+     * args, chips, railChips (the rail's data-tab-chips), spawnedArgs }; chips(key) is launchChips of its args.
+     * memory() is prefs.launchMemory; argsFromForm, formFromArgs, launchChips, splitArgs, recallLaunch and
+     * worktreeOf are the pure rules.
+     */
+    launch: {
+      open: async (a: { cwd?: string; title?: string } & Partial<LaunchForm> = {}) => {
+        const { cwd, title, ...form } = a;
+        const ok = await openLaunchSheet({ cwd, title });
+        if (!ok) return null;
+        for (let i = 0; i < 50 && !launchSheetHandle(); i++) await new Promise((r) => setTimeout(r, 20));
+        const h = launchSheetHandle();
+        if (!h) return null;
+        if (Object.keys(form).length) {
+          h.set(form);
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return h.state();
+      },
+      state: () => launchSheetHandle()?.state() ?? null,
+      set: async (patch: Partial<LaunchForm>) => {
+        launchSheetHandle()?.set(patch);
+        await new Promise((r) => setTimeout(r, 50));
+        return launchSheetHandle()?.state() ?? null;
+      },
+      setFolder: async (folder: string) => {
+        launchSheetHandle()?.setFolder(folder);
+        await new Promise((r) => setTimeout(r, 50));
+        return launchSheetHandle()?.state() ?? null;
+      },
+      reset: async () => {
+        launchSheetHandle()?.reset();
+        await new Promise((r) => setTimeout(r, 50));
+        return launchSheetHandle()?.state() ?? null;
+      },
+      start: () => launchSheetHandle()?.start() ?? null,
+      tabs: () =>
+        store.get(tabsAtom).map((x) => ({
+          key: x.key,
+          title: x.title,
+          cwd: x.cwd,
+          args: x.args,
+          chips: x.command === "claude" ? launchChips(x.args) : [],
+          railChips: document.querySelector(`[data-tab-key="${x.key}"] [data-tab-chips]`)?.getAttribute("data-tab-chips")?.split(",") ?? [],
+          spawnedArgs: terminals.spawnedArgs(x.key),
+        })),
+      chips: (key: string) => {
+        const x = store.get(tabsAtom).find((t) => t.key === key);
+        return x ? launchChips(x.args) : null;
+      },
+      memory: () => store.get(prefsAtom).launchMemory,
+      argsFromForm,
+      formFromArgs,
+      launchChips,
+      splitArgs,
+      recallLaunch,
+      worktreeOf,
     },
     /**
      * Hook events: sources() lists each tab ({ key, title, pid, source: "hooks" | "poll" | null, events, lastEvent,

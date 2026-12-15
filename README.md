@@ -223,6 +223,15 @@ Claude tabs run `~/.local/bin/claude` when that file is executable (a launcher
 that can load MCP credentials before starting claude), otherwise `claude` from
 PATH; set Settings, This app, "Claude command" to use something else.
 
+**New tab with options**: the caret next to `+` (or Ctrl+Shift+N, the
+palette's "New tab with options", a Projects row's sliders icon) opens a small
+sheet for a Claude tab that starts on another model, in a permission mode
+(plan, accept edits, auto...), at an effort level, in its own git worktree, or
+with extra arguments. It starts in the active tab's folder ("Change..." picks
+another), remembers the last choice per folder, and the flags become the tab's
+own args, so a restart brings it back the same way. Tabs started with options
+show a small chip such as "opus plan" after the title. Enter starts, Esc closes.
+
 **Resume on restart**: tabs come back when Kansei starts (tabs.json), and a
 Claude tab comes back in its conversation: each tab remembers the newest
 session its Claude reported (it changes after `/clear`) and the restored tab
@@ -459,7 +468,7 @@ other way round. Spec: `CONTRACT.md`, "Themes".
 
 ## Keyboard
 
-Ctrl+Shift+T new tab, Ctrl+Shift+W close, Ctrl+PageUp/PageDown switch,
+Ctrl+Shift+T new tab, Ctrl+Shift+N new tab with options, Ctrl+Shift+W close, Ctrl+PageUp/PageDown switch,
 Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 jump to the first ten
 sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules,
 MCPs, Agents, Skills, Workflows), Ctrl+Shift+H opens Hooks and Ctrl+Shift+,

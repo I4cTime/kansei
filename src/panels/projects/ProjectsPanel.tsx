@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { ChevronDown, ChevronRight, Eye, EyeOff, FolderPlus, History, Layers, Link2, Pencil, Pin, PinOff, Play, RotateCcw, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, FolderPlus, History, Layers, Link2, Pencil, Pin, PinOff, Play, RotateCcw, SlidersHorizontal, Terminal } from "lucide-react";
 import { memory, projects, sessions, type MemoryProject, type ProjectsInfo, type Session, type WorkspaceNode } from "../../lib/ipc";
 import { prefsAtom, setPrefs } from "../../app/prefs";
 import { projectAtom } from "../../app/project";
@@ -17,6 +17,7 @@ import { addProjectWithPicker, hideProject, pinProject, unhideProject, unpinProj
 import { collectPaths, filterRows, groupRows, mergeProjects, normPath, NO_FLAGS, queryWords, type ProjectFilter, type ProjectRow } from "./model";
 import { EditSheet, PickerSheet } from "./sheets";
 import { openWithSheet } from "./openWith";
+import { openLaunchSheet } from "../../app/LaunchSheet";
 import {
   EMPTY_ENTRY,
   countProjects,
@@ -144,7 +145,7 @@ type RowMeta = {
   related: { path: string; name: string }[];
 };
 
-type ActionName = "open" | "shell" | "openWith" | "resume" | "sessions" | "related" | "edit" | "pin" | "hide";
+type ActionName = "open" | "options" | "shell" | "openWith" | "resume" | "sessions" | "related" | "edit" | "pin" | "hide";
 type Actions = Record<ActionName, (r: ProjectRow, m: RowMeta) => unknown>;
 
 export function ProjectsPanel() {
@@ -257,6 +258,9 @@ export function ProjectsPanel() {
 
   const actions: Actions = {
     open: (r) => r.exists && openTab({ cwd: r.path }),
+    options: (r, m) => {
+      if (r.exists) void openLaunchSheet({ cwd: r.path, title: labelFor(r, m) });
+    },
     shell: (r) => r.exists && openTab({ cwd: r.path, command: SHELL_COMMAND.command, args: [...SHELL_COMMAND.args] }),
     openWith: (r, m) => {
       if (!r.exists) return;
@@ -564,6 +568,7 @@ function ProjectRowView({
   const gone = "Folder does not exist";
   const openTip = r.exists ? `New tab in ${r.path}` : gone;
   const shellTip = r.exists ? `Shell tab in ${r.path}` : gone;
+  const optionsTip = r.exists ? "Open with options... (model, permission mode, worktree)" : gone;
   const withTip = r.exists ? "Open with... (claude --add-dir other projects)" : gone;
   const resumeTip = !r.exists
     ? gone
@@ -631,6 +636,9 @@ function ProjectRowView({
       <div className="pointer-events-none absolute top-1 right-2 flex items-center rounded-ui bg-bg-hover opacity-0 shadow-sm group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
         <span title={openTip}>
           <IconButton icon={Play} title={openTip} onClick={act("open")} disabled={!r.exists} />
+        </span>
+        <span title={optionsTip}>
+          <IconButton icon={SlidersHorizontal} title={optionsTip} onClick={act("options")} disabled={!r.exists} />
         </span>
         <span title={shellTip}>
           <IconButton icon={Terminal} title={shellTip} onClick={act("shell")} disabled={!r.exists} />

@@ -12,6 +12,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { b64ToBytes, hookEvents, pty, sessions } from "../lib/ipc";
 import { hookArgs } from "./hooks";
+import { worktreeOf } from "./launch";
 import { noteTabInput } from "./activity";
 import { isTypedInput } from "./links";
 import { hoverLink, leaveLink, openLink, rangeText, startLinkTracking } from "./terminalLinks";
@@ -419,7 +420,8 @@ async function argsForSpawn(key: string, tab: Tab): Promise<string[]> {
   updateTab(key, { resumeSession: null });
   const candidate = resumeCandidate(tab, store.get(prefsAtom).resumeOnRestart);
   if (!candidate) return tab.args;
-  const ok = await sessions.resumable({ sessionId: candidate, cwd: tab.cwd }).catch(() => false);
+  // A tab started with --worktree <name> keeps its transcript under the worktree's project dir (launch.ts).
+  const ok = await sessions.resumable({ sessionId: candidate, cwd: tab.cwd, worktree: worktreeOf(tab.args) }).catch(() => false);
   return spawnArgs(tab.args, candidate, ok);
 }
 

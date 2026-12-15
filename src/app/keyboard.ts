@@ -8,11 +8,15 @@ import { closeActiveTab, cycleTab, newTabWithPicker } from "./tabs";
 import { togglePalette } from "./palette";
 import { toggleSplit } from "./split";
 import { toggleScratch } from "./scratchState";
+import { openLaunchSheet } from "./LaunchSheet";
 
 function run(a: ShortcutAction) {
   switch (a.type) {
     case "newTab":
       void newTabWithPicker();
+      return;
+    case "newTabWithOptions":
+      void openLaunchSheet();
       return;
     case "closeTab":
       closeActiveTab();
@@ -67,7 +71,7 @@ export function installShortcuts(): () => void {
     if (!action) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.repeat && (action.type === "newTab" || action.type === "closeTab" || action.type === "palette" || action.type === "toggleSplit" || action.type === "toggleScratch")) return;
+    if (e.repeat && (action.type === "newTab" || action.type === "newTabWithOptions" || action.type === "closeTab" || action.type === "palette" || action.type === "toggleSplit" || action.type === "toggleScratch")) return;
     run(action);
   };
   window.addEventListener("keydown", onKey, true);

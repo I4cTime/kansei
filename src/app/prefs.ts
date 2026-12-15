@@ -54,6 +54,10 @@
 //                                          Claude Code hooks that report busy, waiting and done to Kansei; off, or for
 //                                          a tab with its own --settings, the status is polled (default true, see
 //                                          src/app/hooks.ts)
+//   launchMemory:     { folder, form }[]   the "New tab with options" sheet's last choice per folder (model,
+//                                          permission mode, effort, worktree on or off, extra arguments; never
+//                                          the worktree name), newest first, at most 30 folders; a folder last
+//                                          started with all defaults is dropped (see src/app/launch.ts)
 //
 // Usage from a panel:
 //   const prefs = useAtomValue(prefsAtom);
@@ -66,6 +70,7 @@ import { files, projects, type BoardConfig } from "../lib/ipc";
 import { debounce, getPaths, joinPath, store, toastError } from "./store";
 import { findPreset } from "./theme/presets";
 import { SCRATCH_DEFAULT, SCRATCH_MIN, SCRATCH_PREF_MAX } from "./scratch";
+import { sanitizeLaunchMemory, type LaunchMemoryEntry } from "./launch";
 
 export type NewTabCommand = "claude" | "shell";
 export type BuiltinTheme = "system" | "dark" | "light";
@@ -99,6 +104,7 @@ export type Prefs = {
   scratchHeight: number;
   resumeOnRestart: boolean;
   hookEvents: boolean;
+  launchMemory: LaunchMemoryEntry[];
 };
 
 export type MemoryView = "list" | "graph";
@@ -141,6 +147,7 @@ export const DEFAULT_PREFS: Prefs = {
   scratchHeight: SCRATCH_DEFAULT,
   resumeOnRestart: true,
   hookEvents: true,
+  launchMemory: [],
 };
 
 export const prefsAtom = atom<Prefs>(DEFAULT_PREFS);
@@ -238,6 +245,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
         : d.scratchHeight,
     resumeOnRestart: typeof r.resumeOnRestart === "boolean" ? r.resumeOnRestart : d.resumeOnRestart,
     hookEvents: typeof r.hookEvents === "boolean" ? r.hookEvents : d.hookEvents,
+    launchMemory: sanitizeLaunchMemory(r.launchMemory),
   };
 }
 

@@ -33,6 +33,12 @@ describe("shortcuts", () => {
     expect(matchShortcut(key("KeyL", { ctrlKey: true, key: "l" }))).toBeNull();
   });
 
+  it("maps Ctrl+Shift+N to the new tab with options sheet and leaves Ctrl+N to the terminal", () => {
+    expect(matchShortcut(key("KeyN"))).toEqual({ type: "newTabWithOptions" });
+    expect(matchShortcut(key("KeyN", { ctrlKey: true, key: "n" }))).toBeNull();
+    expect(matchShortcut(key("KeyT"))).toEqual({ type: "newTab" });
+  });
+
   it("labels the nav hints", () => {
     expect(panelShortcut("board", 1)).toBe("Ctrl+Shift+2");
     expect(panelShortcut("workflows", 9)).toBe("Ctrl+Shift+0");
