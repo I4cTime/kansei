@@ -6,6 +6,7 @@ import { attachTerminal, fitTerminal, focusTerminal, scheduleFit } from "./termi
 import { DEFAULT_RATIO, draggedTabAtom, effectiveRight, focusedPaneAtom, setRatio, splitAtom, splitWith, type Pane } from "./split";
 import { store } from "./store";
 import { Button } from "./ui";
+import { FindBar } from "./FindBar";
 import { accentVar } from "./accents";
 import { accentOfAtom, accentsOnAtom, activeAccentAtom } from "./accentState";
 import { linkHoverAtom } from "./terminalLinks";
@@ -200,6 +201,7 @@ function TerminalView({ tab, pane, ratio, focused, idleBorder }: { tab: Tab; pan
     >
       <div ref={ref} className="absolute inset-0 py-1 pl-2 pr-0" onMouseDown={() => focusTerminal(key)} />
       {pane && <LinkStrip tabKey={key} raised={dead} />}
+      <FindBar tabKey={key} />
       {dead && (
         <div className="absolute inset-x-0 bottom-0 z-10 flex items-center gap-3 border-t border-border bg-bg-raised/95 px-3 py-1.5 text-xs">
           <span className={tab.error ? "text-danger" : "text-fg-muted"}>

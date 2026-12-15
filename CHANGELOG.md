@@ -27,6 +27,15 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Find in terminal** (2026-12-14). Ctrl+Shift+F or "Find in terminal" in
+  the palette opens a find bar at the top right of the focused terminal pane
+  (each pane of the split has its own). It searches the scrollback as you
+  type and highlights every match in the theme's accent, the current one in
+  its warn colour, with a "3 of 17" counter; Enter and Shift+Enter step
+  through the matches, the toggles switch to case-sensitive and regular
+  expression search, and Esc closes the bar, clears the highlights and goes
+  back to the terminal. Each tab keeps its query, so reopening the bar
+  restores it. Uses `@xterm/addon-search` 0.16.
 - **Session context** (2026-12-14). What every session pays before the first
   message: a Projects row action (the scroll icon) and the palette command
   "Show session context" (active tab's folder) open a sheet listing every

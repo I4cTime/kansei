@@ -268,6 +268,13 @@ memory note, a rule, a CLAUDE.md) opens in the editor sheet at its line
 (`#L12` or `:12`); any other file is shown in the file manager, as is any file
 link with Ctrl+click. Other schemes are refused with a toast.
 
+**Find**: Ctrl+Shift+F (or "Find in terminal" in the palette) opens a find
+bar at the top right of the focused terminal pane. It searches the scrollback
+as you type and highlights the matches with a "3 of 17" counter; Enter and
+Shift+Enter go to the next and previous match, the two toggles switch to
+case-sensitive and regular expression search, and Esc closes the bar and
+returns to the terminal. Each tab keeps its last query for the next time.
+
 **Scratchpad**: Ctrl+Shift+Space (or the pencil at the end of the tab rail,
 or "Open scratchpad" in the palette) opens a drawer above the terminal to
 compose a long prompt in a Markdown editor. Ctrl+Enter sends it to the active
@@ -499,7 +506,7 @@ MCPs, Agents, Skills, Workflows), Ctrl+Shift+H opens Hooks and Ctrl+Shift+,
 Settings, Ctrl+Shift+P toggles the command palette (see
 [Panels](#panels)), Ctrl+Shift+\\ toggles the split terminal and Ctrl+Shift+Space the
 prompt scratchpad (see [Run](#run); inside it Ctrl+Enter sends, Ctrl+Shift+Enter
-pastes, Ctrl+L clears, Esc returns to the terminal), Esc closes the editor sheet, the palette and the
+pastes, Ctrl+L clears, Esc returns to the terminal), Ctrl+Shift+F finds in the terminal (see [Run](#run); Enter and Shift+Enter step, Esc closes), Esc closes the editor sheet, the palette and the
 Projects, Board and Calendar sheets, Ctrl+S saves in the editor, Ctrl+Enter saves the Edit sheet,
 Ctrl+Shift+C / V copy and paste in the terminal.
 
