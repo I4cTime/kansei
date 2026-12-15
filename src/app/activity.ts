@@ -1,8 +1,8 @@
 // Tab status and context gauge (CONTRACT.md "Tab status and context gauge").
 //
 // The backend emits `tabs:activity` with what each tab's Claude session is
-// doing (busy / waiting / idle from ~/.claude/sessions and `claude agents`)
-// and its context size. This module adds the idle-after-busy rule: a session
+// doing (busy / waiting / idle from Claude Code hook events, else polled from
+// ~/.claude/sessions and `claude agents`) and its context size. This module adds the idle-after-busy rule: a session
 // that goes from busy to idle shows as waiting ("turn finished") until its tab
 // gets keyboard input or is in view while the window has focus: the active tab,
 // or the split's right tab while its pane has focus (split.ts). It also raises a

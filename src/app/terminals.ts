@@ -10,7 +10,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { b64ToBytes, pty, sessions } from "../lib/ipc";
+import { b64ToBytes, hookEvents, pty, sessions } from "../lib/ipc";
+import { hookArgs } from "./hooks";
 import { noteTabInput } from "./activity";
 import { isTypedInput } from "./links";
 import { hoverLink, leaveLink, openLink, rangeText, startLinkTracking } from "./terminalLinks";
@@ -44,8 +45,20 @@ const idToKey = new Map<string, string>();
 type Pending = { chunks: Uint8Array[]; exited: boolean; code: number | null; at: number };
 const pending = new Map<string, Pending>();
 const spawning = new Set<string>();
-/** The args each tab's last pty spawn used (dev driver: whether a restored tab got --resume). */
+/** The args each tab's last pty spawn used (dev driver: whether a restored tab got --resume and --settings). */
 const lastArgs = new Map<string, string[]>();
+/** The hook settings file, asked once (hook_events_info); null when the hooks are not installed. */
+let hookSettings: Promise<string | null> | null = null;
+function hookSettingsPath(): Promise<string | null> {
+  hookSettings ??= hookEvents
+    .info()
+    .then((i) => i.settingsPath)
+    .catch(() => {
+      hookSettings = null;
+      return null;
+    });
+  return hookSettings;
+}
 
 /** Last good fitted size; used when a terminal is hidden at spawn time. */
 let lastGood: Dims = { cols: 100, rows: 30 };
@@ -347,14 +360,27 @@ export async function spawnTab(key: string): Promise<void> {
   try {
     await startPtyRouting();
     command = await spawnCommand(tab.command);
-    const args = await argsForSpawn(key, tab);
+    const resumed = await argsForSpawn(key, tab);
+    // Kansei's hook settings go in front (hooks.ts); env KANSEI_TAB / KANSEI_EVENTS follow from tabKey and hookEvents.
+    const enabled = store.get(prefsAtom).hookEvents;
+    const settingsPath = enabled ? await hookSettingsPath() : null;
+    const hooked = hookArgs({ command: tab.command, args: resumed, settingsPath, enabled });
+    const args = hooked.args;
     let dims = fitTerminal(key);
     if (!dims) {
       dims = lastGood;
       e.term.resize(dims.cols, dims.rows);
     }
     lastArgs.set(key, args);
-    const { id, pid } = await pty.spawn({ cwd: tab.cwd, command, args, cols: dims.cols, rows: dims.rows });
+    const { id, pid } = await pty.spawn({
+      cwd: tab.cwd,
+      command,
+      args,
+      cols: dims.cols,
+      rows: dims.rows,
+      tabKey: key,
+      hookEvents: hooked.hookEvents,
+    });
     if (!getTab(key) || !entries.has(key)) {
       // Closed while spawning.
       pending.delete(id);

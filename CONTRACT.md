@@ -61,7 +61,7 @@ Errors are returned as `Err(String)`; the front end shows them in a toast.
 
 | command | args | returns |
 |---|---|---|
-| `pty_spawn` | `{ cwd: string, command: string, args: string[], cols: number, rows: number }` | `{ id: string, pid: number \| null }` |
+| `pty_spawn` | `{ cwd: string, command: string, args: string[], cols: number, rows: number, tabKey?: string, hookEvents?: boolean }` | `{ id: string, pid: number \| null }` |
 | `pty_write` | `{ id, data: string }` | `null` |
 | `pty_resize` | `{ id, cols, rows }` | `null` |
 | `pty_kill` | `{ id }` | `null` |
@@ -76,7 +76,11 @@ Events emitted on the main window:
 
 Spawn details: portable-pty native system, size cols x rows, cwd as given, env
 inherits the process env plus `TERM=xterm-256color`, `COLORTERM=truecolor`,
-`KANSEI=1`. A reader thread per pty forwards output; chunks are coalesced for
+`KANSEI=1`, and for the hook events (see "Tab status and context gauge")
+`KANSEI_TAB=<tabKey>` when `tabKey` is given (1 to 128 of `[A-Za-z0-9_-]`,
+anything else is an error) and `KANSEI_EVENTS=<data>/hooks/events` when
+`hookEvents` is also true and the hook files are installed. `pty_write` hands
+the input of a pty with a tab key to the hook state (answer keys). A reader thread per pty forwards output; chunks are coalesced for
 up to ~4 ms before emitting to keep event volume sane. `pty_kill` sends the
 child a kill and drops the pair. Dropping the app kills every child.
 
@@ -186,9 +190,9 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
 - `prefs.json`: `{ newTabCommand: "claude" | "shell", claudeCommand: string, fontSize: number, fontFamily: string, theme: "system" | "dark" | "light",
   sidebarWidth, sidebarCollapsed, sidebarSection, pinnedProjects: string[], hiddenProjects: string[],
   workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number,
-  resumeOnRestart: boolean }` (see `src/app/prefs.ts`;
+  resumeOnRestart: boolean, hookEvents: boolean }` (see `src/app/prefs.ts`;
   `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad";
-  `resumeOnRestart` see "Resume on restart").
+  `resumeOnRestart` see "Resume on restart"; `hookEvents` see "Tab status and context gauge").
 - `claudeCommand` (default `""`, trimmed): the executable a Claude tab runs.
   `claudeCommand(prefs, local, home)` in `src/app/prefs.ts` returns the pref
   when non-empty (a leading `~/` expanded), else `<home>/.local/bin/claude`
@@ -211,6 +215,9 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
   buckets and `index.json` (see "Usage"). A cache like `search/`.
 - `mcp-health.json`: `{ results: Record<key, McpHealth> }`, the last probe
   result per MCP server key, merged on every check (see "MCP health").
+- `hooks/`: `relay.sh` (0700), `settings.json` (0600) and the spool
+  `events/` (0700) of the hook events, rewritten and emptied at every start
+  (see "Tab status and context gauge").
 - `scratch/`: prompt scratchpad drafts, `<key>.md` per project (the project
   path encoded like Claude's project dirs); an empty draft has no file (see
   "Prompt scratchpad").
@@ -1148,42 +1155,124 @@ type TabActivity = {
   pid: number;                 // the tab's pty child pid (Tab.pid)
   sessionId: string;
   status: "busy" | "waiting" | "idle";
-  /** Why it waits, when known: "permission prompt", "input needed", "sandbox request",
-   *  "worker request", "dialog open", or "turn finished" for the idle-after-busy rule. */
+  /** Why it waits, when known. Hook events: "permission to use <tool>" or the
+   *  notification's message. Poll: "permission prompt", "input needed", "sandbox
+   *  request", "worker request", "dialog open". Both: "turn finished" for the
+   *  idle-after-busy rule. */
   waitingFor: string | null;
   statusUpdatedAt: number;     // epoch ms
   context: { tokens: number; model: string | null } | null;   // null until the first assistant turn
 };
 ```
 
-Sources, in order of precedence:
+Two sources drive a tab (changed 2026-12-14): Claude Code hook events for
+the Claude tabs Kansei spawns, and the old poll for every tab that has not
+delivered an event (an older Claude Code, the pref off, a tab with its own
+`--settings`, `--bare`). The `tabs:activity` payload is the same for both.
 
-1. `~/.claude/sessions/<pid>.json` (internal format, read already by
-   `sessions.rs`): `status` is `busy` or `idle`, with `statusUpdatedAt`
-   (Claude Code 2.1.305 also writes `waiting` with `waitingFor` there, taken
-   as is). The
-   session pid is a descendant of the tab's pty child (the launcher execs
-   `claude`, which forks workers), so the match walks `/proc/<pid>/stat` parents
-   from the session pid upwards, at most 12 levels, until it reaches a tab pid.
-   Polled every second: one `read_dir` plus one `metadata` per file, parsed only
-   when the mtime changed.
-2. `claude agents --json --all` (the supported interface, see
-   code.claude.com/docs/en/agent-view): `status` adds `waiting` and
-   `waitingFor`. It costs a Node start, so it runs only while at least one
-   matched session is `busy` and then every 4 s, with a 3 s timeout, `claude`
-   from PATH (the `~/.local/bin/claude` launcher only when PATH has none: it
-   fetches credentials on every start, which this call does not need). A `waiting` entry overrides the file's `busy` for that session. Any
-   failure is logged once per minute through `watchdog::note` and ignored.
-3. The idle-after-busy rule, front end: a session that goes from `busy` to
-   `idle` becomes `waiting` with `waitingFor: "turn finished"` until the tab
-   receives keyboard input or becomes the active tab while the window has
-   focus; then it is `idle`. A tab that was never busy in this process is
-   `idle`.
+**1. Hook events** (`src-tauri/src/hook_events.rs`, docs:
+code.claude.com/docs/en/hooks). Kansei never edits `~/.claude/settings.json`.
+At startup it writes into `<data>/hooks/` (so a dev instance with its own
+`KANSEI_DATA_DIR` has its own):
+
+- `relay.sh` (0700), a POSIX sh script. Without `KANSEI_EVENTS` naming a
+  directory it exits at once. Otherwise it writes, with `umask 077`, the file
+  `$KANSEI_EVENTS/.<ts>.<pid>.tmp` holding a line with `$KANSEI_TAB`, a line
+  with `<ts>` (`date +%s%N`, whole seconds plus nine zeros where `%N` is not
+  supported) and the hook's stdin JSON, then renames it to `<ts>.<pid>.ev`.
+  Prints nothing (stdout and stderr to /dev/null), always exits 0, no network.
+- `settings.json` (0600): only a `hooks` block. Each of `SessionStart`,
+  `UserPromptSubmit`, `PermissionRequest`, `Notification`, `PostToolUse`,
+  `PostToolUseFailure`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`,
+  `SubagentStop` gets one matcher-less entry `{ type: "command", command:
+  "'<data>/hooks/relay.sh'", async: true, timeout: 10 }`. `async` means Claude
+  Code starts the relay and goes on without waiting (stdin is still the
+  payload). Hooks from several settings sources add up (user, project, local,
+  plugins, `--settings`; the same handler in two files runs once), so the
+  user's own hooks keep running.
+- `events/` (0700), the spool, emptied at startup.
+
+At spawn (`src/app/hooks.ts`, `hookArgs`, pure): when `prefs.hookEvents` is
+on, the tab's command is the logical `claude`, `hook_events_info` returned a
+settings path and the spawn args (after the resume rules) have no
+`--settings <x>` or `--settings=<x>` of their own (before a `--`), the args
+become `["--settings", <settings.json>, ...args]`, in front so a `--` or a
+prompt never swallows it, and `pty_spawn` gets `hookEvents: true`. Every
+spawn passes `tabKey` (the tab's key). Never written to `tabs.json`. Turning
+the pref off applies to tabs spawned after the change.
+
+The activity thread drains the spool every 250 ms: one `read_dir` of a
+normally empty directory; each `*.ev` file is read (over 16 MB: dropped),
+deleted, and parsed tolerantly (unknown events and fields ignored; a missing
+tab key, timestamp or `hook_event_name`, or bad JSON, drops the file and is
+logged once per run); `.tmp` files older than 60 s are removed. Events apply
+in timestamp order per tab; an event older than the newest one applied is
+skipped (the relays run in parallel). Fields read: `hook_event_name`,
+`session_id`, `transcript_path`, `cwd`, `source`, `notification_type`,
+`message`, `tool_name`, `agent_id`. The state machine (`step`, pure):
+
+| event | state |
+|---|---|
+| `SessionStart` (`source` not `compact`) | idle |
+| `UserPromptSubmit` | busy |
+| `PermissionRequest` | waiting, `waitingFor` "permission to use <tool_name>" |
+| `Notification` `permission_prompt` | waiting, `waitingFor` = `message` |
+| `Notification` `elicitation_dialog`, `elicitation_url_dialog`, `agent_needs_input` | waiting, `waitingFor` = `message` |
+| `Notification` `idle_prompt` | idle, only when busy (a missed Stop) |
+| `PostToolUse`, `PostToolUseFailure`, `SubagentStop` | busy, only when waiting on a prompt from the same agent (`agent_id`, none = the main thread) |
+| `Stop`, `StopFailure`, `Interrupt`, `SessionEnd` | idle |
+| answer key while waiting (`pty_write`) | busy |
+
+Every event sets the tab's session id from `session_id` (the resume feature
+takes it from `tabs:activity`). No hook fires when a permission dialog is
+answered (Claude Code runs PreToolUse, then the permission check, then the
+tool, then PostToolUse), so the way back from waiting is the answer key:
+`pty_write` to a pty with a tab key passes input of at most two bytes to the
+state, and Enter (`\r`) at any prompt, or a single digit 1 to 9 at a
+permission prompt (its options are numbered), makes it busy at once; the
+tool result (PostToolUse) confirms it. Escape (deny) is left to the
+`Interrupt` event. A long approved tool therefore shows busy, not waiting.
+
+A tab is driven by events once it delivered one since its pty started (a
+restart, a new pid for the same key, starts over on the poll) and knows its
+session id; `hook_events_status` says which source drives each live pty.
+Event-driven tabs are left out of the session-file match and of `claude
+agents`. Their context: on each event the transcript (`transcript_path` when
+it is `<~/.claude/projects>/*/<session>.jsonl`, else the guess and search
+below) is re-read when its size changed, on every tick for the next 2 s.
+`statusUpdatedAt` is the event's timestamp.
+
+**2. The poll**, for the other tabs, in order of precedence:
+
+- `~/.claude/sessions/<pid>.json` (internal format, read already by
+  `sessions.rs`): `status` is `busy` or `idle`, with `statusUpdatedAt`
+  (Claude Code 2.1.305 also writes `waiting` with `waitingFor` there, taken
+  as is). The session pid is a descendant of the tab's pty child (the
+  launcher execs `claude`, which forks workers), so the match walks
+  `/proc/<pid>/stat` parents from the session pid upwards, at most 12 levels,
+  until it reaches a tab pid. Polled every second: one `read_dir` plus one
+  `metadata` per file, parsed only when the mtime changed. Event-driven tab
+  pids are left out of the match.
+- `claude agents --json --all` (the supported interface, see
+  code.claude.com/docs/en/agent-view): `status` adds `waiting` and
+  `waitingFor`. It costs a Node start, so it runs only while at least one
+  matched session is `busy` and then every 4 s, with a 3 s timeout, `claude`
+  from PATH (the `~/.local/bin/claude` launcher only when PATH has none: it
+  fetches credentials on every start, which this call does not need). A
+  `waiting` entry overrides the file's `busy` for that session. Any failure
+  is logged once per minute through `watchdog::note` and ignored. Only polled
+  tabs count as busy for it, so it never runs while every busy tab is
+  event-driven.
+- The idle-after-busy rule, front end (both sources): a session that goes
+  from `busy` to `idle` becomes `waiting` with `waitingFor: "turn finished"`
+  until the tab receives keyboard input or becomes the active tab while the
+  window has focus; then it is `idle`. A tab that was never busy in this
+  process is `idle`. For a hook-driven tab this is what `Stop` turns into.
 
 Context: the transcript is `~/.claude/projects/<encoded cwd>/<sessionId>.jsonl`;
 when the encoded dir guess misses, the file is found by name under
-`~/.claude/projects/*/` once and cached per session. On each poll where the
-transcript's size changed, the last 64 KB are read (growing to 256 KB and
+`~/.claude/projects/*/` once and cached per session. On each poll (a polled
+tab) or event (a hook-driven tab, see above) where the transcript's size changed, the last 64 KB are read (growing to 256 KB and
 1 MB when they hold no usage line, stopping once the window reaches back past
 the previous size: one attachment or tool-result line can exceed 64 KB) and
 the last non-sidechain, non-`<synthetic>` line with
@@ -1199,10 +1288,19 @@ tooltip says which. The gauge is hidden while `context` is null.
 
 ### Rust (`src-tauri/src/activity.rs`)
 
-- `activity::start(app)` from the setup hook: the 1 s poll thread above. It
-  emits `tabs:activity` with `TabActivity[]` (camelCase) only when the array
-  changed (status, waitingFor, tokens or membership). The set of tab pids comes
-  from `pty::PtyState` (all live ptys with a pid; no front-end registration).
+- `activity::start(app)` from the setup hook: one thread that drains the hook
+  spool every 250 ms and polls every second (only the tabs no event drives),
+  merges both lists by pid and emits `tabs:activity` with `TabActivity[]`
+  (camelCase) only when the array changed (status, waitingFor, tokens or
+  membership). The tabs come from `pty::PtyState::live_tabs()` (pid and tab
+  key of every live pty; no front-end registration).
+- `hook_events.rs`: `HookEvents` (managed state, `setup()` installs the files
+  and disables the hooks with a log line when that fails), `parse_event`,
+  `drain_dir`, `step`, `step_input`, `answers`, `settings_json`, `pty_env`,
+  `RELAY_SH`. Commands `hook_events_info` -> `{ settingsPath: string | null,
+  spool: string | null }` and `hook_events_status` -> `{ tabKey, pid, source:
+  "hooks" | "poll", events, lastEvent, lastEventAt, sessionId, status,
+  waitingFor }[]` per live pty.
 - `claude agents --json --all` parsing: `sessionId`, `pid`, `status`,
   `waitingFor` from each entry; `pid` matched the same way. Pure parse fn,
   tested on a fixture with interactive and background entries.
@@ -1211,8 +1309,15 @@ tooltip says which. The gauge is hidden while `context` is null.
   argv only, detached and reaped; `Ok(false)` when neither exists.
 - Tests: parent-walk matching on a fake `/proc` layout (a `proc_root` parameter),
   usage extraction from a transcript tail (last assistant line wins, non-usage
-  lines ignored, truncated first line tolerated), change detection, and the
-  agents JSON parse.
+  lines ignored, truncated first line tolerated), change detection, the
+  agents JSON parse, and the merge of both lists. `hook_events.rs`: the parser
+  and the state machine on payloads captured from Claude Code 2.1.347
+  (SessionStart startup and resume, UserPromptSubmit, PermissionRequest,
+  PostToolUse, Stop, SessionEnd; Notification in its documented shape),
+  answer keys, the spool drain on a temp dir, the install (modes, emptied
+  spool), the live state (sync, drain, restart, closed tab), and `relay.sh` run
+  through `sh` with a fake payload: a no-op without `KANSEI_EVENTS` or with a
+  missing directory, one private `.ev` file with it.
 
 ### Front end
 
@@ -1232,10 +1337,15 @@ tooltip says which. The gauge is hidden while `context` is null.
   "123k of 200k tokens (61 %), <model>". No animation (hidden workspaces get no
   frames on this machine).
 - Settings, This app, Terminal: "Context window" number input (prefs.contextWindow,
-  50k to 2M) and a "Notify when a hidden tab needs you" switch (prefs.notifyWaiting,
-  default on).
+  50k to 2M), a "Notify when a hidden tab needs you" switch (prefs.notifyWaiting,
+  default on) and a "Tab status from Claude Code hooks" switch (prefs.hookEvents,
+  default on, non-booleans read as the default).
 - Sessions panel: the LIVE badge shows the status word too.
-- Dev driver: `t.activity.{activityAtom, tabActivity}`.
+- Dev driver: `t.activity.{activityAtom, tabActivity}`; `t.hooks.sources()`
+  lists each tab's `key, title, pid, source` ("hooks", "poll", or null without
+  a live pty), `events, lastEvent, lastEventAt, status, waitingFor` and
+  `hooked` (its last spawn's args carry `--settings`); `t.hooks.{status, info,
+  hookArgs, hasSettingsFlag}`.
 - `src/lib/ipc.ts`: `activity.onChange(cb)`, `activity.notify(a)`, `TabActivity`.
 
 ### Docs

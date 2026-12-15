@@ -360,6 +360,13 @@ function AppSettings() {
         </div>
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Tab status from Claude Code hooks</span>
+            <Toggle label="Tab status from Claude Code hooks" checked={prefs.hookEvents} onChange={(v) => save({ hookEvents: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">Claude tabs report busy, waiting and done through hooks Kansei adds with --settings; your own settings and hooks stay as they are. Off, or for a tab with its own --settings, the status is polled. Applies to tabs started after the change.</span>
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
             <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Check MCP servers at startup</span>
             <Toggle label="Check MCP servers at startup" checked={prefs.mcpHealthAtStartup} onChange={(v) => save({ mcpHealthAtStartup: v })} />
           </div>

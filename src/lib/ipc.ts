@@ -198,7 +198,11 @@ export type Schedule = {
 export type ActivityDay = { date: string; projects: Record<string, number> };
 
 export const pty = {
-  spawn: (a: { cwd: string; command: string; args: string[]; cols: number; rows: number }) =>
+  /**
+   * tabKey sets KANSEI_TAB in the child's env; hookEvents (with a tabKey) adds KANSEI_EVENTS, for a spawn whose args
+   * carry Kansei's hook settings (CONTRACT.md "Tab status and context gauge").
+   */
+  spawn: (a: { cwd: string; command: string; args: string[]; cols: number; rows: number; tabKey?: string; hookEvents?: boolean }) =>
     invoke<{ id: string; pid?: number | null }>("pty_spawn", a),
   write: (id: string, data: string) => invoke<null>("pty_write", { id, data }),
   resize: (id: string, cols: number, rows: number) => invoke<null>("pty_resize", { id, cols, rows }),
@@ -413,8 +417,9 @@ export type TabActivity = {
   sessionId: string;
   status: "busy" | "waiting" | "idle";
   /**
-   * Why it waits, when known: "permission prompt", "input needed", "sandbox request", "worker request",
-   * "dialog open", or "turn finished" for the idle-after-busy rule.
+   * Why it waits, when known. Hook-driven tabs: "permission to use <tool>", or the message of Claude Code's
+   * notification ("Claude needs your permission to use Bash"). Polled tabs: "permission prompt", "input needed",
+   * "sandbox request", "worker request", "dialog open". Both: "turn finished" for the idle-after-busy rule.
    */
   waitingFor: string | null;
   /** Epoch ms. */
@@ -423,8 +428,30 @@ export type TabActivity = {
   context: { tokens: number; model: string | null } | null;
 };
 
+/** Which source drives a live pty's tab status (hook_events_status, dev driver). */
+export type HookTabSource = {
+  tabKey: string | null;
+  pid: number;
+  /** "hooks" once the tab's Claude delivered a hook event, else "poll". */
+  source: "hooks" | "poll";
+  events: number;
+  lastEvent: string | null;
+  /** Epoch ms the last event was drained; 0 when none. */
+  lastEventAt: number;
+  sessionId: string | null;
+  status: "busy" | "waiting" | "idle" | null;
+  waitingFor: string | null;
+};
+
+export const hookEvents = {
+  /** The `--settings` file Claude tabs get, and the spool; null when the hook files could not be written. */
+  info: () => invoke<{ settingsPath: string | null; spool: string | null }>("hook_events_info"),
+  /** Per live pty: hooks or poll, and its last event. */
+  status: () => invoke<HookTabSource[]>("hook_events_status"),
+};
+
 export const activity = {
-  /** Fires with every matched tab whenever status, waitingFor, tokens or membership changed (polled every second). */
+  /** Fires with every Claude tab whenever status, waitingFor, tokens or membership changed (hook events, else polled every second). */
   onChange: (cb: (list: TabActivity[]) => void): Promise<UnlistenFn> =>
     listen<TabActivity[]>("tabs:activity", (ev) => cb(ev.payload)),
   /** Desktop notification (omarchy-notification-send, else notify-send); false when neither exists. */
