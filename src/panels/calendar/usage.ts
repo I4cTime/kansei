@@ -183,6 +183,11 @@ export function loadUsage(from: Ymd, to: Ymd, debounceMs = USAGE_DEBOUNCE_MS): P
   });
 }
 
+/** Epoch ms the last usage load finished; null before the first. */
+export function usageLoadedAt(): number | null {
+  return lastLoad?.at ?? null;
+}
+
 /** True when no load covering `day` finished in the last `maxAgeMs`. */
 export function usageIsStale(day: Ymd, now = Date.now(), maxAgeMs = USAGE_REFRESH_MS): boolean {
   return !lastLoad || day < lastLoad.from || day > lastLoad.to || now - lastLoad.at > maxAgeMs;

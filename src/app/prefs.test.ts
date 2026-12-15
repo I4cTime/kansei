@@ -93,6 +93,15 @@ describe("sanitizePrefs hookEvents", () => {
   });
 });
 
+describe("sanitizePrefs watchFiles", () => {
+  it("defaults to on and keeps only booleans", () => {
+    expect(DEFAULT_PREFS.watchFiles).toBe(true);
+    expect(sanitizePrefs({}).watchFiles).toBe(true);
+    expect(sanitizePrefs({ watchFiles: false }).watchFiles).toBe(false);
+    expect(sanitizePrefs({ watchFiles: "no" }).watchFiles).toBe(true);
+  });
+});
+
 describe("sanitizePrefs launchMemory", () => {
   it("defaults to empty and keeps valid entries only", () => {
     expect(DEFAULT_PREFS.launchMemory).toEqual([]);

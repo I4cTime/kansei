@@ -6,6 +6,7 @@ import { Badge, Button, Field, IconButton, Select, TextArea, TextInput, cx } fro
 import { CodeEditor } from "../shared/CodeEditor";
 import { useOpenEditor } from "../shared/EditorSheet";
 import { errText, useLoad, usePaths, useToast } from "../shared/hooks";
+import { useAreaReload } from "../../app/watch";
 import { ConfirmBar, EmptyState, Note, Panel, Row, SectionHeader } from "../shared/list";
 import { basename, joinPath, tildify } from "../shared/paths";
 import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
@@ -53,8 +54,11 @@ export function McpPanel() {
   const extras = useLoad(
     useCallback(() => mcp.extras(), []),
     [],
+    { watch: ["mcp", "user"] },
   );
   const [editing, setEditing] = useState<string | null>(null); // key, or "new"
+  // ~/.claude.json (and the project's .mcp.json); held while a server is being edited.
+  useAreaReload(projectRoot ? ["mcp", "project"] : ["mcp"], () => void servers.refresh(), { paused: editing !== null });
   const anyChecking = Object.keys(useAtomValue(checkingAtom)).length > 0;
 
   const fileServers = useMemo(

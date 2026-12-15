@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { useAtomValue } from "jotai";
 import { ChevronLeft, ChevronRight, RefreshCw, Repeat } from "lucide-react";
 import { schedule as scheduleIpc, type BoardItem, type UsageDay } from "../../lib/ipc";
+import { useAreaReload, useWatching } from "../../app/watch";
 import { Badge, Button, IconButton, cx } from "../ui";
 import { EmptyState, Panel, SectionHeader } from "../shared/list";
 import { openSheet } from "../shared/Sheet";
@@ -64,8 +65,15 @@ import {
 
 type View = "week" | "month";
 const MAX_CELL_TASKS = 4;
-/** Activity and usage reload together on this interval. */
+/** Activity and usage reload together on this interval while the watcher does not cover `sessions`. */
 const ACTIVITY_REFRESH_MS = USAGE_REFRESH_MS;
+/**
+ * While it does, a sessions change reloads them, at most as often as the timer
+ * did (usage re-reads grown transcripts): a busy claude costs no more than
+ * before, an idle machine costs nothing.
+ */
+const ACTIVITY_WATCH_MIN_MS = USAGE_REFRESH_MS;
+const ACTIVITY_AREAS = ["sessions"] as const;
 const DRAG_SLOP = 4;
 
 type Drag = { item: BoardItem; pointerId: number; x0: number; y0: number; x: number; y: number; active: boolean; over: Ymd | null };
@@ -376,9 +384,14 @@ export function CalendarPanel() {
   );
   useEffect(() => {
     loadActivity(false);
+  }, [loadActivity]);
+  const watchingSessions = useWatching(ACTIVITY_AREAS);
+  useEffect(() => {
+    if (watchingSessions) return;
     const t = window.setInterval(() => !document.hidden && loadActivity(true), ACTIVITY_REFRESH_MS);
     return () => window.clearInterval(t);
-  }, [loadActivity]);
+  }, [loadActivity, watchingSessions]);
+  useAreaReload(ACTIVITY_AREAS, () => loadActivity(true), { minIntervalMs: ACTIVITY_WATCH_MIN_MS, name: "calendar" });
 
   const { drag, handlers, justDragged } = useTaskDrag((item, day) => void setItemField(item.itemId, "scheduled", day));
 

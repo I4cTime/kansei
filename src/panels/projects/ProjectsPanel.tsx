@@ -6,6 +6,7 @@ import { prefsAtom, setPrefs } from "../../app/prefs";
 import { projectAtom } from "../../app/project";
 import { CLAUDE, SHELL_COMMAND, activeTabAtom, openTab } from "../../app/tabs";
 import { store } from "../../app/store";
+import { useAreaReload, useWatching } from "../../app/watch";
 import { Badge, Button, IconButton, Select, cx } from "../ui";
 import { getPaths, useToast } from "../shared/hooks";
 import { EmptyState, Panel, SearchInput, SectionHeader } from "../shared/list";
@@ -47,6 +48,21 @@ function todayFirst(nodes: WorkspaceNode[], path: string | null): WorkspaceNode[
 }
 
 const AUTO_REFRESH_MS = 15_000;
+/**
+ * While the watcher covers the areas below (CONTRACT.md "File watching"): what
+ * it cannot see, markers deeper than a root's subfolders and of folders
+ * outside the roots, a claude that died without removing its sessions file,
+ * and the relative times.
+ */
+const WATCHING_REFRESH_MS = 60_000;
+const PROJECT_AREAS = ["projects", "sessions", "memory", "project"] as const;
+/**
+ * A load scans every workspace root. Folder, marker, memory and project-file
+ * changes reload at once; `sessions` (busy transcripts) at most once per 15 s,
+ * the rate of the timer before file watching, so a busy claude never makes
+ * this panel do more work than it did then.
+ */
+const WATCH_MIN_INTERVAL = { sessions: 15_000 } as const;
 /** projects_info looks at no more than this many paths per call. */
 const INFO_CHUNK = 500;
 
@@ -115,11 +131,19 @@ function useProjects() {
 
   useEffect(() => {
     void load(false);
-    const t = window.setInterval(() => {
-      if (!document.hidden) void load(true);
-    }, AUTO_REFRESH_MS);
-    return () => window.clearInterval(t);
   }, [load]);
+
+  const watching = useWatching(PROJECT_AREAS);
+  useEffect(() => {
+    const t = window.setInterval(
+      () => {
+        if (!document.hidden) void load(true);
+      },
+      watching ? WATCHING_REFRESH_MS : AUTO_REFRESH_MS,
+    );
+    return () => window.clearInterval(t);
+  }, [load, watching]);
+  useAreaReload(PROJECT_AREAS, () => void load(true), { minIntervalMs: WATCH_MIN_INTERVAL, name: "projects" });
 
   return { data, setData, loading, reload: load };
 }

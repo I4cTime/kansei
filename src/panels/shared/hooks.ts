@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSetAtom } from "jotai";
 import { files, type Paths } from "../../lib/ipc";
 import { pushToastAtom } from "../../lib/overlay";
+import type { WatchArea } from "../../lib/ipc";
+import { useAreaReload } from "../../app/watch";
 
 export function errText(e: unknown): string {
   if (typeof e === "string") return e;
@@ -51,14 +53,32 @@ export function usePaths(): Paths | null {
   return p;
 }
 
-/** Load async data on mount (and when deps change), toast errors, expose reload. */
-export function useLoad<T>(fn: (() => Promise<T>) | null, deps: unknown[]) {
+/**
+ * Load async data on mount (and when deps change), toast errors, expose reload.
+ * `refresh()` is the silent reload a file change triggers (CONTRACT.md "File
+ * watching"): no spinner, the old data stays until the new data is in, and a
+ * failure keeps the old data and toasts once per failure streak. With
+ * `opts.watch`, a change in one of those areas calls `refresh()` while the
+ * component is mounted (useAreaReload). Only the result of the newest load
+ * (by start) lands in `data`; the load function must only return data, never
+ * set component state (form drafts seed from `data`: ./draft.ts). `error` is
+ * the newest manual load's failure (cleared by a success); with
+ * `opts.showsErrors` the component shows it and a manual load does not toast.
+ */
+export function useLoad<T>(
+  fn: (() => Promise<T>) | null,
+  deps: unknown[],
+  opts: { watch?: readonly WatchArea[]; showsErrors?: boolean } = {},
+) {
   const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const toast = useToast();
   const seq = useRef(0);
+  const failing = useRef(false);
   const fnRef = useRef(fn);
   fnRef.current = fn;
+  const showsErrors = !!opts.showsErrors;
 
   const reload = useCallback(async () => {
     const f = fnRef.current;
@@ -67,13 +87,44 @@ export function useLoad<T>(fn: (() => Promise<T>) | null, deps: unknown[]) {
     setLoading(true);
     try {
       const v = await f();
-      if (my === seq.current) setData(v);
+      if (my === seq.current) {
+        setData(v);
+        setError(null);
+      }
+      failing.current = false;
     } catch (e) {
-      if (my === seq.current) toast.error(e);
+      if (my === seq.current) {
+        setError(errText(e));
+        if (!showsErrors) toast.error(e);
+      }
+      failing.current = true;
     } finally {
       if (my === seq.current) setLoading(false);
     }
+  }, [toast, showsErrors]);
+
+  const refresh = useCallback(async () => {
+    const f = fnRef.current;
+    if (!f) return;
+    const my = ++seq.current;
+    try {
+      const v = await f();
+      if (my === seq.current) {
+        setData(v);
+        setError(null);
+      }
+      failing.current = false;
+    } catch (e) {
+      // The old data stays; one toast per failure streak.
+      if (my === seq.current && !failing.current) toast.error(e);
+      failing.current = true;
+    } finally {
+      // A manual load that this refresh superseded left its spinner on.
+      if (my === seq.current) setLoading(false);
+    }
   }, [toast]);
+
+  useAreaReload(opts.watch ?? [], () => void refresh());
 
   useEffect(() => {
     if (!fnRef.current) {
@@ -84,7 +135,7 @@ export function useLoad<T>(fn: (() => Promise<T>) | null, deps: unknown[]) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reload, fn === null, ...deps]);
 
-  return { data, loading, reload, setData };
+  return { data, error, loading, reload, refresh, setData };
 }
 
 /** Read a JSON object file; missing file -> {}. Throws on invalid JSON. */

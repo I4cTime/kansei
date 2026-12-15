@@ -39,6 +39,7 @@ export function WorkflowsPanel() {
       return { dir: p.workflowsDir, list: await loadWorkflows(p.workflowsDir) };
     }, []),
     [],
+    { watch: ["user"] },
   );
   const total = wf.data?.list.length ?? 0;
 

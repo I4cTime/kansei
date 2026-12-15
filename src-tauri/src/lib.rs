@@ -16,6 +16,7 @@ mod sessions;
 mod theme;
 mod transcripts;
 mod usage;
+mod watch;
 mod watchdog;
 mod workspace;
 
@@ -32,6 +33,7 @@ pub fn run() {
         .manage(pty::PtyState::default())
         .manage(hook_events::HookEvents::setup())
         .manage(driver::DriverState::default())
+        .manage(watch::WatchState::default())
         .setup(|app| {
             driver::start(app.handle());
             watchdog::start(app.handle());
@@ -98,6 +100,8 @@ pub fn run() {
             activity::notify,
             hook_events::hook_events_info,
             hook_events::hook_events_status,
+            watch::watch_configure,
+            watch::watch_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

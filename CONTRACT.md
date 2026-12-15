@@ -203,6 +203,7 @@ in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
 - `src/app/**` - shell: layout, sidebar frame + nav, tab rail, terminal, tab
   store, persistence, shortcuts, toasts. (Agent B)
 - `src/panels/plugins/**` - the Plugins panel (see "Plugins"); `src-tauri/src/plugins.rs` its command.
+- `src/app/watch.ts` and `src-tauri/src/watch.rs` - file watching (see "File watching").
 - `src/panels/**` - the seven panels and the editor sheet. Export
   `PANELS: PanelDef[]` from `src/panels/index.ts`. (Agent C)
 - `src-tauri/**` - Rust. (Agent A)
@@ -220,10 +221,10 @@ in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
 - `prefs.json`: `{ newTabCommand: "claude" | "shell", claudeCommand: string, fontSize: number, fontFamily: string, theme: "system" | "dark" | "light",
   sidebarWidth, sidebarCollapsed, sidebarSection, pinnedProjects: string[], hiddenProjects: string[],
   workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number,
-  resumeOnRestart: boolean, hookEvents: boolean, launchMemory: { folder, form }[] }` (see `src/app/prefs.ts`;
+  resumeOnRestart: boolean, hookEvents: boolean, launchMemory: { folder, form }[], watchFiles: boolean }` (see `src/app/prefs.ts`;
   `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad";
   `resumeOnRestart` see "Resume on restart"; `hookEvents` see "Tab status and context gauge";
-  `launchMemory` see "Launch options").
+  `launchMemory` see "Launch options"; `watchFiles` see "File watching").
 - `claudeCommand` (default `""`, trimmed): the executable a Claude tab runs.
   `claudeCommand(prefs, local, home)` in `src/app/prefs.ts` returns the pref
   when non-empty (a leading `~/` expanded), else `<home>/.local/bin/claude`
@@ -442,7 +443,9 @@ config), `mcpJson` = `.mcp.json` is a file, `git` = `.git` exists (file or dir).
 
 Panel:
 - Same loading as Sessions: manual load with the spinner, silent refresh every
-  15 s while the document is visible, toast only on a new failure. Folders
+  15 s while the document is visible, toast only on a new failure. (Since
+  2026-12-15 file events drive the silent refresh and the timer is 60 s while
+  watching, see "File watching".) Folders
   pinned between loads get their facts fetched right away.
 - Search box (all words, case-insensitive, over label and path) and a filter:
   Pinned, Recent (default: pinned group first, then the rest by last activity;
@@ -3408,3 +3411,360 @@ read-only MCP servers in the MCPs panel.
 ### Docs
 
 README Panels list and Keyboard, CHANGELOG under Unreleased.
+
+## File watching (added 2026-12-15)
+
+Panels used to learn about changes on disk from timers (Projects and Sessions
+every 15 s, Calendar activity and usage every 5 min, the Today strip's usage
+check every minute) or from their Refresh button; the other panels went stale
+while open. Now one inotify watcher in the Rust core reports which **area**
+changed, and every mounted panel reloads the data of its areas. The watcher
+never reports paths or contents, and Kansei works fully with it off.
+
+### Areas
+
+An area is a set of paths. A path belongs to the first matching row; one event
+can belong to two areas only when the selected project is home or a workspace
+root (then both rules apply). `<p>` is the selected project's root (the active
+tab's `projectAtom.root`), `<r>` each workspace root the last `workspace_scan`
+found (`prefs.workspaceRoots` that exist). Every configured folder is
+canonicalised before planning (see Commands), so `<p>` and `<r>` are real
+paths.
+
+| area | paths (what is reported) | inotify watches | panels |
+|---|---|---|---|
+| `user` | `~/.claude/{settings.json, settings.local.json, CLAUDE.md}`; `~/.claude/agents/*`, `~/.claude/workflows/*`, `~/.claude/rules/**`, `~/.claude/skills/<name>` and `~/.claude/skills/<name>/*`; `~/.claude/plugins/{installed_plugins.json, known_marketplaces.json}`; each of those folders appearing or going | `~/.claude` (non-recursive), `agents`, `workflows`, `plugins` (non-recursive), `rules` (recursive; a symlinked `rules` folder itself is followed, links below it are not), `skills` and each real (non-link) skill folder (non-recursive) | Agents, Skills, Rules, Workflows, Hooks, Settings (Claude, Permissions), Plugins (user scope), MCPs (the read-only plugin servers) |
+| `mcp` | `~/.claude.json` only (`.claude.json.kansei-bak` and every other home entry are ignored) | home (non-recursive: the file is replaced by rename, so a watch on its inode would go deaf) | MCPs |
+| `sessions` | `~/.claude/projects/**` except `<encoded>/memory` and below (a `<encoded>` folder itself added, removed or renamed is `sessions` and `memory`); `~/.claude/sessions/*`; `~/.claude/history.jsonl` | `~/.claude/projects` (recursive), `~/.claude/sessions` (non-recursive), `~/.claude` (shared) | Sessions, Projects (sessions, LIVE badges, last activity), Calendar (activity and usage, at most every 5 min), Today strip usage |
+| `memory` | `~/.claude/projects/<encoded>/memory` and everything below it (classified by path before `sessions`) | shared with `sessions` | Memory (list and graph), Projects (memory counts) |
+| `project` | `<p>/{CLAUDE.md, CLAUDE.local.md, .mcp.json}`, `<p>/.claude` itself, `<p>/.claude/{settings.json, settings.local.json}`, `<p>/.claude/agents/*`, `<p>/.claude/rules/**`, `<p>/.claude/skills/<name>[/*]` | `<p>` and `<p>/.claude` (non-recursive), `agents` (non-recursive), `rules` (recursive; the folder itself followed when it is a link, links below it not), `skills` and each real skill folder (non-recursive) | project scope of Agents, Skills, Rules, Hooks, Settings, Permissions, Plugins, MCPs; `projectAtom` (`exists` flags, refreshed app-wide); Projects |
+| `projects` | in `<r>`: a folder entry added, removed or renamed, except dot names and `*.md` files; in a direct subfolder `<r>/<d>`: a folder added, removed or renamed, or one of the markers (any kind of change that adds, removes or renames it) `.git`, `.claude`, `CLAUDE.md`, `.mcp.json`, `pnpm-workspace.yaml`, `apps`, `packages` | `<r>` and each direct real subfolder that the scan does not skip (dot names, `node_modules`, `target`, `dist`, `build`, `out`), non-recursive | Projects |
+
+Not watched: `~/.claude/commands` (no panel lists it), the plugin cache trees
+under `~/.claude/plugins` (thousands of folders; only the two metadata files
+are read for areas), anything deeper in a project tree than the table says
+(`node_modules`, `target`, `.git` and a project's own files are never watched),
+and the files a symlinked skill or a link inside `rules` points at (links
+are not followed; the link itself appearing or going is seen). The `rules`
+folder itself and the configured folders are the exception: a watch on a
+link watches its target.
+
+Renames: inotify gives each side of a rename on its own. The new name is
+looked at (`symlink_metadata`): a folder counts as a folder, anything else
+(an editor's atomic save, a lockfile) as a file, so it is a `projects` event
+only for a marker name. The old name waits up to 100 ms for its new name
+(same notify tracker) and is then classified as the new name was; an old
+name whose new name never comes (moved out of every watched folder) cannot
+be looked at and counts as a folder.
+
+What `projects` does not see, so the Projects panel keeps a 60 s timer for it
+(15 s, as before, while the watcher is off or failing for its areas): markers
+two or more levels below a root (wrapper groups such as `products/mineui`,
+monorepo `apps/*` and `packages/*`), the `CLAUDE.md` / `.claude` / `.mcp.json`
+/ `.git` facts of pinned or session-only folders outside every root, a Claude
+process that died without removing its `~/.claude/sessions/<pid>.json` (the
+LIVE badge is a pid check), and the relative times ("5 min ago"). Sessions
+keeps a 60 s timer (15 s while off) for the same pid check, the pty list
+("in tab X") and relative times.
+
+Missing folders: a folder in the table that does not exist yet is not
+watched; its parent always is (`~` for `~/.claude`, `~/.claude` for its
+subfolders, `<p>` for `<p>/.claude`, `<p>/.claude` for its subfolders, a
+skills folder for its skill folders, `<r>` for its subfolders). A missing
+workspace root or project root is covered by a non-recursive watch on its
+nearest existing ancestor. When a planned folder (or an ancestor of one)
+appears, goes or is renamed, the watch set is recomputed (at most once per
+500 ms) and the area of that folder is reported. A watched folder that is
+removed or renamed leaves the watch set at once (`unwatch`, its entry
+dropped): inotify dropped its watch (or kept it on the moved folder), so a
+folder recreated under the same name is watched again by the next resync, as
+one that never existed would be. A watch a resync adds for a folder that
+(re)appeared reports that folder's areas once more, so a file written into
+it before the watch existed is not missed.
+
+### Rust (`src-tauri/src/watch.rs`)
+
+- `notify` 9.0.0 (`default-features = false`; Linux uses inotify), one
+  `RecommendedWatcher` configured with `with_follow_symlinks(false)` and
+  `EventKindMask::CORE` (create, remove, modify; no access events). The plain
+  watcher with Kansei's own coalescing, not `notify-debouncer-full`: the
+  debouncer coalesces per path with one timeout and keeps a file-id cache
+  of every file under a recursive watch (a walk of all transcripts at start
+  and on every new folder), while Kansei needs neither paths nor rename
+  stitching, only per-area rate limits with two different windows.
+- One thread `file-watch` owns the watcher, the classifier and the coalescer.
+  The notify handler and the commands send it messages over one channel; it
+  waits with `recv_timeout` until the next coalescer deadline. It never
+  blocks the async runtime; the commands run in `blocking`.
+- Classification (`classify(cfg, kind, path) -> { areas, resync }`, pure):
+  paths are compared as configured (canonical, see Commands), first against
+  the data dir (as given and canonical: dropped), then `~/.claude.json`, then
+  `~/.claude/...` by first component, then `<p>`, then each `<r>`. Only
+  create, remove and rename count for `projects` (data and metadata changes
+  of entries in a root never change the tree). A notify `Rescan` flag (inotify
+  queue overflow) reports every area.
+- Coalescing (`Coalescer`, pure, `now: Instant` passed in): trailing edge per
+  area. The first event of an idle area arms a deadline at `event + window`;
+  later events before it are folded in; at the deadline the area is reported
+  and its next deadline is at least `last report + window`. Windows:
+  `sessions` and `mcp` 2 s (both churn while a session is busy:
+  `~/.claude.json` is rewritten by every running claude), every other area
+  500 ms. Areas due at the same moment go out in one event.
+- Plan (`plan(cfg) -> Vec<Watch { path, recursive, areas }>`): the table
+  above, deduplicated (a recursive entry wins over a non-recursive one for the
+  same path), skipping missing folders (their nearest existing ancestor is
+  added once, non-recursive) and any folder that is or is inside the data
+  dir (by spelling, and by what the path resolves to, so a link into the data
+  dir is not planned either). `resync` diffs the plan against the current
+  watches (`unwatch` the gone, `watch` the new). `watched` counts the inotify watches the plan asks
+  for: one per non-recursive entry, and per recursive entry one per real
+  folder below it (counted at resync, links not followed).
+- Event `watch:changed` payload `{ areas: string[] }` (area names, sorted,
+  nothing else). Event `watch:status` payload `WatchStatus`, sent whenever
+  the status differs from the last one sent (a failure at runtime, a resync
+  that found or cleared one, the count moving, a configure), so the fallback
+  timers and the toast react at once.
+- Commands:
+
+| command | args | returns |
+|---|---|---|
+| `watch_configure` | `{ enabled: boolean, project: string \| null, roots: string[] }` | `WatchStatus` after the watch set was applied |
+| `watch_status` | `{}` | `WatchStatus` |
+
+  `WatchStatus { running: boolean, watched: number, failures: { path, reason, areas: string[] }[] }`.
+  `areas` on a failure is an addition to the shape asked for: it says which
+  panels must fall back to their timers, so one refused folder does not turn
+  watching off everywhere. `running` is false while disabled or when the
+  watcher could not start (that start failure is a failure entry with the
+  home path and every area). Validation, by the rules the other commands
+  apply to the same paths: `project` and every root must be absolute with no
+  `..`, the project must be a registered project root (the `files.rs`
+  allowlist set: terminal cwds, `project_root` results, scanned projects;
+  `files::is_project_root`), and each root a workspace root registered by
+  `workspace_scan` this run (`workspace::is_workspace_root`, the rule
+  `workspace_claude_md` uses); anything else is
+  `Err("watch path not allowed: <path>")`. At most 64 roots. The front end
+  therefore sends the roots of the last scan (`treeAtom`), not the prefs
+  list: a configured root that does not exist is not scanned and not watched
+  (its appearance is seen at the next scan: a roots change or the Projects
+  timer). Accepted paths are canonicalised (`files::canonical_nearest`: the
+  existing part resolved, a missing tail kept), as are home and the data dir,
+  so a root given through a link cannot bring the data dir into a watch. Home and the data dir come from the `files.rs` helpers
+  `claude_paths` uses (`home_dir`, `app_data_dir`), so a scratch instance
+  (`KANSEI_DATA_DIR`) never watches its own data dir and watches only the
+  roots its own prefs list (none by default).
+- Failures: a refused watch (`ENOSPC` reads as "inotify watch limit reached
+  (fs.inotify.max_user_watches)", `EMFILE` for `max_user_instances`, a
+  permission error as its OS text) is recorded with the plan entry's path and
+  areas, and that entry is retried at the next resync. A recursive watch
+  refused partway keeps the folders notify already added; the entry is
+  unwatched as a whole, so no watch exists that the status does not count. Errors the handler
+  receives later (a new folder under a recursive watch refused) are recorded
+  the same way, with the areas of the plan entry that contains the path. A
+  resync that succeeds for an entry clears its failure.
+- Self-writes (why no write Kansei makes can cause a reload that makes the
+  same write again):
+  1. Everything Kansei writes on its own lives in the data dir
+     (`prefs.json`, `tabs.json`, `workspaces.json`, `schedule.json`,
+     `hooks/` and its spool, `search/`, `usage/`, `scratch/`,
+     `mcp-health.json`, `kansei.log`, `stalls/`). The data dir is never in the
+     plan and its paths are dropped by the classifier before any rule.
+  2. Outside it Kansei writes on its own only `<r>/PROJECTS.md`,
+     `<r>/SCHEDULE.md` and (once per root, the first scan ever)
+     `<r>/CLAUDE.md`, each through a dot-named temp file and a rename. Dot
+     names and `*.md` files in a root are not `projects` events. When a root
+     is also the selected project its `CLAUDE.md` is a `project` event, and
+     every `project` reload is read-only.
+  3. Reloads are read-only except the Projects load: its scan writes
+     `PROJECTS.md` only when the text differs, so even a reported write would
+     render the same text and stop, and `workspaces.json` (data dir) and a
+     root's `CLAUDE.md` only for a root it has not seen before.
+  4. Every other write (editor saves, MCP edits, hooks, permissions, Claude
+     settings, plugin switches, Related dirs in `.claude/settings.json`, a
+     transcript delete, the Claude theme in `~/.claude/settings.json` and
+     `~/.claude/themes/`) happens on a user action or a theme change, never in
+     a reload path. It produces one reload of the affected panels, which reads.
+  Test `self_writes_report_no_area` classifies each of these paths (temp file
+  and final name) for a config whose root contains the data dir.
+- Tests: classification (each area, memory before sessions,
+  `~/.claude.json` vs its backup and other home entries, the data dir, dot and
+  `*.md` names in a root, markers in a subfolder, a project that is home),
+  the plan on a temp tree (a missing folder adds its ancestor, appears on the
+  next plan; a symlinked skill folder is not planned; skipped names; the data
+  dir inside a root; a symlinked root whose target holds the data dir), the
+  coalescer (windows, folding, trailing edge, sessions at 2 s, several areas
+  in one report, `next_deadline`), `dropped` (a removed or renamed folder and
+  everything below it leaves the watch set), renames (file versus folder, an
+  encoded project folder reporting `memory`), `checked` (the registered-path
+  rules), and two real watcher tests on a temp dir with generous timeouts (a
+  file created in a watched agents folder reports `user`; a folder created
+  where one was missing is picked up; agents removed and recreated three
+  times, and renamed away and recreated, still reports a file written into
+  the new folder, and not one written into the renamed one).
+
+### Front end (`src/app/watch.ts`; pure parts in `src/app/watchGate.ts`, tested in `watchGate.test.ts`)
+
+- `startWatch()` at boot (after prefs load): listens to `watch:changed` and
+  `watch:status`, and calls `watch_configure` with `{ enabled:
+  prefs.watchFiles, project: projectAtom.root, roots: <paths of the last
+  workspace scan (treeAtom)> }` at start and whenever one of those changes
+  (compared by value, so a `projectAtom` refresh with the same root does not
+  reconfigure). Status lands in `watchStatusAtom` from every configure, every
+  `watch:status` and a re-read when the document becomes visible.
+- Per-area bookkeeping: `areaVersionsAtom` (a counter per area, bumped per
+  event), `onAreaChanged(area, cb)` (unsubscribe function) and
+  `lastAreaChange(area)` (epoch ms). A `project` event also runs
+  `refreshProject()` once (the `exists` flags).
+- `ReloadGate` (pure, injected `hidden()`, `now()` and timer functions):
+  `bump(area)` reloads now when the document is visible, the gate is not
+  paused and the area's minimum interval has passed since the gate's last
+  reload; otherwise it marks the area pending (one reload, however many
+  bumps). `minIntervalMs` is one number for every area or a per-area map
+  (missing areas: 0). Any reload serves every pending area, so a slow area
+  never reloads more often than its interval while a fast one reloads at
+  once. The pending reload runs when the document becomes visible, when the
+  gate is unpaused, or when the smallest pending interval has passed
+  (trailing edge). `useAreaReload(areas, reload, { paused?, minIntervalMs?,
+  name? })` wires a gate to `onAreaChanged` and `visibilitychange` and counts
+  each reload it runs (by area, and by `name:area` when named).
+  An unmounted panel holds no gate: it loads once when it mounts again, as
+  before.
+- `useLoad(fn, deps, { watch?: Area[] })` (`src/panels/shared/hooks.ts`)
+  gains `refresh()`: a silent reload (no spinner; the old data stays until
+  the new data is in; a failure keeps the old data and toasts once per
+  failure streak, a success ends the streak). With `watch`, area changes call
+  `refresh()`. The manual Refresh button keeps calling `reload()` (spinner,
+  every error toasted). `useLoad` also returns `error` (the newest manual
+  load's failure, cleared by any success); with `{ showsErrors: true }` the
+  panel shows it and a manual load does not toast it. The load function only
+  returns data: it never sets component state, so a result that lost the
+  race (an older load, another scope's load) reaches nothing.
+- Form drafts (`src/panels/shared/draft.ts`, tested in `draft.test.ts`):
+  `useDraft(data, currentKey, { keyOf, draftOf, same })` seeds the draft in
+  one place, from the result `useLoad` accepted. The decision is the pure
+  `seedDecision(seededKey, nextKey, touched)`: another file (scope or
+  project switch) or no draft yet: seed; same file and the draft untouched:
+  seed; same file and the draft touched: keep the edit, keep its `base` (the
+  result it started from, which the save-time conflict check compares with)
+  and remember that the disk moved (`diskMoved`; Revert goes to the newest
+  result). Touched is stricter than dirty: dirty (the Unsaved bar, the paused
+  gate) uses the panel's `same`, which may ignore input that is not worth
+  saving yet (an empty hook row); touched is `sameShape`, structural equality
+  with the draft of the base (drafts are plain JSON data: keys sorted, object
+  entries holding an empty array dropped). So an empty row the user just
+  added survives a reload without a bar. When an edit brings a touched draft
+  back to the shape of its base while `diskMoved` is set, the form goes to
+  the newest result at once (`edited`), so it never sits on stale data
+  without a bar. A result of the same shape as the edit counts as untouched,
+  and a panel's own save calls `reseedNext()` before reloading. Refreshes are
+  paused only while dirty: a touched-but-clean draft keeps them running, as
+  each result is kept or adopted by the rules above. Until a result for
+  `currentKey` is in, `draft` and `base` are null: another scope's data
+  never reaches the form or a save. Used by Hooks, Settings > Claude and
+  Permissions (file view). The MCPs inline editor seeds its form once from
+  the row when it opens and never from a load, so it needs no helper.
+- `watchingAreas(status, enabled, areas)` (pure) / `useWatching(areas)`: true
+  when the pref is on, the watcher runs and no failure names one of `areas`.
+  Panels with a timer use it to pick the slow interval (watching) or the old
+  one (not watching).
+- Failure toast: one per failure streak (`streaks` key `watch`): "File
+  watching is partly off: <first reason> (<path>). Affected panels refresh on
+  a timer." A status with no failures ends the streak.
+
+### Reload rules
+
+- Unsaved edits are never touched. The editor sheet is not part of any area:
+  a watch event never reloads, replaces or closes it. (It has no conflict
+  check on save: a file changed on disk while open is overwritten by Save, as
+  before this change.) The form panels pause their gate while dirty
+  (`paused: dirty`): Hooks, Settings > Claude, Permissions (file view). A
+  change that arrives while dirty reloads once when the form is clean again
+  (saved, which reloads anyway, or reverted). A reload already in flight when
+  the user starts typing cannot overwrite the edit (useDraft keeps it), and
+  Hooks and Permissions still raise their conflict bar on save when the file
+  moved since the edit began. The MCPs server list is held the same way while a
+  server's inline editor is open (a reload could drop the row being edited).
+- Lists keep their state: a silent reload only replaces the loaded data; the
+  search text, selection (`openPath`, Memory's selected project, Sessions'
+  project filter), expanded rows (Sessions breakdowns, Hooks events, Plugins
+  details, Projects tree) and scroll position are component state that is not
+  reset, and no `key` changes.
+- No flicker: the old data stays on screen until the new data is set; nothing
+  is cleared to null first and the spinner shows only for manual loads.
+- A failed reload keeps the old data (and a form's draft) and reports through
+  the panel's existing error path once per failure streak. A failed first
+  load keeps the panel's error view (Permissions shows the error in place of
+  the rules).
+
+| panel | areas | gate options | timer |
+|---|---|---|---|
+| Projects | `projects`, `sessions`, `memory`, `project` | `minIntervalMs: { sessions: 15000 }` (a load scans every root; the other areas at once) | 60 s while watching, 15 s otherwise |
+| Sessions | `sessions` | `minIntervalMs: 5000` | 60 s while watching, 15 s otherwise |
+| Calendar | `sessions` (activity and usage) | `minIntervalMs: 300000` (`USAGE_REFRESH_MS`) | none while watching, 5 min otherwise |
+| Today strip (`startCalendar`) | `sessions` | - | the 60 s clock stays (midnight); its usage refresh runs when watching only if `sessions` changed since the last usage load and that load is over 5 min old, otherwise every 5 min as before |
+| Memory | `memory` (list, projects and graph; the graph through `reload(true)`, silent, in `graphState.ts`) | - | none |
+| Agents, Skills, Rules | `user` (User scope) or `project` (Project scope) | - | none |
+| Workflows | `user` | - | none |
+| Hooks | `user` or `project` by scope | `paused: dirty` | none |
+| Settings > Claude | `user` | `paused: dirty` | none |
+| Settings > Project | `project` (via `projectAtom`) | - | none |
+| Permissions | file view: `user` or `project` by file; Effective: `user`, `project` | file view `paused: dirty` | none |
+| Plugins | `user`, `project` (`loadPlugins`, one toast per failure streak) | - | none |
+| MCPs | servers: `mcp`, `project`; read-only groups: `mcp`, `user` | servers `paused` while an editor is open | none |
+| Board | none (GitHub; its 60 s poll and the clock stay) | - | unchanged |
+
+Resulting rates while a claude is busy (it appends to its transcript all the
+time, so `sessions` is reported every 2 s), against the timers before file
+watching:
+
+| work | before | now (watching) |
+|---|---|---|
+| Sessions list reload | every 15 s | at most every 5 s (trailing), plus the 60 s timer |
+| Projects scan from `sessions` | every 15 s (timer) | at most every 15 s, plus the 60 s timer; `projects`, `memory`, `project` changes reload at once (500 ms Rust window) |
+| Expanded session breakdown | reread when the transcript grew and the cached read is 60 s old (`breakdown.ts` `BREAKDOWN_MIN_AGE_MS`), checked at each list reload | the same rule: at most one reread per 60 s while the row is open, however often the list reloads |
+| Calendar activity and usage | every 5 min | at most every 5 min, only while `sessions` changes |
+| Today strip usage | every 5 min | at most every 5 min, only while `sessions` changes |
+
+So a busy session costs the Sessions list up to three times the reloads it
+did before (5 s against 15 s, the one exception, chosen for a list that
+reads only the sessions folder and the pty list, not transcripts). Projects,
+the breakdown, Calendar and the Today strip do no more `sessions`-driven work
+than before. An idle machine
+does less work everywhere: no timer fires faster than before and the 15 s
+timers became 60 s.
+
+### Prefs and UI
+
+- `watchFiles: boolean` (default true, non-booleans read as the default).
+  Off sends `watch_configure { enabled: false }` (the watcher and its thread's
+  watches are dropped) and every panel behaves exactly as before this change.
+- Settings, This app: "Watch files for changes" switch right after "Tab
+  status from Claude Code hooks", same style, with the line "Panels reload
+  when Claude Code or an editor changes the files they show. Off, Projects
+  and Sessions refresh every 15 s and the rest on Refresh, as before." When
+  on and failing, the line below it says how many paths could not be watched.
+
+### Dev driver
+
+`t.watch.status()` (`watch_status`), `t.watch.statusAtom`, `t.watch.counts()`
+(events per area since the app started), `t.watch.next(area,
+timeoutMs = 5000)` (resolves `{ area, at }` with the next event for the area,
+or null after the timeout), `t.watch.last(area)` (epoch ms of its last event),
+`t.watch.versionsAtom`, `t.watch.reconfigure()` (sends `watch_configure`
+again and resolves to the status), `t.watch.reloads()` (reloads actually run,
+not events received: by area, and by panel for the named gates
+`sessions:sessions`, `projects:<area>`, `calendar:sessions`). `src/panels/calendar/usage.ts` gained
+`usageLoadedAt()` for the Today strip rule.
+
+### Module ownership
+
+`src-tauri/src/watch.rs` (watcher, classifier, coalescer, commands);
+`src/app/watch.ts` (subscription, gates, status, toast); the per-panel wiring
+in each panel; `src/panels/shared/draft.ts` (form drafts). `files.rs` gained
+`is_project_root` and `workspace.rs` exports `is_workspace_root` for the
+`watch_configure` checks; `board.rs` is not touched.
+
+### Docs
+
+README (Panels: a paragraph on live reload; Settings toggle), CHANGELOG under
+Unreleased, the prefs list in Persistence.

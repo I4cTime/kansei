@@ -52,6 +52,7 @@ export function RulesPanel() {
       return { dir, exists, list: exists ? await loadRules(dir) : [] };
     }, [projectRoot]),
     [projectRoot],
+    { watch: projectRoot ? ["project"] : ["user"] },
   );
   const dirShown = rules.data ? tildify(rules.data.dir, paths?.home) : projectRoot ? "<project>/.claude/rules" : "~/.claude/rules";
 

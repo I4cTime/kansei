@@ -4,6 +4,7 @@ import { ChevronRight, Play, RefreshCw, Trash } from "lucide-react";
 import { files, pty, search, sessions, type SearchHit, type Session, type SessionBreakdown, type SessionThread } from "../../lib/ipc";
 import { CLAUDE, activateTab, openTab, tabsAtom } from "../../app/tabs";
 import { activityAtom } from "../../app/activity";
+import { useAreaReload, useWatching } from "../../app/watch";
 import { Badge, Button, IconButton, Select, cx } from "../ui";
 import { formatTokens, inputTokens } from "../calendar/usage";
 import { modelRows, sessionSplit, splitLine, subagentTotal, threadLabel } from "../shared/models";
@@ -36,8 +37,18 @@ import {
 } from "./search";
 
 const AUTO_REFRESH_MS = 15_000;
+/**
+ * While the watcher covers `sessions` (CONTRACT.md "File watching"): what it
+ * cannot see, a claude that died without removing its sessions file (LIVE is
+ * a pid check), the pty list and the relative times.
+ */
+const WATCHING_REFRESH_MS = 60_000;
 
 type Snapshot = { list: Session[]; ptyPids: Map<string, number>; home: string };
+
+const SESSION_AREAS = ["sessions"] as const;
+/** A busy claude reports `sessions` every 2 s; the list reloads at most once per 5 s (trailing). */
+const SESSION_WATCH_MIN_MS = 5_000;
 
 /**
  * Load sessions plus the pty pid map. Manual loads show the spinner and toast
@@ -79,11 +90,19 @@ function useSessions() {
 
   useEffect(() => {
     void load(false);
-    const t = window.setInterval(() => {
-      if (!document.hidden) void load(true);
-    }, AUTO_REFRESH_MS);
-    return () => window.clearInterval(t);
   }, [load]);
+
+  const watching = useWatching(SESSION_AREAS);
+  useEffect(() => {
+    const t = window.setInterval(
+      () => {
+        if (!document.hidden) void load(true);
+      },
+      watching ? WATCHING_REFRESH_MS : AUTO_REFRESH_MS,
+    );
+    return () => window.clearInterval(t);
+  }, [load, watching]);
+  useAreaReload(SESSION_AREAS, () => void load(true), { minIntervalMs: SESSION_WATCH_MIN_MS, name: "sessions" });
 
   return { data, loading, reload: load };
 }
