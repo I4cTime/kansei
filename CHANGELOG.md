@@ -27,6 +27,21 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Permissions editor** (2026-12-14). Settings gets a Permissions tab for the
+  `allow`, `ask` and `deny` rules and `defaultMode` of `~/.claude/settings.json`,
+  a project's `.claude/settings.json` or its `.claude/settings.local.json`.
+  Rules are added through one input checked against the documented syntax
+  (malformed rules, `mcp__` rules with parentheses, unanchored allow globs and
+  duplicates are refused; risky but valid rules get a warning), removed, or
+  moved to another list; a rule in several lists of one file shows which list
+  wins (deny, then ask, then allow). The mode select offers only the documented
+  modes and says when Claude Code ignores `auto` or `bypassPermissions` in a
+  project file. The Effective view merges every scope in evaluation order with
+  each rule's source, crosses out rules an earlier one always beats, marks
+  project allow rules that wait for folder trust, and filters by text. Saving
+  rewrites only those four keys, keeps every other key and its order, leaves
+  `additionalDirectories` alone, and asks before overwriting a file that
+  changed on disk.
 - **New tab with options** (2026-12-14). The caret next to `+` in the tab
   rail, Ctrl+Shift+N, the palette's "New tab with options" and the Projects
   row's "Open with options..." open a small sheet that starts a Claude tab
