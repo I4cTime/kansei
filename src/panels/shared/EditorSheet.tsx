@@ -6,6 +6,7 @@ import { Save, X } from "lucide-react";
 import { files } from "../../lib/ipc";
 import { overlayAtom, pushToastAtom } from "../../lib/overlay";
 import { Badge, Button, IconButton } from "../ui";
+import { EditorView } from "@codemirror/view";
 import { CodeEditor, langForPath, type Lang } from "./CodeEditor";
 import { errText, getPaths } from "./hooks";
 import { basename, tildify } from "./paths";
@@ -23,39 +24,48 @@ export type OpenEditorOptions = {
   note?: ReactNode;
   /** View only: no Save button, Ctrl+S does nothing, the text cannot change. */
   readOnly?: boolean;
+  /** 1-based line to put the cursor on and scroll to (clamped to the document). */
+  line?: number;
 };
+
+type Store = ReturnType<typeof useStore>;
 
 type Ctl = { escape: () => boolean; dirty: () => boolean };
 let active: Ctl | null = null;
 let seq = 0;
 
+/**
+ * Open the editor sheet in `store` (outside React too: terminal file links).
+ * Refuses with a toast while the open editor has unsaved changes; returns
+ * whether the sheet opened.
+ */
+export function openEditorIn(store: Store, o: OpenEditorOptions): boolean {
+  if (active?.dirty()) {
+    store.set(pushToastAtom, { kind: "error", text: "Save or discard the open editor first" });
+    return false;
+  }
+  const ctl: Ctl = { escape: () => true, dirty: () => false };
+  const close = () => {
+    if (active === ctl) active = null;
+    if (store.get(overlayAtom)?.node === node) store.set(overlayAtom, null);
+  };
+  const node = <EditorSheet key={`ed-${++seq}`} opts={o} ctl={ctl} close={close} />;
+  active = ctl;
+  store.set(overlayAtom, {
+    node,
+    onEscape: () => {
+      const ok = ctl.escape();
+      if (ok && active === ctl) active = null;
+      return ok;
+    },
+  });
+  return true;
+}
+
 /** Returns `openEditor(opts)`. A hook so it uses whichever jotai store the shell provides. */
 export function useOpenEditor(): (o: OpenEditorOptions) => void {
   const store = useStore();
-  return useCallback(
-    (o: OpenEditorOptions) => {
-      if (active?.dirty()) {
-        store.set(pushToastAtom, { kind: "error", text: "Save or discard the open editor first" });
-        return;
-      }
-      const ctl: Ctl = { escape: () => true, dirty: () => false };
-      const close = () => {
-        if (active === ctl) active = null;
-        if (store.get(overlayAtom)?.node === node) store.set(overlayAtom, null);
-      };
-      const node = <EditorSheet key={`ed-${++seq}`} opts={o} ctl={ctl} close={close} />;
-      active = ctl;
-      store.set(overlayAtom, {
-        node,
-        onEscape: () => {
-          const ok = ctl.escape();
-          if (ok && active === ctl) active = null;
-          return ok;
-        },
-      });
-    },
-    [store],
-  );
+  return useCallback((o: OpenEditorOptions) => void openEditorIn(store, o), [store]);
 }
 
 /**
@@ -248,9 +258,24 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
         ) : initial === null ? (
           <div className="p-4 text-xs text-fg-muted">Loading...</div>
         ) : (
-          <CodeEditor value={initial} lang={lang} wrap={lang === "markdown"} onChange={setText} readOnly={opts.readOnly} autoFocus />
+          <CodeEditor
+            value={initial}
+            lang={lang}
+            wrap={lang === "markdown"}
+            onChange={setText}
+            readOnly={opts.readOnly}
+            autoFocus
+            onView={opts.line ? (view) => view && goToLine(view, opts.line!) : undefined}
+          />
         )}
       </div>
     </div>
   );
+}
+
+/** Cursor to the start of `line` (clamped), scrolled to the middle of the view. */
+function goToLine(view: EditorView, line: number) {
+  const doc = view.state.doc;
+  const at = doc.line(Math.min(Math.max(1, Math.floor(line)), doc.lines)).from;
+  view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
 }

@@ -51,6 +51,7 @@ pub fn run() {
             files::fs_list,
             files::fs_exists,
             files::fs_mkdir,
+            files::fs_link_check,
             files::project_root,
             memory::memory_projects,
             memory::memory_graph,

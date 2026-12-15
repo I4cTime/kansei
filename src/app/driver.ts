@@ -36,6 +36,9 @@ import { graphAtom as memoryGraphAtom, graphLoadingAtom as memoryGraphLoadingAto
 import { activeProject as scratchActiveProject, clearDraft as scratchClearDraft, closeScratch, flushDraft as scratchFlush, insertRefs as scratchInsertRefs, openScratch, pickDraft as scratchPickDraft, requestClear as scratchRequestClear, scratchKeyAtom, scratchOpenAtom, scratchTextAtom, sendDraft as scratchSendDraft, setText as scratchSetText, toggleScratch } from "./scratchState";
 import { clampScratchHeight, draftPath as scratchDraftPath, encodeKey as scratchEncodeKey, frameDraft as scratchFrameDraft, refFor as scratchRefFor } from "./scratch";
 import { scratch as scratchIpc } from "../lib/ipc";
+import { clearLinkHover, hoverLink, linkHoverAtom, openLink } from "./terminalLinks";
+import { describeLink, fileTarget, stripLine } from "./links";
+import { activeKeyAtom } from "./tabState";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -145,6 +148,48 @@ export function installDriver() {
       refFor: scratchRefFor,
       frameDraft: scratchFrameDraft,
       clampHeight: clampScratchHeight,
+    },
+    /**
+     * Terminal links: strip(pane?) is the link strip's text in a pane ("left" default, "right", or a tab key; null
+     * while hidden); hover(uri, visible?, pane?) shows the strip as a pointer over that link would; leave();
+     * print(uri, text, pane?) writes an OSC 8 link into the pane's xterm display (not its pty); open(uri, { ctrl })
+     * runs the click path and resolves to "browser" | "editor" | "manager" | "missing" | "refused" | "busy" |
+     * "error" (http, https and mailto really open the browser, a file link outside the editor's files really opens
+     * the file manager); check(path) is fs_link_check; describe / fileTarget are the pure helpers; hoverAtom.
+     */
+    links: {
+      hoverAtom: linkHoverAtom,
+      paneKey(pane?: string): string | null {
+        if (!pane || pane === "left") return store.get(activeKeyAtom);
+        if (pane === "right") return rightKey();
+        return pane;
+      },
+      strip(pane?: string): string | null {
+        const key = this.paneKey(pane);
+        const h = store.get(linkHoverAtom);
+        if (!key || !h || h.key !== key) return null;
+        const el = document.querySelector(`[data-link-strip][data-tab="${CSS.escape(key)}"]`);
+        return el ? stripLine(h.strip) : null;
+      },
+      async hover(uri: string, visible: string | null = null, pane?: string) {
+        const key = this.paneKey(pane);
+        if (!key) throw new Error("no tab in that pane");
+        hoverLink(key, terminals.getEntry(key)?.term ?? null, uri, visible);
+        await new Promise((r) => setTimeout(r, 150));
+        return this.strip(pane);
+      },
+      leave: clearLinkHover,
+      print(uri: string, text: string, pane?: string) {
+        const key = this.paneKey(pane);
+        const term = key ? terminals.getEntry(key)?.term : null;
+        if (!term) throw new Error("no terminal in that pane");
+        term.write(`\r\n\x1b]8;;${uri}\x07${text}\x1b]8;;\x07\r\n`);
+        return true;
+      },
+      open: (uri: string, mods?: { ctrl?: boolean }) => openLink(uri, { ctrlKey: !!mods?.ctrl }),
+      check: files.linkCheck,
+      describe: describeLink,
+      fileTarget,
     },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useAtomValue } from "jotai";
-import { Columns2, RotateCcw, SquareTerminal, X } from "lucide-react";
+import { Columns2, RotateCcw, SquareTerminal, TriangleAlert, X } from "lucide-react";
 import { activeKeyAtom, closeTab, newTabWithPicker, restartTab, tabsAtom, tabsRestoredAtom, type Tab } from "./tabs";
 import { attachTerminal, fitTerminal, focusTerminal, scheduleFit } from "./terminals";
 import { DEFAULT_RATIO, draggedTabAtom, effectiveRight, focusedPaneAtom, setRatio, splitAtom, splitWith, type Pane } from "./split";
@@ -8,6 +8,7 @@ import { store } from "./store";
 import { Button } from "./ui";
 import { accentVar } from "./accents";
 import { accentOfAtom, accentsOnAtom, activeAccentAtom } from "./accentState";
+import { linkHoverAtom } from "./terminalLinks";
 
 /** Divider width in px; each pane gives up half of it. */
 const DIVIDER = 6;
@@ -198,6 +199,7 @@ function TerminalView({ tab, pane, ratio, focused, idleBorder }: { tab: Tab; pan
       onFocusCapture={notePane}
     >
       <div ref={ref} className="absolute inset-0 py-1 pl-2 pr-0" onMouseDown={() => focusTerminal(key)} />
+      {pane && <LinkStrip tabKey={key} raised={dead} />}
       {dead && (
         <div className="absolute inset-x-0 bottom-0 z-10 flex items-center gap-3 border-t border-border bg-bg-raised/95 px-3 py-1.5 text-xs">
           <span className={tab.error ? "text-danger" : "text-fg-muted"}>
@@ -215,6 +217,39 @@ function TerminalView({ tab, pane, ratio, focused, idleBorder }: { tab: Tab; pan
             Close
           </Button>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The hovered link's real target, bottom left of its pane, like a browser's
+ * status bubble (CONTRACT.md "Terminal links"). Never takes pointer events or
+ * focus and sits over the terminal, so the terminal keeps its size.
+ */
+function LinkStrip({ tabKey, raised }: { tabKey: string; raised: boolean }) {
+  const hover = useAtomValue(linkHoverAtom);
+  if (!hover || hover.key !== tabKey) return null;
+  const { target, note, mismatch } = hover.strip;
+  return (
+    <div
+      data-link-strip
+      data-tab={tabKey}
+      aria-hidden
+      data-at={hover.top ? "top" : "bottom"}
+      className={`pointer-events-none absolute left-0 z-20 flex max-w-[90%] select-none items-center gap-2 overflow-hidden whitespace-nowrap border-r border-border bg-bg-raised px-2 py-0.5 font-mono text-[11px] text-fg ${
+        hover.top ? "top-0 rounded-br-ui border-b" : `${raised ? "bottom-10" : "bottom-0"} rounded-tr-ui border-t`
+      }`}
+    >
+      <span data-link-target className="min-w-0 overflow-hidden text-ellipsis">
+        {target}
+      </span>
+      {note && <span className="shrink-0 text-fg-muted">{note}</span>}
+      {mismatch && (
+        <span data-link-mismatch className="flex shrink-0 items-center gap-1 text-warn">
+          <TriangleAlert size={11} strokeWidth={2} />
+          different from the text
+        </span>
       )}
     </div>
   );

@@ -210,6 +210,12 @@ export const pty = {
     listen<{ id: string; code: number | null }>("pty:exit", (ev) => cb(ev.payload)),
 };
 
+/**
+ * fs_link_check result. `mode`: "edit" / "view" opens the editor sheet (view = read only), null shows the file
+ * manager. `exists` is a stat of any absolute path; `reason` says why `mode` is null (driver only).
+ */
+export type LinkCheck = { exists: boolean; mode: "edit" | "view" | null; reason: string | null };
+
 export const files = {
   paths: () => invoke<Paths>("claude_paths"),
   readText: (path: string) => invoke<string>("fs_read_text", { path }),
@@ -218,6 +224,8 @@ export const files = {
   list: (path: string) => invoke<Entry[]>("fs_list", { path }),
   exists: (path: string) => invoke<boolean>("fs_exists", { path }),
   mkdir: (path: string) => invoke<null>("fs_mkdir", { path }),
+  /** How a terminal `file://` link opens (CONTRACT.md "Terminal links"). Never fails for a disallowed path. */
+  linkCheck: (path: string) => invoke<LinkCheck>("fs_link_check", { path }),
   /** Absolute path to a regular file (symlinks followed) with an execute bit. Stat only, no allowlist. */
   executable: (path: string) => invoke<boolean>("file_executable", { path }),
 };
