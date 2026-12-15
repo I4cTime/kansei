@@ -28,6 +28,8 @@ import { rank, score } from "./palette/fuzzy";
 import { search as searchIpc } from "../lib/ipc";
 import { indexStatusAtom, indexingAtom, refreshIndex } from "../panels/sessions/search";
 import { formatTokens, loadUsage, usageDaysAtom, usageStatusAtom } from "../panels/calendar/usage";
+import { breakdownLoadingAtom, breakdownsAtom, loadBreakdown } from "../panels/sessions/breakdown";
+import { modelRows, outputSplit, sessionSplit, shortModel, sumModels } from "../panels/shared/models";
 import { ACCENT_NAMES, accentFor, accentVar, tabAccent, tabProject } from "./accents";
 import { accentOfAtom, activeAccentAtom } from "./accentState";
 import { checkAll as mcpCheckAll, checkServers as mcpCheckServers, checkingAtom as mcpCheckingAtom, failedCountAtom as mcpFailedCountAtom, healthAtom as mcpHealthAtom } from "../panels/mcps/health";
@@ -107,6 +109,12 @@ export function installDriver() {
      * (debounced 250 ms); usageDaysAtom (Map by date), usageStatusAtom, formatTokens.
      */
     usage: { usageDaysAtom, usageStatusAtom, loadUsage, formatTokens },
+    /**
+     * Model breakdown: load(sessionId, transcriptBytes, force?) -> SessionBreakdown (session_breakdown, cached by id),
+     * breakdownsAtom (id -> { bytes, at, data }), loadingAtom (ids being read), and the pure helpers shortModel(id),
+     * modelRows(models, subagentModels), sumModels(days), outputSplit(total, subagents), sessionSplit(breakdown).
+     */
+    breakdown: { load: loadBreakdown, breakdownsAtom, loadingAtom: breakdownLoadingAtom, shortModel, modelRows, sumModels, outputSplit, sessionSplit },
     /**
      * Split terminal: splitAtom ({ right: tab key | null, ratio }), splitWith(key), unsplit(), toggleSplit(),
      * setRatio(r) (clamped 0.3..0.7), rightKey() (the valid right tab or null), focusedPaneAtom.

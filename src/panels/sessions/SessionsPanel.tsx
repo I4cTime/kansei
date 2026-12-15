@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { Play, RefreshCw, Trash } from "lucide-react";
-import { files, pty, search, sessions, type SearchHit, type Session } from "../../lib/ipc";
+import { ChevronRight, Play, RefreshCw, Trash } from "lucide-react";
+import { files, pty, search, sessions, type SearchHit, type Session, type SessionBreakdown, type SessionThread } from "../../lib/ipc";
 import { CLAUDE, activateTab, openTab, tabsAtom } from "../../app/tabs";
 import { activityAtom } from "../../app/activity";
-import { Badge, Button, IconButton, Select } from "../ui";
+import { Badge, Button, IconButton, Select, cx } from "../ui";
+import { formatTokens, inputTokens } from "../calendar/usage";
+import { modelRows, sessionSplit, splitLine, subagentTotal, threadLabel } from "../shared/models";
+import { breakdownLoadingAtom, breakdownsAtom, loadBreakdown } from "./breakdown";
 import { getPaths, useToast } from "../shared/hooks";
 import { ConfirmBar, EmptyState, Panel, SearchInput, SectionHeader } from "../shared/list";
 import {
@@ -137,6 +140,14 @@ export function SessionsPanel() {
   const [q, setQ] = useState("");
   const [project, setProject] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  /** Rows showing their model breakdown. */
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const toggleExpanded = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [preset, setPreset] = useAtom(sessionsProjectFilterAtom);
@@ -282,7 +293,10 @@ export function SessionsPanel() {
                   tab={s.live ? tabByPid.get(s.live.pid) : undefined}
                   onResume={() => resume(s)}
                   onDelete={() => setConfirmDelete(s.id)}
+                  expanded={expanded.has(s.id)}
+                  onToggle={() => toggleExpanded(s.id)}
                 />
+                {expanded.has(s.id) && <BreakdownView s={s} />}
                 {confirmDelete === s.id && (
                   <ConfirmBar
                     text={<>Delete this transcript ({formatSize(s.transcriptBytes)})? It cannot be resumed afterwards.</>}
@@ -310,12 +324,16 @@ function SessionRow({
   tab,
   onResume,
   onDelete,
+  expanded,
+  onToggle,
 }: {
   s: Session;
   now: number;
   tab?: { key: string; title: string };
   onResume: () => void;
   onDelete: () => void;
+  expanded: boolean;
+  onToggle: () => void;
 }) {
   const resumeTip = s.live ? "Already running" + (tab ? `, open in tab ${tab.title}` : "") : `claude --resume ${s.id}`;
   const deleteTip = s.live ? "Cannot delete while the session is running" : s.transcriptPath ? `Delete ${s.transcriptPath}` : "No transcript on disk";
@@ -337,6 +355,18 @@ function SessionRow({
       </div>
       <div className="mt-0.5 flex min-w-0 items-center gap-1">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 text-[11px] leading-snug text-fg-muted tabular-nums">
+          {s.transcriptPath && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              data-breakdown-toggle={s.id}
+              title={expanded ? "Hide models and subagents" : "Show which models did the work: main thread and subagents"}
+              onClick={onToggle}
+              className="-ml-1 flex cursor-pointer items-center rounded-sm text-fg-muted hover:text-fg"
+            >
+              <ChevronRight size={12} className={cx(expanded && "rotate-90")} />
+            </button>
+          )}
           <span title={absoluteTime(s.lastTs)}>{relativeTime(s.lastTs, now)}</span>
           <span>{plural(s.prompts, "prompt")}</span>
           {s.transcriptPath && <span title={s.transcriptPath}>{formatSize(s.transcriptBytes)}</span>}
@@ -473,6 +503,91 @@ function TranscriptRow({
         <span title={absoluteTime(h.ts)}>{relativeTime(h.ts, now)}</span>
         <span>{plural(h.hits, "hit")}</span>
       </div>
+    </div>
+  );
+}
+
+/** "1.2M in · 86k out · 41 turns · 12 tools" for a thread. */
+function threadLine(t: SessionThread): string {
+  return [`${formatTokens(inputTokens(t.total))} in`, `${formatTokens(t.total.output)} out`, plural(t.total.turns, "turn"), plural(t.toolUses, "tool")].join(" · ");
+}
+
+function threadTip(t: SessionThread): string {
+  const models = modelRows(t.models).map(
+    (r) => `${r.model}: input ${r.usage.input.toLocaleString()}, cache write ${r.usage.cacheCreate.toLocaleString()}, cache read ${r.usage.cacheRead.toLocaleString()}, output ${r.usage.output.toLocaleString()} (${plural(r.usage.turns, "turn")})`,
+  );
+  return [t.kind === "main" ? "Main thread" : [threadLabel(t), t.description].filter(Boolean).join(": "), ...(t.agentId ? [`agent ${t.agentId}`] : []), ...(t.startTs ? [`started ${absoluteTime(t.startTs)}`] : []), ...models].join("\n");
+}
+
+function ThreadRow({ t }: { t: SessionThread }) {
+  const models = modelRows(t.models).map((r) => r.short);
+  return (
+    <div className="min-w-0 py-0.5" style={{ paddingLeft: `${Math.max(0, t.depth) * 10}px` }} title={threadTip(t)} data-thread={t.kind === "main" ? "main" : (t.agentId ?? "")}>
+      <div className="flex min-w-0 items-baseline gap-1.5 text-[11.5px]">
+        <span className={cx("shrink-0", t.kind === "main" ? "font-medium text-fg" : "text-fg")}>{threadLabel(t)}</span>
+        <span className="min-w-0 truncate text-accent">{models.length > 0 ? models.join(", ") : "no turns"}</span>
+      </div>
+      {t.description && <div className="truncate text-[11px] text-fg-muted">{t.description}</div>}
+      <div className="text-[10.5px] text-fg-muted tabular-nums">{threadLine(t)}</div>
+    </div>
+  );
+}
+
+/** The expanded row: the output split, the main thread, then each subagent run in start order. */
+function BreakdownView({ s }: { s: Session }) {
+  const toast = useToast();
+  const entry = useAtomValue(breakdownsAtom).get(s.id);
+  const loading = useAtomValue(breakdownLoadingAtom).has(s.id);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(
+    (force: boolean) => {
+      setError(null);
+      loadBreakdown(s.id, s.transcriptBytes, force).catch((e) => {
+        setError(String(e));
+        if (force) toast.error(e, "Could not read the session");
+      });
+    },
+    [s.id, s.transcriptBytes, toast],
+  );
+  useEffect(() => load(false), [load]);
+
+  const data: SessionBreakdown | undefined = entry?.data;
+  const split = data ? sessionSplit(data) : null;
+  const sub = data ? subagentTotal(data) : null;
+  return (
+    <div className="mx-3 mb-1.5 border-l border-border pl-2" data-breakdown={s.id}>
+      <div className="flex items-center gap-1 text-[11px] text-fg-muted tabular-nums">
+        <span className="min-w-0 flex-1 truncate" data-breakdown-split="">
+          {data ? (
+            split ? (
+              <span title={`Output tokens: ${formatTokens(data.total.output - (sub?.output ?? 0))} main thread, ${formatTokens(sub?.output ?? 0)} subagents`}>
+                <span className="text-fg">{splitLine(split)}</span> of output
+              </span>
+            ) : (
+              "No output tokens"
+            )
+          ) : loading ? (
+            `Reading ${formatSize(s.transcriptBytes)}...`
+          ) : error ? (
+            <span className="text-danger" title={error}>
+              Could not read: {error}
+            </span>
+          ) : (
+            "..."
+          )}
+        </span>
+        <IconButton icon={RefreshCw} title={loading ? "Reading..." : "Read the transcripts again"} className="h-5 w-5" disabled={loading} onClick={() => load(true)} />
+      </div>
+      {data && (
+        <>
+          <ThreadRow t={data.main} />
+          {data.subagents.map((t, i) => (
+            <ThreadRow key={t.agentId ?? `run-${i}`} t={t} />
+          ))}
+          {data.subagents.length > 0 && <div className="pt-0.5 text-[10.5px] text-fg-muted">{plural(data.subagents.length, "subagent run")}</div>}
+        </>
+      )}
     </div>
   );
 }

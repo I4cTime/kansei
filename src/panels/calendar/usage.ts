@@ -99,6 +99,11 @@ export function modelTurns(day: UsageDay | undefined): { model: string; turns: n
     .sort((a, b) => b.turns - a.turns || a.model.localeCompare(b.model));
 }
 
+/** The loaded days among `dates` (days without usage are absent), in the order given. */
+export function daysIn(usage: Map<Ymd, UsageDay>, dates: Ymd[]): UsageDay[] {
+  return dates.map((d) => usage.get(d)).filter((u): u is UsageDay => !!u && u.total.turns > 0);
+}
+
 /**
  * The strip's days for a visible range: USAGE_STRIP_DAYS days ending today
  * when the range reaches today, else ending on the range's last day.
