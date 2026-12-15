@@ -199,6 +199,22 @@ shortcuts (see [Keyboard](#keyboard)).
 Rules, Agents, Skills, Plugins, MCPs, Hooks and Settings have a User / Project scope
 switch; Project means the folder of the active tab.
 
+**Live reload**: the panels follow the files they show. One inotify watcher
+in the Rust core looks at `~/.claude` (settings, agents, skills, rules,
+workflows, the plugin lists, transcripts, live sessions, memory),
+`~/.claude.json`, the active tab's project files and the top two levels of
+each workspace root, and tells the open panel which kind of file changed;
+the panel reloads quietly, keeping your search, selection, open rows and
+scroll position. It never reloads an editor or a form with unsaved changes
+(that waits until you save or revert), and never watches Kansei's own data
+dir, project source trees or `node_modules`. Projects and Sessions still
+refresh once a minute for what a watch cannot see (a crashed session, deeper
+project folders, the "5 min ago" times). Turn it off in Settings, This app,
+"Watch files for changes": then Projects and Sessions refresh every 15 s and
+the rest on their Refresh button, as before. If the system's inotify limit
+refuses a folder, one toast says so and the panels that read it go back to
+their timers.
+
 **Command palette**: Ctrl+Shift+P opens a fuzzy palette over the terminal
 column: switch, open, close, restart or rename tabs, open any panel, open a
 project (or open it with its related projects), resume one of the 40 most

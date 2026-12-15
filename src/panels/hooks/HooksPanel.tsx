@@ -1,12 +1,14 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Plus, Trash, Undo2 } from "lucide-react";
 import { Badge, Button, IconButton, TextArea, TextInput, cx } from "../ui";
 import { useOpenEditor } from "../shared/EditorSheet";
+import { useDraft } from "../shared/draft";
 import { getPaths, readJsonObject, useLoad, usePaths, useToast, writeJson } from "../shared/hooks";
 import { ConfirmBar, Note, Panel } from "../shared/list";
 import { joinPath, tildify } from "../shared/paths";
 import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
 import { refreshProject } from "../../app/project";
+import { useAreaReload } from "../../app/watch";
 import { EVENTS, EVENT_INFO, applyHooks, readHooks, sameHooks, type HookEntry, type HooksMap, type MatcherGroup } from "./model";
 
 export function HooksPanel() {
@@ -15,54 +17,67 @@ export function HooksPanel() {
   const paths = usePaths();
   const { scope, choice, setScope, project } = useScope();
   const projectRoot = scope === "project" ? (project?.root ?? null) : null;
-  const [draft, setDraft] = useState<HooksMap | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const fileKey = projectRoot ?? "user";
 
+  // The load only returns data; the draft seeds from the accepted result (useDraft).
   const loaded = useLoad(
     useCallback(async () => {
       const path = projectRoot ? joinPath(projectRoot, ".claude", "settings.json") : (await getPaths()).settings;
       const settings = await readJsonObject(path);
       let hooks: HooksMap = {};
+      let error: string | null = null;
       try {
         hooks = readHooks(settings.hooks);
-        setLoadError(null);
       } catch (e) {
-        setLoadError(e instanceof Error ? e.message : String(e));
+        error = e instanceof Error ? e.message : String(e);
       }
-      setDraft(structuredClone(hooks));
-      setConflict(false);
-      setOpen((o) => {
-        const next = { ...o };
-        for (const k of Object.keys(hooks)) if (next[k] === undefined) next[k] = true;
-        return next;
-      });
-      return { path, hooks, rawHooks: JSON.stringify(settings.hooks ?? null) };
+      return { key: projectRoot ?? "user", path, hooks, error, rawHooks: JSON.stringify(settings.hooks ?? null) };
     }, [projectRoot]),
     [projectRoot],
   );
-  const shownPath = loaded.data ? tildify(loaded.data.path, paths?.home) : projectRoot ? "<project>/.claude/settings.json" : "~/.claude/settings.json";
+  const form = useDraft(loaded.data, fileKey, {
+    keyOf: (d) => d.key,
+    draftOf: (d) => structuredClone(d.hooks),
+    same: sameHooks,
+  });
+  const { base, draft, dirty } = form;
+  const loadError = base?.error ?? null;
+  const setDraft = form.setDraft;
+  useEffect(() => {
+    setConflict(false);
+    if (!base) return;
+    setOpen((o) => {
+      const next = { ...o };
+      for (const k of Object.keys(base.hooks)) if (next[k] === undefined) next[k] = true;
+      return next;
+    });
+  }, [base]);
+  const shownPath = base ? tildify(base.path, paths?.home) : projectRoot ? "<project>/.claude/settings.json" : "~/.claude/settings.json";
 
-  const dirty = !!draft && !!loaded.data && !sameHooks(draft, loaded.data.hooks);
+  // A change on disk while the hooks are edited waits until they are saved or reverted.
+  useAreaReload(projectRoot ? ["project"] : ["user"], () => void loaded.refresh(), { paused: dirty });
   const events = useMemo(() => [...EVENTS, ...Object.keys(draft ?? {}).filter((k) => !(EVENTS as readonly string[]).includes(k))], [draft]);
 
   const update = (event: string, fn: (groups: MatcherGroup[]) => MatcherGroup[]) =>
-    setDraft((d) => (d ? { ...d, [event]: fn(d[event] ?? []) } : d));
+    setDraft((d) => ({ ...d, [event]: fn(d[event] ?? []) }));
 
   const save = async (force = false) => {
-    if (!draft || !loaded.data || loadError) return;
+    if (!draft || !base || loadError) return;
     setSaving(true);
     try {
-      const fresh = await readJsonObject(loaded.data.path);
-      if (!force && JSON.stringify(fresh.hooks ?? null) !== loaded.data.rawHooks) {
+      // Against the result the draft started from: a change on disk since then is a conflict.
+      const fresh = await readJsonObject(base.path);
+      if (!force && JSON.stringify(fresh.hooks ?? null) !== base.rawHooks) {
         setConflict(true);
         return;
       }
       // A missing file reads as {}, so a first save creates it with just the hooks.
-      await writeJson(loaded.data.path, applyHooks(fresh, draft));
+      await writeJson(base.path, applyHooks(fresh, draft));
       toast.info("Saved hooks to settings.json");
+      form.reseedNext();
       await loaded.reload();
       if (projectRoot) void refreshProject();
     } catch (e) {
@@ -73,13 +88,13 @@ export function HooksPanel() {
   };
 
   const openRaw = () => {
-    if (!loaded.data) return;
+    if (!base) return;
     if (dirty) {
       toast.error("Save or revert the hook changes before editing settings.json raw");
       return;
     }
     openEditor({
-      path: loaded.data.path,
+      path: base.path,
       create: "{}\n",
       onSaved: () => {
         void loaded.reload();
@@ -96,7 +111,7 @@ export function HooksPanel() {
         if (dirty) toast.error("Unsaved hook changes: save or revert first");
         else void loaded.reload();
       }}
-      actions={<IconButton icon={FileText} title="Open settings.json raw" onClick={openRaw} disabled={!loaded.data} />}
+      actions={<IconButton icon={FileText} title="Open settings.json raw" onClick={openRaw} disabled={!base} />}
     >
       <ScopeSwitch
         value={choice}
@@ -113,7 +128,7 @@ export function HooksPanel() {
       {dirty && !conflict && (
         <div className="sticky top-0 z-20 flex items-center gap-1.5 border-b border-border bg-bg-raised px-3 py-1.5">
           <span className="flex-1 text-[11px] text-warn">Unsaved changes</span>
-          <Button variant="ghost" icon={Undo2} onClick={() => loaded.data && setDraft(structuredClone(loaded.data.hooks))} disabled={saving}>
+          <Button variant="ghost" icon={Undo2} onClick={form.revert} disabled={saving}>
             Revert
           </Button>
           <Button variant="primary" onClick={() => void save()} disabled={saving}>

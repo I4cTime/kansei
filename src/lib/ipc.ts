@@ -594,6 +594,24 @@ export type HookTabSource = {
   waitingFor: string | null;
 };
 
+/** A file-watching area (CONTRACT.md "File watching"). */
+export type WatchArea = "user" | "mcp" | "sessions" | "memory" | "project" | "projects";
+export const WATCH_AREAS: readonly WatchArea[] = ["user", "mcp", "sessions", "memory", "project", "projects"];
+
+export type WatchFailure = { path: string; reason: string; areas: WatchArea[] };
+export type WatchStatus = { running: boolean; watched: number; failures: WatchFailure[] };
+
+export const watch = {
+  /** Apply the watch set (enabled false switches watching off); resolves to the status after it. */
+  configure: (a: { enabled: boolean; project: string | null; roots: string[] }) => invoke<WatchStatus>("watch_configure", a),
+  status: () => invoke<WatchStatus>("watch_status"),
+  /** `watch:changed`: the areas whose files changed (names only, at most one report per area per 500 ms, sessions and mcp 2 s). */
+  onChanged: (cb: (areas: string[]) => void): Promise<UnlistenFn> =>
+    listen<{ areas: string[] }>("watch:changed", (ev) => cb(Array.isArray(ev.payload?.areas) ? ev.payload.areas : [])),
+  /** `watch:status`: the status whenever it changes (a failure at runtime, a resync clearing one). */
+  onStatus: (cb: (s: WatchStatus) => void): Promise<UnlistenFn> => listen<WatchStatus>("watch:status", (ev) => ev.payload && cb(ev.payload)),
+};
+
 export const hookEvents = {
   /** The `--settings` file Claude tabs get, and the spool; null when the hook files could not be written. */
   info: () => invoke<{ settingsPath: string | null; spool: string | null }>("hook_events_info"),

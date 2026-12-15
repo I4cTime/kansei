@@ -57,6 +57,7 @@ export function SkillsPanel() {
       return { dir, exists, list: exists ? await loadSkills(dir) : [] };
     }, [projectRoot]),
     [projectRoot],
+    { watch: projectRoot ? ["project"] : ["user"] },
   );
   const dirShown = skills.data ? tildify(skills.data.dir, paths?.home) : projectRoot ? "<project>/.claude/skills" : "~/.claude/skills";
 

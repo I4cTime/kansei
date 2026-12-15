@@ -16,6 +16,8 @@ import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
 import { refreshProject } from "../../app/project";
 import { setPrefs } from "../../app/prefs";
 import { store } from "../../app/store";
+import { streaks } from "../../app/streaks";
+import { useAreaReload } from "../../app/watch";
 import {
   KIND_ORDER,
   PRECEDENCE,
@@ -64,6 +66,15 @@ export function PluginsPanel() {
     }
   }, [root, toast]);
   useEffect(() => void load(), [load]);
+  // Installed plugins and the settings files that switch them, silently (CONTRACT.md "File watching").
+  useAreaReload(["user", "project"], () => {
+    loadPlugins(root).then(
+      () => streaks.ok("plugins:watch"),
+      (e) => {
+        if (streaks.fail("plugins:watch")) toast.error(e, "Could not read the installed plugins");
+      },
+    );
+  });
 
   // "Show in Plugins": expand the plugin, make sure the query shows it, scroll to it.
   useEffect(() => {

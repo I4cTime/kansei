@@ -8,6 +8,31 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Changed
 
+- **Panels follow the files on disk** (2026-12-15). A file watcher in the
+  Rust core (`notify` 9, inotify) watches what the panels read: `~/.claude`
+  settings, `CLAUDE.md`, agents, skills, rules, workflows and the plugin
+  lists, `~/.claude.json`, transcripts and live sessions, memory folders, the
+  active tab's project files (`CLAUDE.md`, `.mcp.json`, `.claude/`) and the
+  top two levels of each workspace root. It reports only which area changed
+  (`watch:changed { areas }`, at most every 500 ms per area, every 2 s for
+  sessions and `~/.claude.json`), and the open panel reloads quietly: the old
+  list stays until the new one is in, search, selection, open rows and scroll
+  stay, a failed reload keeps the old data with one toast. Forms with unsaved
+  changes (Hooks, Settings, Permissions, an MCP server being edited) and the
+  editor sheet are never reloaded. Kansei's data dir is never watched, so its
+  own writes cannot start a reload loop. Projects and Sessions keep a 60 s
+  timer (was 15 s) for what a watch cannot see. While a claude is busy its
+  transcript changes all the time: the Sessions list then reloads up to every
+  5 s (was every 15 s), Projects rescans for session changes at most every
+  15 s and Calendar and Today usage at most every 5 minutes, as before; an
+  idle machine does less work than before. A folder deleted and recreated,
+  or renamed away and recreated, is watched again. New commands
+  `watch_configure` (only registered project and scanned workspace roots)
+  and `watch_status`, events `watch:changed` and `watch:status`; Settings,
+  This app: "Watch files for changes" (`watchFiles`, default on; off is the
+  old timers). A refused watch (inotify limit) is one toast, sent the moment
+  it happens, and the affected panels go back to their timers.
+
 - Internal: the 3,500-line `src-tauri/src/board.rs` is split into
   `src-tauri/src/board/`, one file per section; no behaviour change (2026-12-15).
 - **Tab status from Claude Code hooks** (2026-12-14). The Claude tabs Kansei

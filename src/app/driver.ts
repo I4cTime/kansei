@@ -53,6 +53,8 @@ import * as contextModel from "../panels/context/model";
 import { closeFind, findAtom, findSnapshot, findStep, findTargetKey, openFind, setFindFlag, setFindQuery } from "./findState";
 import { counterText as findCounterText, matchColors as findMatchColors, queryError as findQueryError } from "./find";
 import * as pluginsModel from "../panels/plugins/model";
+import { areaVersionsAtom, lastAreaChange, nextAreaChange, reconfigure as watchReconfigure, refreshWatchStatus, reloadsRun, watchStatusAtom } from "./watch";
+import { watch as watchIpc, type WatchArea } from "../lib/ipc";
 import { focusAtom as pluginsFocusAtom, loadPlugins, reportAtom as pluginsReportAtom, setEnabled as pluginsSetEnabled, showPlugin } from "../panels/plugins/state";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
@@ -297,6 +299,23 @@ export function installDriver() {
      * live pty; hooked = the last spawn's args carry --settings); status() and info() are the raw commands
      * (hook_events_status, hook_events_info); hookArgs and hasSettingsFlag are the pure arg rules.
      */
+    /**
+     * File watching (CONTRACT.md "File watching"): status() runs watch_status (and updates statusAtom); counts() is the
+     * events per area since start; next(area, timeoutMs = 5000) resolves { area, at } with the next event for the area,
+     * or null after the timeout; last(area) the epoch ms of its last event; reconfigure() sends watch_configure again;
+     * reloads() the reloads actually run (not events received) by area and by panel ("sessions:sessions",
+     * "projects:sessions", "calendar:sessions"), counted where the gate ran the reload.
+     */
+    watch: {
+      status: async () => (await refreshWatchStatus()) ?? watchIpc.status(),
+      statusAtom: watchStatusAtom,
+      versionsAtom: areaVersionsAtom,
+      counts: () => ({ ...store.get(areaVersionsAtom) }),
+      next: (area: WatchArea, timeoutMs = 5000) => nextAreaChange(area, timeoutMs),
+      last: (area: WatchArea) => lastAreaChange(area),
+      reconfigure: () => watchReconfigure(true).then(() => store.get(watchStatusAtom)),
+      reloads: () => reloadsRun(),
+    },
     hooks: {
       sources: async () => {
         const live = await hookEventsIpc.status();

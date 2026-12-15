@@ -233,6 +233,12 @@ pub fn register_project_root(dir: &Path) {
     set.insert(clean);
 }
 
+/// `dir` was registered as a project root (as given or canonicalised).
+pub fn is_project_root(dir: &Path) -> bool {
+    let set = PROJECT_ROOTS.lock().unwrap_or_else(|p| p.into_inner());
+    set.contains(dir) || dir.canonicalize().is_ok_and(|c| set.contains(&c))
+}
+
 fn project_roots() -> Vec<PathBuf> {
     PROJECT_ROOTS
         .lock()
