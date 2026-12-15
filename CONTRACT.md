@@ -671,7 +671,13 @@ from `gh auth status` (parse the text; `available` is false when `gh` is
 missing or not logged in). Panels render the cached board with an "as of"
 stamp and a notice when `gh` is unavailable.
 
-### Rust (`src-tauri/src/board.rs`)
+### Rust (`src-tauri/src/board/`)
+
+The commands are in `mod.rs`; the rest is one file per concern: `dates.rs`,
+`gh.rs` (the gh runner), `gh_status.rs`, `items.rs`, `fields.rs`, `cache.rs`
+(board.json, the fetch and field writes), `create.rs` (tasks and epics),
+`schedule.rs` (schedule.json), `schedule_md.rs` (SCHEDULE.md, workspace roots,
+the CLAUDE.md import), `activity.rs` and `config.rs` (prefs.json `board`).
 
 | command | args | returns |
 |---|---|---|
@@ -1710,7 +1716,7 @@ beside the activity dots. Tokens only, no prices. Task kansei#11.
   collect per id while reading, then aggregate). `input_tokens`,
   `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`;
   missing fields count 0. Day = local date of `timestamp` (reuse the local date
-  helpers in board.rs). Subagent transcripts count towards their parent session.
+  helpers in `board/dates.rs`). Subagent transcripts count towards their parent session.
   Lines without `message.model` go under model `"unknown"`.
 - `usage_refresh() -> IndexStatus` (same shape as the search one) and
   `usage_days(from, to) -> UsageDay[]`:
