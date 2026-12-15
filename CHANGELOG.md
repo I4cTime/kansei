@@ -8,6 +8,8 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Changed
 
+- Internal: the 3,500-line `src-tauri/src/board.rs` is split into
+  `src-tauri/src/board/`, one file per section; no behaviour change (2026-12-15).
 - **Tab status from Claude Code hooks** (2026-12-14). The Claude tabs Kansei
   spawns now report busy, waiting and done through Claude Code hooks instead
   of Kansei polling Claude Code's session files every second and running
