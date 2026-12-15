@@ -8,6 +8,19 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Link targets and file links** (2026-12-14). Hovering a link in a
+  terminal shows its real target in a one-line strip at the bottom left of
+  that pane, as a browser does: long URLs shortened in the middle with the
+  scheme and host kept whole, file links as a `~` path with what a click will
+  do, and a warning mark with "different from the text" when a hyperlink's
+  text is a URL on another host than the one it opens. The strip never takes
+  the pointer or focus and goes away on leave, scroll, typing and tab
+  switches. A `file://` link to a text file Kansei edits opens in the editor
+  sheet (read only where the sidebar would show it read only) at its `#L12` or
+  `:12` line; other files are shown in the file manager, Ctrl+click always
+  shows the file manager, and a missing file says so in a toast. New command
+  `fs_link_check`; the file allowlist is unchanged.
+
 - **Prompt scratchpad** (2026-11-04). Ctrl+Shift+Space, the pencil at the end
   of the tab rail or "Open scratchpad" in the palette opens a drawer between
   the tab rail and the terminal with a Markdown editor for long prompts.

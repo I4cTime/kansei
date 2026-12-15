@@ -691,6 +691,101 @@ pub fn mkdir(path: &str) -> Result<(), String> {
     fs::create_dir_all(&canon).map_err(|e| format!("cannot create {path}: {e}"))
 }
 
+// ---------------------------------------------------------------------------
+// fs_link_check (CONTRACT.md "Terminal links")
+// ---------------------------------------------------------------------------
+
+/// How a `file://` link clicked in a terminal can open: in the editor sheet
+/// (`mode` "edit" or "view") or, with `mode` null, only in the file manager.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkCheck {
+    exists: bool,
+    mode: Option<&'static str>,
+    /// Why `mode` is null; for the dev driver, not shown to the user.
+    reason: Option<&'static str>,
+}
+
+impl LinkCheck {
+    fn no(exists: bool, reason: &'static str) -> Self {
+        Self {
+            exists,
+            mode: None,
+            reason: Some(reason),
+        }
+    }
+}
+
+/// Bytes sniffed to decide that a file is text.
+const SNIFF: u64 = 8192;
+
+/// No NUL byte and valid UTF-8 in the first `SNIFF` bytes (a character cut
+/// at the end of the sample is fine).
+fn looks_like_text(path: &Path) -> bool {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let Ok(f) = fs::File::open(path) else {
+        return false;
+    };
+    if f.take(SNIFF).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    if buf.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(&buf) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none(),
+    }
+}
+
+/// Decide how a file link opens. Existence is reported for any absolute path
+/// (a stat, like `file_executable`); everything else only inside the read
+/// allowlist. "edit" when the write allowlist passes too, except below
+/// `~/.claude/plugins/` (Claude Code manages those; the MCPs panel shows them
+/// read-only), "view" otherwise.
+pub fn link_check_with(roots: &Roots, home: &Path, path: &str) -> LinkCheck {
+    let p = Path::new(path);
+    if path.contains('\0') || !p.is_absolute() {
+        return LinkCheck::no(false, "not an absolute path");
+    }
+    if !p.exists() {
+        return LinkCheck::no(false, "does not exist");
+    }
+    let Ok((lex, _)) = roots.resolve(home, path, Access::Read) else {
+        return LinkCheck::no(true, "outside the files Kansei edits");
+    };
+    let Ok(meta) = fs::metadata(&lex) else {
+        return LinkCheck::no(true, "cannot be read");
+    };
+    if !meta.is_file() {
+        return LinkCheck::no(true, "not a regular file");
+    }
+    if meta.len() > MAX_READ {
+        return LinkCheck::no(true, "too large");
+    }
+    if !looks_like_text(&lex) {
+        return LinkCheck::no(true, "not a text file");
+    }
+    let managed = lex.starts_with(roots.claude_dir.join("plugins"));
+    let writable = !managed && roots.resolve(home, path, Access::Write).is_ok();
+    LinkCheck {
+        exists: true,
+        mode: Some(if writable { "edit" } else { "view" }),
+        reason: None,
+    }
+}
+
+#[tauri::command]
+pub async fn fs_link_check(path: String) -> Result<LinkCheck, String> {
+    blocking(move || {
+        let home = home_dir()?;
+        let roots = Roots::current()?;
+        Ok(link_check_with(&roots, &home, &path))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn fs_read_text(path: String) -> Result<String, String> {
     blocking(move || read_text(&path)).await
@@ -1269,5 +1364,82 @@ mod tests {
             "log",
             "logs are never merged"
         );
+    }
+
+    #[test]
+    fn link_check_decides_editor_or_file_manager() {
+        let (f, proj, roots) = project_fixture();
+        let h = f.home.to_string_lossy().to_string();
+        let p = proj.to_string_lossy().to_string();
+        fs::write(f.home.join(".claude/CLAUDE.md"), "# notes\n").unwrap();
+        fs::write(proj.join("CLAUDE.md"), "# project\n").unwrap();
+        fs::write(f.home.join(".claude/blob.bin"), [0u8, 1, 2, 3]).unwrap();
+        fs::write(f.home.join(".claude/latin1.txt"), [0x66u8, 0xe9, 0x65]).unwrap();
+        fs::create_dir_all(f.home.join(".claude/plugins/x")).unwrap();
+        fs::write(f.home.join(".claude/plugins/x/.mcp.json"), "{}").unwrap();
+        let c = |path: String| link_check_with(&roots, &f.home, &path);
+
+        let edit = c(format!("{h}/.claude/CLAUDE.md"));
+        assert_eq!((edit.exists, edit.mode), (true, Some("edit")));
+        assert_eq!(c(format!("{p}/CLAUDE.md")).mode, Some("edit"));
+        assert_eq!(
+            c(format!("{h}/.claude/plugins/x/.mcp.json")).mode,
+            Some("view")
+        );
+
+        for (path, exists, reason) in [
+            (
+                format!("{p}/src/main.rs"),
+                true,
+                "outside the files Kansei edits",
+            ),
+            (
+                format!("{h}/.ssh/id"),
+                true,
+                "outside the files Kansei edits",
+            ),
+            (
+                format!("{h}/.claude/.credentials.json"),
+                true,
+                "outside the files Kansei edits",
+            ),
+            (format!("{h}/.claude/skills"), true, "not a regular file"),
+            (format!("{h}/.claude/blob.bin"), true, "not a text file"),
+            (format!("{h}/.claude/latin1.txt"), true, "not a text file"),
+            (format!("{h}/.claude/missing.md"), false, "does not exist"),
+            ("relative/x.md".to_string(), false, "not an absolute path"),
+        ] {
+            let got = c(path.clone());
+            assert_eq!(got.mode, None, "{path}");
+            assert_eq!(got.exists, exists, "{path}");
+            assert_eq!(got.reason, Some(reason), "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_check_symlink_out_of_claude_dir_is_view_only() {
+        let f = fixture();
+        let outside = f.home.join("outside-skill");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("SKILL.md"), "hi").unwrap();
+        std::os::unix::fs::symlink(&outside, f.home.join(".claude/skills/linked")).unwrap();
+        let h = f.home.to_string_lossy().to_string();
+        let got = link_check_with(
+            &f.roots,
+            &f.home,
+            &format!("{h}/.claude/skills/linked/SKILL.md"),
+        );
+        assert_eq!(got.mode, Some("view"));
+    }
+
+    #[test]
+    fn looks_like_text_allows_a_cut_character_at_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.md");
+        let mut bytes = vec![b'a'; SNIFF as usize - 1];
+        bytes.extend_from_slice("\u{e9}".as_bytes()); // 2 bytes: the sample ends mid-character
+        fs::write(&path, &bytes).unwrap();
+        assert!(looks_like_text(&path));
     }
 }

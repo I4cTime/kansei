@@ -34,7 +34,8 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
   picker (tauri-plugin-dialog) and spawns a new tab there. Middle click or the
   x closes (kills the pty). Double click renames.
 - Terminal: fills the rest. All tabs stay mounted (display:none when inactive)
-  so their scrollback survives. Fit addon on resize.
+  so their scrollback survives. Fit addon on resize. Links in it open on click
+  and show their target while hovered (see "Terminal links").
 - Editor sheet: editing an item (memory file, agent, skill, workflow, settings
   JSON) opens a large sheet over the terminal area via the overlay host
   (`src/lib/overlay.ts`). Esc closes, Ctrl+S saves. Terminals keep running
@@ -94,6 +95,7 @@ Paths are canonicalised after resolving the parent for not-yet-existing files.
 | `fs_list` | `{ path }` | `Entry[]` sorted dirs first then name |
 | `fs_exists` | `{ path }` | `boolean` |
 | `fs_mkdir` | `{ path }` | `null` |
+| `fs_link_check` | `{ path }` | `{ exists, mode: "edit" \| "view" \| null, reason }`: how a terminal `file://` link opens (see "Terminal links"). Never fails for a disallowed path. |
 | `file_executable` | `{ path }` | `boolean`: absolute path to a regular file (symlinks followed) with an execute bit. Stat only, no allowlist (`projects.rs`). |
 
 ### Memory (`src-tauri/src/memory.rs`)
@@ -2249,3 +2251,86 @@ and Persistence lines; CHANGELOG under Unreleased; prefs.ts doc comment.
 - Dev driver: `t.scratch` also has `open`, `close`, `flush`, `clear`,
   `requestClear`, `insertRefs`, `pickDraft`, `activeProject`, `list` and the
   pure `encodeKey`, `draftPath`, `refFor`, `frameDraft`, `clampHeight`.
+
+## Terminal links (added 2026-12-14)
+
+What a click on a link in a terminal does, and a strip that shows a hovered
+link's real target before the click. An OSC 8 hyperlink (what claude prints
+for links and file paths) can hide any target behind any text, and web links
+open with no confirmation, so the target is shown first.
+
+### Opening (`openLink` in `src/app/terminalLinks.ts`)
+
+Both kinds of link reach it: OSC 8 hyperlinks through the xterm
+`linkHandler` (`allowNonHttpProtocols: true`, so non-http targets are not
+dropped before the check) and plain URLs through the WebLinksAddon. The
+scheme rules: `http`, `https` and `mailto` go to the system handler
+(`openUrl`); `file` is a file link (below); anything else, or a target that
+does not parse, is refused with the toast "Not a link Kansei can open".
+
+File links: the path is the URI's decoded pathname; a `#L<n>` fragment
+(`#L12-L20` and `#L3C4` read as their first line) or a trailing `:<n>` /
+`:<n>:<col>` is a line, stripped from the path. `fs_link_check(path)` decides:
+
+- `exists: false`: toast "File not found: <~ path>", nothing opens.
+- `mode: "edit" | "view"`: the editor sheet opens the path (`openEditorIn`,
+  the non-hook form of `useOpenEditor`), read only for `"view"`, with the
+  cursor on the line and the line scrolled to the middle when there is one
+  (`OpenEditorOptions.line`, clamped). An editor with unsaved changes refuses
+  as it does from a panel.
+- `mode: null`: shown in the file manager (`revealItemInDir`), as before.
+- Ctrl+click (Cmd on macOS) shows any existing file link in the file manager.
+- When the check itself fails, the file manager, as before.
+
+### `fs_link_check` (`src-tauri/src/files.rs`)
+
+Existence is a stat of any absolute path (like `file_executable`); nothing
+else is looked at outside the read allowlist. Inside it, the editor opens a
+regular file (symlinks followed) of at most the `fs_read_text` limit (32 MiB)
+whose first 8 KiB have no NUL byte and are valid UTF-8 (a character cut at
+the end of the sample is fine). `mode` is `"edit"` when the write allowlist
+passes too and the path is not below `~/.claude/plugins/` (Claude Code
+manages those; the MCPs panel shows them read only), `"view"` otherwise (for
+example an Omarchy skill symlinked into `~/.claude/skills`). `reason` names
+why `mode` is null, for the driver. The allowlist itself is unchanged, so a
+link to a project's source file still goes to the file manager.
+
+### Strip
+
+- Per pane: the hovered link's tab key is in `linkHoverAtom`; each visible
+  `TerminalView` renders `LinkStrip` when it holds its key, so in a split the
+  strip shows in the pane under the pointer.
+- One line, `pointer-events: none`, `aria-hidden`, never focusable, absolutely
+  positioned over the terminal (the terminal keeps its size): bottom left, or
+  top left when the link is within 48 px of the pane's bottom edge, and above
+  the "Exited" bar of a dead tab. `bg-raised`, `border`, `fg`, `fg-muted` and
+  `warn` tokens, 11 px mono.
+- Content (`describeLink` in `src/app/links.ts`): a web or mail link shows the
+  URL; a file link shows the path with `~` for home and `:<line>`, then "opens
+  in editor, Ctrl+click shows in file manager" or "shows in file manager"
+  ("checking" until `fs_link_check` answers); a refused scheme adds "cannot
+  be opened". Long targets are middle-truncated to the pane's width: a URL
+  keeps `scheme://host[:port]` whole and splits the rest evenly, a path keeps
+  two thirds of the room for its end.
+- Mismatch: when an OSC 8 link's visible text (read from the buffer range)
+  looks like a URL (`scheme://...`, `www.x.y`, `x.y/...`, surrounding
+  brackets and trailing punctuation ignored) and its host, lower-cased and
+  without `www.`, differs from the target's, a warning triangle and
+  "different from the text" follow. Text that is not URL-like never warns.
+- Hidden on the link's `leave`, on the terminal's `onScroll` (new output that
+  scrolls counts), on typed input (`onData` minus mouse and focus reports),
+  on a change of the active tab or the split, when an overlay opens, and on a
+  click.
+
+### Tests and driver
+
+`links.test.ts`: line suffixes, `fileTarget`, `~` paths, truncation (host
+kept, path end kept), `textHost` and `hostMismatch`, `linkKind` against the
+scheme rules, `describeLink`, `isTypedInput`. Rust: `fs_link_check` for edit,
+view (plugins, a symlink out of `~/.claude`), outside the allowlist, the
+credentials file, a directory, binary and non-UTF-8 files, a missing path.
+Dev driver `t.links`: `strip(pane?)`, `hover(uri, visible?, pane?)`,
+`leave()`, `print(uri, text, pane?)` (an OSC 8 link into the xterm display,
+not the pty), `open(uri, { ctrl })` (resolves to what happened: "browser",
+"editor", "manager", "missing", "refused", "busy" or "error"), `check(path)`,
+`describe`, `fileTarget`, `hoverAtom`.

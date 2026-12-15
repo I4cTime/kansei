@@ -233,6 +233,16 @@ resize (30 to 70 %), double click it for half and half. The right tab shows a
 columns icon in the rail, the focused pane an accent line on top, and the
 split is kept in tabs.json across restarts.
 
+**Links**: links in a terminal (the ones claude prints and plain URLs) open
+on click. Hovering one shows where it really goes in a strip at the bottom
+left of its pane: the full URL (long ones shortened in the middle, the host
+always whole), or for a file the path and what a click does; a link whose text
+is a URL on another host is marked "different from the text". Web and mail
+links go to the system handler. A file link to something Kansei edits (a
+memory note, a rule, a CLAUDE.md) opens in the editor sheet at its line
+(`#L12` or `:12`); any other file is shown in the file manager, as is any file
+link with Ctrl+click. Other schemes are refused with a toast.
+
 **Scratchpad**: Ctrl+Shift+Space (or the pencil at the end of the tab rail,
 or "Open scratchpad" in the palette) opens a drawer above the terminal to
 compose a long prompt in a Markdown editor. Ctrl+Enter sends it to the active

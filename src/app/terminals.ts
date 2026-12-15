@@ -10,9 +10,10 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { b64ToBytes, pty } from "../lib/ipc";
 import { noteTabInput } from "./activity";
+import { isTypedInput } from "./links";
+import { hoverLink, leaveLink, openLink, rangeText, startLinkTracking } from "./terminalLinks";
 import { overlayAtom } from "../lib/overlay";
 import { prefsAtom, spawnCommand } from "./prefs";
 import { matchShortcut } from "./shortcuts";
@@ -76,6 +77,7 @@ export function startPtyRouting(): Promise<void> {
     // Live font and theme updates for every terminal.
     store.sub(prefsAtom, applyPrefsToAll);
     store.sub(themeTickAtom, applyThemeToAll);
+    startLinkTracking();
   })().catch((e) => {
     routing = null;
     throw e;
@@ -105,28 +107,6 @@ function handleExit(key: string, id: string, code: number | null) {
 // ---------------------------------------------------------------------------
 // terminal lifecycle
 
-/**
- * Open a link clicked in a terminal. Web and mail links go to the system
- * handler; file links are shown in the file manager rather than launched,
- * since an OSC 8 link can hide its target behind any text.
- */
-function openLink(uri: string) {
-  let url: URL;
-  try {
-    url = new URL(uri);
-  } catch {
-    toastError(uri, "Not a link Kansei can open");
-    return;
-  }
-  if (url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:") {
-    openUrl(uri).catch((e) => toastError(e, "Could not open the browser"));
-  } else if (url.protocol === "file:") {
-    revealItemInDir(decodeURIComponent(url.pathname)).catch((e) => toastError(e, "Could not show the file"));
-  } else {
-    toastError(uri, "Not a link Kansei can open");
-  }
-}
-
 function ensureEntry(key: string): Entry {
   let e = entries.get(key);
   if (e) return e;
@@ -144,13 +124,24 @@ function ensureEntry(key: string): Entry {
     // does nothing in the Tauri webview.
     // allowNonHttpProtocols: xterm otherwise drops every OSC 8 link that is
     // not http(s) before it reaches us; openLink decides what may open.
-    linkHandler: { activate: (_ev, uri) => openLink(uri), allowNonHttpProtocols: true },
+    // hover / leave drive the link target strip (CONTRACT.md "Terminal links").
+    linkHandler: {
+      activate: (ev, uri) => void openLink(uri, ev),
+      hover: (ev, uri, range) => hoverLink(key, term, uri, rangeText(term, range), ev),
+      leave: () => leaveLink(key),
+      allowNonHttpProtocols: true,
+    },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(
-    new WebLinksAddon((_ev, uri) => openLink(uri)),
+    new WebLinksAddon((ev, uri) => void openLink(uri, ev), {
+      hover: (ev, uri) => hoverLink(key, term, uri, null, ev),
+      leave: () => leaveLink(key),
+    }),
   );
+  // The strip goes away when the text under it moves or the user types.
+  term.onScroll(() => leaveLink(key));
   const host = document.createElement("div");
   host.style.width = "100%";
   host.style.height = "100%";
@@ -180,6 +171,7 @@ function ensureEntry(key: string): Entry {
   });
 
   const send = (data: string) => {
+    if (isTypedInput(data)) leaveLink(key);
     const tab = getTab(key);
     if (tab?.id && tab.status === "alive") {
       pty.write(tab.id, data).catch(() => {});
