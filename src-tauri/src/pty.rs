@@ -38,6 +38,8 @@ pub struct PtyHandle {
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     alive: Arc<AtomicBool>,
+    /// The tab key the front end passed (`KANSEI_TAB`), for hook events.
+    tab_key: Option<String>,
 }
 
 impl PtyHandle {
@@ -86,14 +88,17 @@ impl PtyState {
         drop(drained); // Drop -> terminate()
     }
 
-    /// Pids of every pty whose child still runs (the tab pids of CONTRACT.md
-    /// "Tab status and context gauge").
-    pub fn live_pids(&self) -> std::collections::HashSet<u32> {
-        self.lock()
+    /// (pid, tab key) of every pty whose child still runs (the tab pids of
+    /// CONTRACT.md "Tab status and context gauge"), ordered by pid.
+    pub fn live_tabs(&self) -> Vec<(u32, Option<String>)> {
+        let mut out: Vec<(u32, Option<String>)> = self
+            .lock()
             .values()
             .filter(|h| h.alive.load(Ordering::SeqCst))
-            .filter_map(|h| h.pid)
-            .collect()
+            .filter_map(|h| Some((h.pid?, h.tab_key.clone())))
+            .collect();
+        out.sort();
+        out
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, PtyHandle>> {
@@ -222,24 +227,57 @@ pub enum PtyEvent<'a> {
     Exit { id: &'a str, code: Option<i64> },
 }
 
+/// Optional `pty_spawn` arguments for the hook events (CONTRACT.md "Tab status
+/// and context gauge"): the tab's key, set as `KANSEI_TAB`, and whether this
+/// spawn got Kansei's `--settings`, which adds `KANSEI_EVENTS`.
+#[derive(Default)]
+pub struct SpawnOptions {
+    pub tab_key: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
 // The pty commands are async so they run on the runtime's worker threads, never
 // on the GTK main thread (a sync Tauri command runs there): fork/exec, ioctls
 // and terminate() must not be able to stall the window.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn pty_spawn(
     app: AppHandle,
     state: State<'_, PtyState>,
+    hooks: State<'_, crate::hook_events::HookEvents>,
     cwd: String,
     command: String,
     args: Vec<String>,
     cols: u16,
     rows: u16,
+    tab_key: Option<String>,
+    hook_events: Option<bool>,
 ) -> Result<SpawnResult, String> {
+    if let Some(key) = &tab_key
+        && !crate::hook_events::valid_tab_key(key)
+    {
+        return Err("tabKey must be 1 to 128 letters, digits, - or _".into());
+    }
+    let opts = SpawnOptions {
+        env: crate::hook_events::pty_env(
+            tab_key.as_deref(),
+            hook_events == Some(true),
+            hooks.paths().map(|p| p.spool.as_path()),
+        ),
+        tab_key,
+    };
     let root = std::path::PathBuf::from(&cwd);
+    let hooked = if opts.env.iter().any(|(k, _)| k == "KANSEI_EVENTS") {
+        " (hook events)"
+    } else {
+        ""
+    };
     let what = format!("cwd {cwd} command {command} {}", args.join(" "))
         .trim_end()
-        .to_string();
-    let spawned = spawn(&state, cwd, command, args, cols, rows, move |ev| {
+        .to_string()
+        + hooked;
+    let spawned = spawn(&state, cwd, command, args, cols, rows, opts, move |ev| {
+        // Emit fails only while the app shuts down; nobody is left to tell.
         let _ = match ev {
             PtyEvent::Data { id, data } => app.emit("pty:data", DataEvent { id, data }),
             PtyEvent::Exit { id, code } => {
@@ -259,6 +297,7 @@ pub async fn pty_spawn(
     Ok(SpawnResult { id, pid })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn<F>(
     state: &PtyState,
     cwd: String,
@@ -266,6 +305,7 @@ pub fn spawn<F>(
     args: Vec<String>,
     cols: u16,
     rows: u16,
+    opts: SpawnOptions,
     emit: F,
 ) -> Result<String, String>
 where
@@ -296,6 +336,9 @@ where
     cmd.env("COLORTERM", "truecolor");
     cmd.env("KANSEI", "1");
     sanitize_env(&mut cmd);
+    for (k, v) in &opts.env {
+        cmd.env(k, v);
+    }
 
     let mut child = pair
         .slave
@@ -411,22 +454,37 @@ where
             killer,
             pid,
             alive,
+            tab_key: opts.tab_key,
         },
     );
     Ok(id)
 }
 
 #[tauri::command]
-pub async fn pty_write(state: State<'_, PtyState>, id: String, data: String) -> Result<(), String> {
-    let map = state.lock();
-    let handle = map.get(&id).ok_or_else(|| format!("pty not found: {id}"))?;
-    if !handle.alive.load(Ordering::SeqCst) {
-        return Err(format!("pty has exited: {id}"));
+pub async fn pty_write(
+    state: State<'_, PtyState>,
+    hooks: State<'_, crate::hook_events::HookEvents>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
+    let tab_key = {
+        let map = state.lock();
+        let handle = map.get(&id).ok_or_else(|| format!("pty not found: {id}"))?;
+        if !handle.alive.load(Ordering::SeqCst) {
+            return Err(format!("pty has exited: {id}"));
+        }
+        // Only the answer keys matter to the hook state (one byte or two).
+        let key = handle.tab_key.clone().filter(|_| data.len() <= 2);
+        handle
+            .input
+            .send(data.clone().into_bytes())
+            .map_err(|_| format!("pty input closed: {id}"))?;
+        key
+    };
+    if let Some(key) = tab_key {
+        hooks.note_input(&key, &data);
     }
-    handle
-        .input
-        .send(data.into_bytes())
-        .map_err(|_| format!("pty input closed: {id}"))
+    Ok(())
 }
 
 #[tauri::command]
@@ -499,6 +557,7 @@ mod tests {
             args.iter().map(|s| s.to_string()).collect(),
             80,
             24,
+            SpawnOptions::default(),
             move |ev| {
                 let ev = match ev {
                     PtyEvent::Data { id, data } => {
@@ -555,6 +614,46 @@ mod tests {
     }
 
     #[test]
+    fn hook_env_reaches_child_and_live_tabs_has_the_key() {
+        let state = PtyState::default();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let env = crate::hook_events::pty_env(Some("tab-1"), true, Some(Path::new("/spool")));
+        let id = spawn(
+            &state,
+            "/tmp".into(),
+            "sh".into(),
+            vec![
+                "-c".into(),
+                "printf '%s|%s' \"$KANSEI_TAB\" \"$KANSEI_EVENTS\"; sleep 2".into(),
+            ],
+            80,
+            24,
+            SpawnOptions {
+                tab_key: Some("tab-1".into()),
+                env,
+            },
+            move |ev| {
+                let ev = match ev {
+                    PtyEvent::Data { id, data } => {
+                        Ev::Data(id.to_string(), B64.decode(data).unwrap())
+                    }
+                    PtyEvent::Exit { id, code } => Ev::Exit(id.to_string(), code),
+                };
+                let _ = tx.lock().unwrap().send(ev);
+            },
+        )
+        .unwrap();
+        let live = state.live_tabs();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].1.as_deref(), Some("tab-1"));
+        let (out, _) = drain(&rx, &id);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("tab-1|/spool"), "{text}");
+        assert!(state.live_tabs().is_empty());
+    }
+
+    #[test]
     fn write_reaches_child_and_kill_ends_it() {
         let state = PtyState::default();
         let (id, rx) = start(&state, "/tmp", "cat", &[]);
@@ -593,12 +692,38 @@ mod tests {
                 vec![],
                 80,
                 24,
+                SpawnOptions::default(),
                 noop
             )
             .is_err()
         );
-        assert!(spawn(&state, "relative".into(), "sh".into(), vec![], 80, 24, noop).is_err());
-        assert!(spawn(&state, "/tmp".into(), "".into(), vec![], 80, 24, noop).is_err());
+        let none = SpawnOptions::default;
+        assert!(
+            spawn(
+                &state,
+                "relative".into(),
+                "sh".into(),
+                vec![],
+                80,
+                24,
+                none(),
+                noop
+            )
+            .is_err()
+        );
+        assert!(
+            spawn(
+                &state,
+                "/tmp".into(),
+                "".into(),
+                vec![],
+                80,
+                24,
+                none(),
+                noop
+            )
+            .is_err()
+        );
         let err = spawn(
             &state,
             "/tmp".into(),
@@ -606,6 +731,7 @@ mod tests {
             vec![],
             80,
             24,
+            SpawnOptions::default(),
             noop,
         )
         .unwrap_err();

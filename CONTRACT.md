@@ -22,6 +22,7 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 |  MCPs       |                                                    |
 |  Agents     |                                                    |
 |  Skills     |                                                    |
+|  Plugins    |                                                    |
 |  Workflows  |                                                    |
 |  Hooks      |                                                    |
 |  Settings   |                                                    |
@@ -31,25 +32,51 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 - Sidebar: left, resizable (default 300 px, min 220, collapsible to a 44 px icon
   rail). Top = section nav (icon + label). Below = the active section's panel.
 - Tab rail: horizontal, above the terminal. One tab per pty. `+` opens a folder
-  picker (tauri-plugin-dialog) and spawns a new tab there. Middle click or the
+  picker (tauri-plugin-dialog) and spawns a new tab there. The caret next to it
+  opens "New tab with options" (see "Launch options"). Middle click or the
   x closes (kills the pty). Double click renames.
 - Terminal: fills the rest. All tabs stay mounted (display:none when inactive)
-  so their scrollback survives. Fit addon on resize.
+  so their scrollback survives. Fit addon on resize. Links in it open on click
+  and show their target while hovered (see "Terminal links").
 - Editor sheet: editing an item (memory file, agent, skill, workflow, settings
   JSON) opens a large sheet over the terminal area via the overlay host
   (`src/lib/overlay.ts`). Esc closes, Ctrl+S saves. Terminals keep running
   underneath.
+  Save conflicts (since 2026-12-15): the sheet keeps a disk baseline, the text
+  it last read from or wrote to disk (absent for a file it opened as new).
+  Before writing, Save reads the file again (`files.exists` + `files.readText`)
+  and compares (`checkSave` in `src/panels/shared/saveConflict.ts`, exact
+  strings, no line ending normalisation). Disk equal to the text being saved:
+  treated as saved, nothing written. Disk equal to the baseline: written, and
+  the written text becomes the baseline. Otherwise (content changed, the file
+  appeared where it was absent, or it was deleted) nothing is written and a bar
+  in the sheet says "This file changed on disk since you opened it." (deleted:
+  "This file was deleted on disk since you opened it.") with Cancel (close the
+  bar, keep editing), Reload from disk (editor text and baseline become the disk
+  content, edits dropped without a second confirmation; for a deleted file
+  Keep editing instead, which keeps the text and treats the file as new) and
+  Overwrite (write anyway). While the bar is open Ctrl+S and Save write
+  nothing, and Esc closes the bar before the unsaved-changes logic. "Save
+  anyway" on the invalid JSON bar skips only the JSON check; only Overwrite
+  skips the conflict check. Something can still write the file between the
+  check and the write: that race is accepted (no lock, no new IPC). Read-only
+  sheets and sheets with a custom `load` never write, so they are unaffected.
+  Live check hooks: `data-save-conflict="changed" | "gone"` on the bar,
+  `data-conflict-action="cancel" | "reload" | "keep" | "overwrite"` on its
+  buttons.
 
 ## Keyboard (handled at window level, xterm must not swallow them)
 
 - Ctrl+Shift+T new tab, Ctrl+Shift+W close tab
+- Ctrl+Shift+N new tab with options (see "Launch options")
 - Ctrl+PageUp / Ctrl+PageDown previous / next tab
 - Ctrl+Shift+B toggle sidebar collapse
-- Ctrl+Shift+1..9 and 0 jump to the first ten sidebar sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills, Workflows; 0 is Workflows)
-- Ctrl+Shift+H opens Hooks, Ctrl+Shift+, (comma) opens Settings (`PANEL_KEYS` in `src/app/shortcuts.ts`; the nav tooltips come from `panelShortcut`)
+- Ctrl+Shift+1..9 and 0 open Projects, Board, Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills, Workflows (0 is Workflows). Since 2026-12-14 the digits are bound to these ids (`DIGIT_PANELS`), not to nav positions, so Plugins (between Skills and Workflows in the nav) did not renumber them
+- Ctrl+Shift+H opens Hooks, Ctrl+Shift+, (comma) opens Settings (`PANEL_KEYS` in `src/app/shortcuts.ts`; the nav tooltips come from `panelShortcut(id)`). Plugins has no key (P is the palette); the palette's "Open Plugins" reaches it
 - Ctrl+Shift+P opens the command palette (see "Command palette")
 - Ctrl+Shift+\ toggles the split terminal (see "Split terminal")
 - Ctrl+Shift+Space toggles the prompt scratchpad (see "Prompt scratchpad")
+- Ctrl+Shift+F finds in the focused terminal's scrollback (see "Find in terminal"); Ctrl+F stays with the terminal
 - Esc closes the editor sheet, Ctrl+S saves inside it
 
 ## Rust commands (all `#[tauri::command]`, args are camelCase JSON objects)
@@ -60,7 +87,7 @@ Errors are returned as `Err(String)`; the front end shows them in a toast.
 
 | command | args | returns |
 |---|---|---|
-| `pty_spawn` | `{ cwd: string, command: string, args: string[], cols: number, rows: number }` | `{ id: string, pid: number \| null }` |
+| `pty_spawn` | `{ cwd: string, command: string, args: string[], cols: number, rows: number, tabKey?: string, hookEvents?: boolean }` | `{ id: string, pid: number \| null }` |
 | `pty_write` | `{ id, data: string }` | `null` |
 | `pty_resize` | `{ id, cols, rows }` | `null` |
 | `pty_kill` | `{ id }` | `null` |
@@ -75,7 +102,11 @@ Events emitted on the main window:
 
 Spawn details: portable-pty native system, size cols x rows, cwd as given, env
 inherits the process env plus `TERM=xterm-256color`, `COLORTERM=truecolor`,
-`KANSEI=1`. A reader thread per pty forwards output; chunks are coalesced for
+`KANSEI=1`, and for the hook events (see "Tab status and context gauge")
+`KANSEI_TAB=<tabKey>` when `tabKey` is given (1 to 128 of `[A-Za-z0-9_-]`,
+anything else is an error) and `KANSEI_EVENTS=<data>/hooks/events` when
+`hookEvents` is also true and the hook files are installed. `pty_write` hands
+the input of a pty with a tab key to the hook state (answer keys). A reader thread per pty forwards output; chunks are coalesced for
 up to ~4 ms before emitting to keep event volume sane. `pty_kill` sends the
 child a kill and drops the pair. Dropping the app kills every child.
 
@@ -94,6 +125,7 @@ Paths are canonicalised after resolving the parent for not-yet-existing files.
 | `fs_list` | `{ path }` | `Entry[]` sorted dirs first then name |
 | `fs_exists` | `{ path }` | `boolean` |
 | `fs_mkdir` | `{ path }` | `null` |
+| `fs_link_check` | `{ path }` | `{ exists, mode: "edit" \| "view" \| null, reason }`: how a terminal `file://` link opens (see "Terminal links"). Never fails for a disallowed path. |
 | `file_executable` | `{ path }` | `boolean`: absolute path to a regular file (symlinks followed) with an execute bit. Stat only, no allowlist (`projects.rs`). |
 
 ### Memory (`src-tauri/src/memory.rs`)
@@ -157,6 +189,9 @@ claude.ai, not editable here"; "None recorded" when the list is empty) and
 "Built-in". The count next to each editable group's header still counts only
 editable servers. The editor sheet gained `readOnly` (no Save, Ctrl+S ignored).
 The files allowlist needed no change: `~/.claude/**` was already readable.
+Since 2026-12-14 a plugin row whose plugin has a marketplace also has a "Show
+in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
+(see "Plugins").
 
 ## Front-end module ownership
 
@@ -167,23 +202,29 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
   rename tokens.
 - `src/app/**` - shell: layout, sidebar frame + nav, tab rail, terminal, tab
   store, persistence, shortcuts, toasts. (Agent B)
+- `src/panels/plugins/**` - the Plugins panel (see "Plugins"); `src-tauri/src/plugins.rs` its command.
+- `src/app/watch.ts` and `src-tauri/src/watch.rs` - file watching (see "File watching").
 - `src/panels/**` - the seven panels and the editor sheet. Export
   `PANELS: PanelDef[]` from `src/panels/index.ts`. (Agent C)
 - `src-tauri/**` - Rust. (Agent A)
 
 ## Persistence (app data dir, `~/.local/share/kansei/`)
 
-- `tabs.json`: `{ version: 1, active: number, tabs: { title, cwd, command, args }[], split: { right: number | null, ratio } }`
+- `tabs.json`: `{ version: 1, active: number, tabs: { title, cwd, command, args, sessionId? }[], split: { right: number | null, ratio } }`
   (`split.right` is an index into `tabs`, see "Split terminal"; files without
-  `split` restore unsplit) saved on every change, restored at launch (each restored tab re-spawns its
-  pty). Dead tabs (pty exited) show a "restart" affordance in the terminal area.
+  `split` restore unsplit; `sessionId` is the tab's newest Claude session,
+  absent until one is seen and in older files, see "Resume on restart") saved on every change, restored at launch (each restored tab re-spawns its
+  pty; a Claude tab with a resumable `sessionId` resumes it). Dead tabs (pty exited) show a "restart" affordance in the terminal area.
   A Claude tab stores `command: "claude"` (the logical command, never the
   resolved path); `spawnTab` maps it through the resolved Claude command at
   every spawn and restart, so a pref change applies to restored tabs too.
 - `prefs.json`: `{ newTabCommand: "claude" | "shell", claudeCommand: string, fontSize: number, fontFamily: string, theme: "system" | "dark" | "light",
   sidebarWidth, sidebarCollapsed, sidebarSection, pinnedProjects: string[], hiddenProjects: string[],
-  workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number }` (see `src/app/prefs.ts`;
-  `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad").
+  workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number,
+  resumeOnRestart: boolean, hookEvents: boolean, launchMemory: { folder, form }[], watchFiles: boolean }` (see `src/app/prefs.ts`;
+  `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad";
+  `resumeOnRestart` see "Resume on restart"; `hookEvents` see "Tab status and context gauge";
+  `launchMemory` see "Launch options"; `watchFiles` see "File watching").
 - `claudeCommand` (default `""`, trimmed): the executable a Claude tab runs.
   `claudeCommand(prefs, local, home)` in `src/app/prefs.ts` returns the pref
   when non-empty (a leading `~/` expanded), else `<home>/.local/bin/claude`
@@ -203,9 +244,13 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
 - `search/`: the transcript text index, `<sessionId>.txt` record files and
   `index.json` (see "Session search"). A cache: deleting it only costs a rebuild.
 - `usage/`: the token usage index, `<sessionId>.json` per-day and per-model
-  buckets and `index.json` (see "Usage"). A cache like `search/`.
+  buckets (with the subagents' part since version 2) and `index.json` (see
+  "Usage" and "Model breakdown"). A cache like `search/`.
 - `mcp-health.json`: `{ results: Record<key, McpHealth> }`, the last probe
   result per MCP server key, merged on every check (see "MCP health").
+- `hooks/`: `relay.sh` (0700), `settings.json` (0600) and the spool
+  `events/` (0700) of the hook events, rewritten and emptied at every start
+  (see "Tab status and context gauge").
 - `scratch/`: prompt scratchpad drafts, `<key>.md` per project (the project
   path encoded like Claude's project dirs); an empty draft has no file (see
   "Prompt scratchpad").
@@ -303,6 +348,9 @@ badge when running (plus "in tab X" when it is one of ours). Actions: Resume
 Delete transcript (inline confirm, `fs_delete` of the jsonl; refused while live).
 Tabs opened by Resume are titled "<basename> (resumed)".
 
+A row with a transcript can be expanded to show which models did the work in
+that session: the main thread and each subagent run (see "Model breakdown").
+
 ## Project scope (added 2026-10-31)
 
 Claude Code also reads per-project files. Kansei surfaces them for the **active
@@ -395,7 +443,9 @@ config), `mcpJson` = `.mcp.json` is a file, `git` = `.git` exists (file or dir).
 
 Panel:
 - Same loading as Sessions: manual load with the spinner, silent refresh every
-  15 s while the document is visible, toast only on a new failure. Folders
+  15 s while the document is visible, toast only on a new failure. (Since
+  2026-12-15 file events drive the silent refresh and the timer is 60 s while
+  watching, see "File watching".) Folders
   pinned between loads get their facts fetched right away.
 - Search box (all words, case-insensitive, over label and path) and a filter:
   Pinned, Recent (default: pinned group first, then the rest by last activity;
@@ -431,7 +481,12 @@ the root knows the other projects.
 - `workspaceRoots: string[]`: absolute folders (trimmed, trailing slashes
   dropped, relative entries and duplicates dropped). When prefs.json has no
   `workspaceRoots` key, it defaults at load to `[<home>/Develop]` if that is a
-  folder, else `[]`; an explicit `[]` stays empty.
+  folder, else `[]`; an explicit `[]` stays empty. When the data dir comes
+  from `KANSEI_DATA_DIR` there is no default: a missing key means `[]`, so a
+  scratch instance never writes `PROJECTS.md`, `SCHEDULE.md` or a `CLAUDE.md`
+  import into the real workspace. `claude_paths` reports this as
+  `appDataOverride: boolean`; the front end (`defaultWorkspaceRoot` in
+  `src/app/prefs.ts`) and Rust (`board::workspace_roots`) apply the same rule.
 - `collapsedPaths: string[]`: roots and groups the user collapsed (default expanded).
 - `expandedPaths: string[]`: projects whose subprojects the user expanded
   (default collapsed). Two lists because the defaults differ by kind.
@@ -641,7 +696,13 @@ from `gh auth status` (parse the text; `available` is false when `gh` is
 missing or not logged in). Panels render the cached board with an "as of"
 stamp and a notice when `gh` is unavailable.
 
-### Rust (`src-tauri/src/board.rs`)
+### Rust (`src-tauri/src/board/`)
+
+The commands are in `mod.rs`; the rest is one file per concern: `dates.rs`,
+`gh.rs` (the gh runner), `gh_status.rs`, `items.rs`, `fields.rs`, `cache.rs`
+(board.json, the fetch and field writes), `create.rs` (tasks and epics),
+`schedule.rs` (schedule.json), `schedule_md.rs` (SCHEDULE.md, workspace roots,
+the CLAUDE.md import), `activity.rs` and `config.rs` (prefs.json `board`).
 
 | command | args | returns |
 |---|---|---|
@@ -781,7 +842,8 @@ No em dashes anywhere in the file. Dates are `YYYY-MM-DD` plus the weekday name.
 - SCHEDULE.md is also rendered after `board_set_field` and the create commands,
   and the front end asks for a render when the local date changes. The first
   workspace root is read from `<appData>/prefs.json` (`workspaceRoots`, same
-  default as the front end: `~/Develop` when the key is missing); the file is
+  default as the front end: `~/Develop` when the key is missing, none under
+  `KANSEI_DATA_DIR`); the file is
   only written when its text changes. The `Schedule: @SCHEDULE.md` paragraph
   is appended once per root, remembered in `<appData>/schedule-imports.json`
   (a removed line stays removed); a root without CLAUDE.md is skipped and
@@ -1143,42 +1205,124 @@ type TabActivity = {
   pid: number;                 // the tab's pty child pid (Tab.pid)
   sessionId: string;
   status: "busy" | "waiting" | "idle";
-  /** Why it waits, when known: "permission prompt", "input needed", "sandbox request",
-   *  "worker request", "dialog open", or "turn finished" for the idle-after-busy rule. */
+  /** Why it waits, when known. Hook events: "permission to use <tool>" or the
+   *  notification's message. Poll: "permission prompt", "input needed", "sandbox
+   *  request", "worker request", "dialog open". Both: "turn finished" for the
+   *  idle-after-busy rule. */
   waitingFor: string | null;
   statusUpdatedAt: number;     // epoch ms
   context: { tokens: number; model: string | null } | null;   // null until the first assistant turn
 };
 ```
 
-Sources, in order of precedence:
+Two sources drive a tab (changed 2026-12-14): Claude Code hook events for
+the Claude tabs Kansei spawns, and the old poll for every tab that has not
+delivered an event (an older Claude Code, the pref off, a tab with its own
+`--settings`, `--bare`). The `tabs:activity` payload is the same for both.
 
-1. `~/.claude/sessions/<pid>.json` (internal format, read already by
-   `sessions.rs`): `status` is `busy` or `idle`, with `statusUpdatedAt`
-   (Claude Code 2.1.305 also writes `waiting` with `waitingFor` there, taken
-   as is). The
-   session pid is a descendant of the tab's pty child (the launcher execs
-   `claude`, which forks workers), so the match walks `/proc/<pid>/stat` parents
-   from the session pid upwards, at most 12 levels, until it reaches a tab pid.
-   Polled every second: one `read_dir` plus one `metadata` per file, parsed only
-   when the mtime changed.
-2. `claude agents --json --all` (the supported interface, see
-   code.claude.com/docs/en/agent-view): `status` adds `waiting` and
-   `waitingFor`. It costs a Node start, so it runs only while at least one
-   matched session is `busy` and then every 4 s, with a 3 s timeout, `claude`
-   from PATH (the `~/.local/bin/claude` launcher only when PATH has none: it
-   fetches credentials on every start, which this call does not need). A `waiting` entry overrides the file's `busy` for that session. Any
-   failure is logged once per minute through `watchdog::note` and ignored.
-3. The idle-after-busy rule, front end: a session that goes from `busy` to
-   `idle` becomes `waiting` with `waitingFor: "turn finished"` until the tab
-   receives keyboard input or becomes the active tab while the window has
-   focus; then it is `idle`. A tab that was never busy in this process is
-   `idle`.
+**1. Hook events** (`src-tauri/src/hook_events.rs`, docs:
+code.claude.com/docs/en/hooks). Kansei never edits `~/.claude/settings.json`.
+At startup it writes into `<data>/hooks/` (so a dev instance with its own
+`KANSEI_DATA_DIR` has its own):
+
+- `relay.sh` (0700), a POSIX sh script. Without `KANSEI_EVENTS` naming a
+  directory it exits at once. Otherwise it writes, with `umask 077`, the file
+  `$KANSEI_EVENTS/.<ts>.<pid>.tmp` holding a line with `$KANSEI_TAB`, a line
+  with `<ts>` (`date +%s%N`, whole seconds plus nine zeros where `%N` is not
+  supported) and the hook's stdin JSON, then renames it to `<ts>.<pid>.ev`.
+  Prints nothing (stdout and stderr to /dev/null), always exits 0, no network.
+- `settings.json` (0600): only a `hooks` block. Each of `SessionStart`,
+  `UserPromptSubmit`, `PermissionRequest`, `Notification`, `PostToolUse`,
+  `PostToolUseFailure`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`,
+  `SubagentStop` gets one matcher-less entry `{ type: "command", command:
+  "'<data>/hooks/relay.sh'", async: true, timeout: 10 }`. `async` means Claude
+  Code starts the relay and goes on without waiting (stdin is still the
+  payload). Hooks from several settings sources add up (user, project, local,
+  plugins, `--settings`; the same handler in two files runs once), so the
+  user's own hooks keep running.
+- `events/` (0700), the spool, emptied at startup.
+
+At spawn (`src/app/hooks.ts`, `hookArgs`, pure): when `prefs.hookEvents` is
+on, the tab's command is the logical `claude`, `hook_events_info` returned a
+settings path and the spawn args (after the resume rules) have no
+`--settings <x>` or `--settings=<x>` of their own (before a `--`), the args
+become `["--settings", <settings.json>, ...args]`, in front so a `--` or a
+prompt never swallows it, and `pty_spawn` gets `hookEvents: true`. Every
+spawn passes `tabKey` (the tab's key). Never written to `tabs.json`. Turning
+the pref off applies to tabs spawned after the change.
+
+The activity thread drains the spool every 250 ms: one `read_dir` of a
+normally empty directory; each `*.ev` file is read (over 16 MB: dropped),
+deleted, and parsed tolerantly (unknown events and fields ignored; a missing
+tab key, timestamp or `hook_event_name`, or bad JSON, drops the file and is
+logged once per run); `.tmp` files older than 60 s are removed. Events apply
+in timestamp order per tab; an event older than the newest one applied is
+skipped (the relays run in parallel). Fields read: `hook_event_name`,
+`session_id`, `transcript_path`, `cwd`, `source`, `notification_type`,
+`message`, `tool_name`, `agent_id`. The state machine (`step`, pure):
+
+| event | state |
+|---|---|
+| `SessionStart` (`source` not `compact`) | idle |
+| `UserPromptSubmit` | busy |
+| `PermissionRequest` | waiting, `waitingFor` "permission to use <tool_name>" |
+| `Notification` `permission_prompt` | waiting, `waitingFor` = `message` |
+| `Notification` `elicitation_dialog`, `elicitation_url_dialog`, `agent_needs_input` | waiting, `waitingFor` = `message` |
+| `Notification` `idle_prompt` | idle, only when busy (a missed Stop) |
+| `PostToolUse`, `PostToolUseFailure`, `SubagentStop` | busy, only when waiting on a prompt from the same agent (`agent_id`, none = the main thread) |
+| `Stop`, `StopFailure`, `Interrupt`, `SessionEnd` | idle |
+| answer key while waiting (`pty_write`) | busy |
+
+Every event sets the tab's session id from `session_id` (the resume feature
+takes it from `tabs:activity`). No hook fires when a permission dialog is
+answered (Claude Code runs PreToolUse, then the permission check, then the
+tool, then PostToolUse), so the way back from waiting is the answer key:
+`pty_write` to a pty with a tab key passes input of at most two bytes to the
+state, and Enter (`\r`) at any prompt, or a single digit 1 to 9 at a
+permission prompt (its options are numbered), makes it busy at once; the
+tool result (PostToolUse) confirms it. Escape (deny) is left to the
+`Interrupt` event. A long approved tool therefore shows busy, not waiting.
+
+A tab is driven by events once it delivered one since its pty started (a
+restart, a new pid for the same key, starts over on the poll) and knows its
+session id; `hook_events_status` says which source drives each live pty.
+Event-driven tabs are left out of the session-file match and of `claude
+agents`. Their context: on each event the transcript (`transcript_path` when
+it is `<~/.claude/projects>/*/<session>.jsonl`, else the guess and search
+below) is re-read when its size changed, on every tick for the next 2 s.
+`statusUpdatedAt` is the event's timestamp.
+
+**2. The poll**, for the other tabs, in order of precedence:
+
+- `~/.claude/sessions/<pid>.json` (internal format, read already by
+  `sessions.rs`): `status` is `busy` or `idle`, with `statusUpdatedAt`
+  (Claude Code 2.1.305 also writes `waiting` with `waitingFor` there, taken
+  as is). The session pid is a descendant of the tab's pty child (the
+  launcher execs `claude`, which forks workers), so the match walks
+  `/proc/<pid>/stat` parents from the session pid upwards, at most 12 levels,
+  until it reaches a tab pid. Polled every second: one `read_dir` plus one
+  `metadata` per file, parsed only when the mtime changed. Event-driven tab
+  pids are left out of the match.
+- `claude agents --json --all` (the supported interface, see
+  code.claude.com/docs/en/agent-view): `status` adds `waiting` and
+  `waitingFor`. It costs a Node start, so it runs only while at least one
+  matched session is `busy` and then every 4 s, with a 3 s timeout, `claude`
+  from PATH (the `~/.local/bin/claude` launcher only when PATH has none: it
+  fetches credentials on every start, which this call does not need). A
+  `waiting` entry overrides the file's `busy` for that session. Any failure
+  is logged once per minute through `watchdog::note` and ignored. Only polled
+  tabs count as busy for it, so it never runs while every busy tab is
+  event-driven.
+- The idle-after-busy rule, front end (both sources): a session that goes
+  from `busy` to `idle` becomes `waiting` with `waitingFor: "turn finished"`
+  until the tab receives keyboard input or becomes the active tab while the
+  window has focus; then it is `idle`. A tab that was never busy in this
+  process is `idle`. For a hook-driven tab this is what `Stop` turns into.
 
 Context: the transcript is `~/.claude/projects/<encoded cwd>/<sessionId>.jsonl`;
 when the encoded dir guess misses, the file is found by name under
-`~/.claude/projects/*/` once and cached per session. On each poll where the
-transcript's size changed, the last 64 KB are read (growing to 256 KB and
+`~/.claude/projects/*/` once and cached per session. On each poll (a polled
+tab) or event (a hook-driven tab, see above) where the transcript's size changed, the last 64 KB are read (growing to 256 KB and
 1 MB when they hold no usage line, stopping once the window reaches back past
 the previous size: one attachment or tool-result line can exceed 64 KB) and
 the last non-sidechain, non-`<synthetic>` line with
@@ -1194,10 +1338,19 @@ tooltip says which. The gauge is hidden while `context` is null.
 
 ### Rust (`src-tauri/src/activity.rs`)
 
-- `activity::start(app)` from the setup hook: the 1 s poll thread above. It
-  emits `tabs:activity` with `TabActivity[]` (camelCase) only when the array
-  changed (status, waitingFor, tokens or membership). The set of tab pids comes
-  from `pty::PtyState` (all live ptys with a pid; no front-end registration).
+- `activity::start(app)` from the setup hook: one thread that drains the hook
+  spool every 250 ms and polls every second (only the tabs no event drives),
+  merges both lists by pid and emits `tabs:activity` with `TabActivity[]`
+  (camelCase) only when the array changed (status, waitingFor, tokens or
+  membership). The tabs come from `pty::PtyState::live_tabs()` (pid and tab
+  key of every live pty; no front-end registration).
+- `hook_events.rs`: `HookEvents` (managed state, `setup()` installs the files
+  and disables the hooks with a log line when that fails), `parse_event`,
+  `drain_dir`, `step`, `step_input`, `answers`, `settings_json`, `pty_env`,
+  `RELAY_SH`. Commands `hook_events_info` -> `{ settingsPath: string | null,
+  spool: string | null }` and `hook_events_status` -> `{ tabKey, pid, source:
+  "hooks" | "poll", events, lastEvent, lastEventAt, sessionId, status,
+  waitingFor }[]` per live pty.
 - `claude agents --json --all` parsing: `sessionId`, `pid`, `status`,
   `waitingFor` from each entry; `pid` matched the same way. Pure parse fn,
   tested on a fixture with interactive and background entries.
@@ -1206,8 +1359,15 @@ tooltip says which. The gauge is hidden while `context` is null.
   argv only, detached and reaped; `Ok(false)` when neither exists.
 - Tests: parent-walk matching on a fake `/proc` layout (a `proc_root` parameter),
   usage extraction from a transcript tail (last assistant line wins, non-usage
-  lines ignored, truncated first line tolerated), change detection, and the
-  agents JSON parse.
+  lines ignored, truncated first line tolerated), change detection, the
+  agents JSON parse, and the merge of both lists. `hook_events.rs`: the parser
+  and the state machine on payloads captured from Claude Code 2.1.347
+  (SessionStart startup and resume, UserPromptSubmit, PermissionRequest,
+  PostToolUse, Stop, SessionEnd; Notification in its documented shape),
+  answer keys, the spool drain on a temp dir, the install (modes, emptied
+  spool), the live state (sync, drain, restart, closed tab), and `relay.sh` run
+  through `sh` with a fake payload: a no-op without `KANSEI_EVENTS` or with a
+  missing directory, one private `.ev` file with it.
 
 ### Front end
 
@@ -1227,10 +1387,15 @@ tooltip says which. The gauge is hidden while `context` is null.
   "123k of 200k tokens (61 %), <model>". No animation (hidden workspaces get no
   frames on this machine).
 - Settings, This app, Terminal: "Context window" number input (prefs.contextWindow,
-  50k to 2M) and a "Notify when a hidden tab needs you" switch (prefs.notifyWaiting,
-  default on).
+  50k to 2M), a "Notify when a hidden tab needs you" switch (prefs.notifyWaiting,
+  default on) and a "Tab status from Claude Code hooks" switch (prefs.hookEvents,
+  default on, non-booleans read as the default).
 - Sessions panel: the LIVE badge shows the status word too.
-- Dev driver: `t.activity.{activityAtom, tabActivity}`.
+- Dev driver: `t.activity.{activityAtom, tabActivity}`; `t.hooks.sources()`
+  lists each tab's `key, title, pid, source` ("hooks", "poll", or null without
+  a live pty), `events, lastEvent, lastEventAt, status, waitingFor` and
+  `hooked` (its last spawn's args carry `--settings`); `t.hooks.{status, info,
+  hookArgs, hasSettingsFlag}`.
 - `src/lib/ipc.ts`: `activity.onChange(cb)`, `activity.notify(a)`, `TabActivity`.
 
 ### Docs
@@ -1576,7 +1741,7 @@ beside the activity dots. Tokens only, no prices. Task kansei#11.
   collect per id while reading, then aggregate). `input_tokens`,
   `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`;
   missing fields count 0. Day = local date of `timestamp` (reuse the local date
-  helpers in board.rs). Subagent transcripts count towards their parent session.
+  helpers in `board/dates.rs`). Subagent transcripts count towards their parent session.
   Lines without `message.model` go under model `"unknown"`.
 - `usage_refresh() -> IndexStatus` (same shape as the search one) and
   `usage_days(from, to) -> UsageDay[]`:
@@ -1677,6 +1842,9 @@ Persistence list in CONTRACT gets `<appData>/usage/`.
   turns): first refresh 0.87 s in a release build, 2.4 s in a debug test
   build and 1.6 s in the debug app (warm page cache); index 164 KB; an
   incremental refresh 1 to 75 ms; `usage_days` over 14 days 3 ms.
+- Since 2026-12-14 the index also keeps the subagents' part of every day and
+  model and the Models block replaces the day's "models:" line; see "Model
+  breakdown".
 
 ## Split terminal (added 2026-11-04)
 
@@ -2249,3 +2417,1354 @@ and Persistence lines; CHANGELOG under Unreleased; prefs.ts doc comment.
 - Dev driver: `t.scratch` also has `open`, `close`, `flush`, `clear`,
   `requestClear`, `insertRefs`, `pickDraft`, `activeProject`, `list` and the
   pure `encodeKey`, `draftPath`, `refFor`, `frameDraft`, `clampHeight`.
+
+## Terminal links (added 2026-12-14)
+
+What a click on a link in a terminal does, and a strip that shows a hovered
+link's real target before the click. An OSC 8 hyperlink (what claude prints
+for links and file paths) can hide any target behind any text, and web links
+open with no confirmation, so the target is shown first.
+
+### Opening (`openLink` in `src/app/terminalLinks.ts`)
+
+Both kinds of link reach it: OSC 8 hyperlinks through the xterm
+`linkHandler` (`allowNonHttpProtocols: true`, so non-http targets are not
+dropped before the check) and plain URLs through the WebLinksAddon. The
+scheme rules: `http`, `https` and `mailto` go to the system handler
+(`openUrl`); `file` is a file link (below); anything else, or a target that
+does not parse, is refused with the toast "Not a link Kansei can open".
+
+File links: the path is the URI's decoded pathname; a `#L<n>` fragment
+(`#L12-L20` and `#L3C4` read as their first line) or a trailing `:<n>` /
+`:<n>:<col>` is a line, stripped from the path. `fs_link_check(path)` decides:
+
+- `exists: false`: toast "File not found: <~ path>", nothing opens.
+- `mode: "edit" | "view"`: the editor sheet opens the path (`openEditorIn`,
+  the non-hook form of `useOpenEditor`), read only for `"view"`, with the
+  cursor on the line and the line scrolled to the middle when there is one
+  (`OpenEditorOptions.line`, clamped). An editor with unsaved changes refuses
+  as it does from a panel.
+- `mode: null`: shown in the file manager (`revealItemInDir`), as before.
+- Ctrl+click (Cmd on macOS) shows any existing file link in the file manager.
+- When the check itself fails, the file manager, as before.
+
+### `fs_link_check` (`src-tauri/src/files.rs`)
+
+Existence is a stat of any absolute path (like `file_executable`); nothing
+else is looked at outside the read allowlist. Inside it, the editor opens a
+regular file (symlinks followed) of at most the `fs_read_text` limit (32 MiB)
+whose first 8 KiB have no NUL byte and are valid UTF-8 (a character cut at
+the end of the sample is fine). `mode` is `"edit"` when the write allowlist
+passes too and the path is not below `~/.claude/plugins/` (Claude Code
+manages those; the MCPs panel shows them read only), `"view"` otherwise (for
+example an Omarchy skill symlinked into `~/.claude/skills`). `reason` names
+why `mode` is null, for the driver. The allowlist itself is unchanged, so a
+link to a project's source file still goes to the file manager.
+
+### Strip
+
+- Per pane: the hovered link's tab key is in `linkHoverAtom`; each visible
+  `TerminalView` renders `LinkStrip` when it holds its key, so in a split the
+  strip shows in the pane under the pointer.
+- One line, `pointer-events: none`, `aria-hidden`, never focusable, absolutely
+  positioned over the terminal (the terminal keeps its size): bottom left, or
+  top left when the link is within 48 px of the pane's bottom edge, and above
+  the "Exited" bar of a dead tab. `bg-raised`, `border`, `fg`, `fg-muted` and
+  `warn` tokens, 11 px mono.
+- Content (`describeLink` in `src/app/links.ts`): a web or mail link shows the
+  URL; a file link shows the path with `~` for home and `:<line>`, then "opens
+  in editor, Ctrl+click shows in file manager" or "shows in file manager"
+  ("checking" until `fs_link_check` answers); a refused scheme adds "cannot
+  be opened". Long targets are middle-truncated to the pane's width: a URL
+  keeps `scheme://host[:port]` whole and splits the rest evenly, a path keeps
+  two thirds of the room for its end.
+- Mismatch: when an OSC 8 link's visible text (read from the buffer range)
+  looks like a URL (`scheme://...`, `www.x.y`, `x.y/...`, surrounding
+  brackets and trailing punctuation ignored) and its host, lower-cased and
+  without `www.`, differs from the target's, a warning triangle and
+  "different from the text" follow. Text that is not URL-like never warns.
+- Hidden on the link's `leave`, on the terminal's `onScroll` (new output that
+  scrolls counts), on typed input (`onData` minus mouse and focus reports),
+  on a change of the active tab or the split, when an overlay opens, and on a
+  click.
+
+### Tests and driver
+
+`links.test.ts`: line suffixes, `fileTarget`, `~` paths, truncation (host
+kept, path end kept), `textHost` and `hostMismatch`, `linkKind` against the
+scheme rules, `describeLink`, `isTypedInput`. Rust: `fs_link_check` for edit,
+view (plugins, a symlink out of `~/.claude`), outside the allowlist, the
+credentials file, a directory, binary and non-UTF-8 files, a missing path.
+Dev driver `t.links`: `strip(pane?)`, `hover(uri, visible?, pane?)`,
+`leave()`, `print(uri, text, pane?)` (an OSC 8 link into the xterm display,
+not the pty), `open(uri, { ctrl })` (resolves to what happened: "browser",
+"editor", "manager", "missing", "refused", "busy" or "error"), `check(path)`,
+`describe`, `fileTarget`, `hoverAtom`.
+
+## Resume on restart (added 2026-12-14)
+
+Restarting Kansei brings each Claude tab back in its conversation instead of a
+fresh `claude`. Before this, `tabs.json` kept only `{ title, cwd, command, args }`,
+so every restored tab started a new session in the right folder.
+
+### Model (`src/app/resume.ts`, pure, tested in `resume.test.ts`)
+
+- `Tab.sessionId: string | null`: the newest Claude session id seen on the
+  tab's pty. `activity.ts` takes it from every `tabs:activity` list
+  (`sessionUpdates(tabs, list)`: the entry whose `pid` is the tab's pid, when
+  its `sessionId` differs). The newest wins: after `/clear` or a resume inside
+  Claude the pid reports the new id. A tab whose pid is gone keeps the last id.
+  Only ids shaped 8-4-4-4-12 hex are taken (`sessionIdOf`).
+- Persistence: `tabs.json` entries gain an optional `sessionId`, written only
+  when the tab has one (`tabEntry`); `version` stays 1. `parseTabEntry` reads
+  files without it and drops a malformed value. The persisted `args` never
+  change.
+- `Tab.resumeSession: string | null` (not persisted): set from the restored
+  `sessionId` for tabs built by `restoreTabs`, null for every other tab.
+- At spawn (`terminals.ts`, `argsForSpawn`): when `resumeSession` is set it is
+  cleared first; then, when `prefs.resumeOnRestart` is on and the tab's command
+  is the logical `claude` (`resumeCandidate`), `session_resumable` is asked.
+  `true`: the pty runs `withResume(tab.args, id)`, which puts `--resume <id>`
+  first and removes any `--resume <old>`, `-r <old>`, `--resume=<old>`, bare
+  `--resume` / `-r`, `--continue`, `-c` and `--fork-session` (a tab opened from
+  Sessions gets the new id, not a second flag). `false` or an error: the tab's
+  own args, silently (a tab that never got a prompt has an id but nothing to
+  resume, and `claude --resume <missing>` exits at once, leaving a dead tab).
+  Shell tabs and other commands are never touched.
+- Restart (the dead tab's "restart" affordance, `restartTab`): unchanged, it
+  re-spawns with the tab's own args and does not resume. `resumeSession` is
+  already cleared by the first spawn. Restart means "run this tab's command
+  again" (after `/exit`, a fresh Claude is what the user asked for); resuming
+  stays the Sessions panel's job.
+
+### Rust (`src-tauri/src/sessions.rs`)
+
+`session_resumable { sessionId, cwd, worktree? }` -> `bool`: true when
+`~/.claude/projects/<encode(cwd)>/<sessionId>.jsonl` (or the same for the
+canonical cwd, when it differs) is a file with at least one byte. A session id
+that is not 8-4-4-4-12 hex or a relative cwd is `false`. Only the tab folder's
+project dir counts, not a search of every project dir as `sessions_list` does:
+`claude --resume <id>` run in that folder looks there, so a hit elsewhere would
+still leave a dead tab. Pure `transcript_resumable(projects, cwd, id)` tested
+on a temp tree (present, empty, missing, other project dir, malformed id,
+relative cwd, symlinked cwd). Runs on the blocking pool. With `worktree` (a
+tab started with `--worktree <name>`, see "Launch options") the worktree's
+project dir counts too.
+
+### Prefs and UI
+
+`prefs.resumeOnRestart: boolean` (default true, non-booleans read as the
+default). Settings, This app, Tabs: a "Resume conversations on restart" switch
+under "Claude command", with the hint "When Kansei starts, each Claude tab
+picks up its last conversation with claude --resume. A tab whose conversation
+has no transcript yet starts fresh." Read at spawn time, so turning it off
+applies at the next start.
+
+### Dev driver
+
+`t.resume.{tabSessions, resumable, spawnedArgs, withResume, spawnArgs,
+parseTabEntry, tabEntry, sessionUpdates}`: `tabSessions()` lists each tab's
+`key, title, command, args, sessionId, resumeSession, pid`; `spawnedArgs(key)`
+is the args the tab's last pty spawn used (from `terminals.ts`).
+
+### Docs
+
+README (Tabs paragraph and prefs), CHANGELOG under Unreleased, prefs.ts doc
+comment.
+
+## Launch options (added 2026-12-14)
+
+A new Claude tab ran plain `claude` (only `--resume` and `--add-dir` were ever
+passed); another model, plan mode or a worktree meant typing flags or slash
+commands. "New tab with options" is a small sheet that starts a Claude tab with
+them. The plain `+`, the Projects row's open action, Open with... and the
+Sessions panel's resume keep their behaviour.
+
+### Flags (verified 2026-12-14 against `claude --help`, Claude Code 2.1.347, and code.claude.com/docs/en/cli-reference, model-config, worktrees)
+
+- `--model <model>`: "an alias for the latest model (e.g. 'fable', 'opus', or
+  'sonnet') or a model's full name". The docs' alias table: `default`, `best`
+  (same as opus), `fable`, `sonnet`, `opus`, `haiku`, `sonnet[1m]`,
+  `opus[1m]`, `opusplan`.
+- `--permission-mode <mode>`: help choices `acceptEdits`, `auto`,
+  `bypassPermissions`, `manual`, `dontAsk`, `plan`; the docs add `default`, of
+  which `manual` is an alias. Without the flag the session starts in the
+  settings' `defaultMode`.
+- `--effort <level>`: `low`, `medium`, `high`, `xhigh`, `max` (the docs also
+  list `ultracode`, a setting more than a level; not offered).
+- `-w, --worktree [name]`: a git worktree at `<repo>/.claude/worktrees/<name>`
+  on branch `worktree-<name>`; without a name Claude generates one. An existing
+  name is reopened, not recreated. The documented way back into a kept worktree
+  session is `claude --worktree <name> --resume <session-id>` from the main
+  checkout, and the transcript is recorded under the worktree's own folder.
+  Outside a git repository Claude exits with "Can only use --worktree in a git
+  repository" (the tab shows it and dies).
+
+### Model (`src/app/launch.ts`, pure, tested in `launch.test.ts`)
+
+- `MODEL_ALIASES` = fable, opus, sonnet, haiku, opusplan, opus[1m], sonnet[1m]
+  (one constant, commented with its source and the date; `default` is the
+  Default choice and `best` duplicates opus). `PERMISSION_MODES` = plan,
+  acceptEdits, auto, dontAsk, bypassPermissions, manual. `EFFORT_LEVELS` = low,
+  medium, high, xhigh, max.
+- `LaunchForm = { model: "" | alias | "other", modelId, permissionMode: "" |
+  mode, effort: "" | level, worktree: boolean, worktreeName, extra }`; ""
+  means Default (no flag).
+- `argsFromForm(form, fallbackName)` -> `{ args }` or `{ error, field }`: in
+  this order `--model <alias or id>`, `--permission-mode <m>`, `--effort <l>`,
+  `--worktree <name>`, then the extra arguments; each flag only when not
+  Default. A model id is one word not starting with `-`. The worktree name is
+  the field, else `fallbackName` (the sheet's generated `kansei-<4 hex>`), and
+  must match `^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$` (a plain folder name; no
+  `/`, `#<pr>` or URL).
+- `splitArgs(s)`: shell-style words without expansion (whitespace separates,
+  '...' literal, "..." with `\"`, `\\`, `\$`, `` \` `` escapes, a backslash
+  outside quotes escapes the next character, adjacent pieces join); an unclosed
+  quote or a trailing backslash is an error. `joinArgs` quotes back so that
+  `splitArgs(joinArgs(x))` is `x`.
+- `parseExtra(extra)` rejects `--resume`, `-r`, `--continue`, `-c`,
+  `--fork-session` and `--settings` (also as `--x=y`) with a short message:
+  Kansei manages those (resume.ts, hooks.ts). Flags that have a field
+  (`--model`, `--permission-mode`, `--effort`, `--worktree`, `-w`) are sent to
+  their field. A quoted value that only looks like a flag passes.
+- `formFromArgs(args)` reads args back into a form (first `--model`,
+  `--permission-mode`, `--effort`, `--worktree` / `-w`, `=` spellings too; a
+  model that is not an alias is Other; an unknown mode or level stays extra).
+- `launchChips(args)`: model (a full id without its `claude-` prefix), mode
+  (plan, accept edits, auto, dont ask, bypass, manual; `--dangerously-skip-permissions`
+  is bypass), `<level> effort`, `worktree <name>`, `+N dirs` for `--add-dir`,
+  `+N args` for the rest. `--resume`, `--continue` and `--settings` give none.
+- Per-folder memory: `prefs.launchMemory: { folder, form }[]`, newest first, at
+  most 30 folders (`LAUNCH_MEMORY_MAX`), oldest dropped. `rememberLaunch` moves
+  the folder to the front with the form, or removes it when the form is all
+  Default; the worktree name is never kept (the next tab gets its own
+  worktree; the checkbox is kept). `recallLaunch` gives a copy or the default
+  form. `sanitizeLaunchMemory` (in `sanitizePrefs`) drops relative folders,
+  duplicates and unknown values.
+
+### Persistence and spawn
+
+The chosen flags are the tab's ordinary `args`: tabs.json keeps them and a
+restored tab starts the same way. Nothing else is stored; the chips are
+derived from the args every render. At spawn, `argsForSpawn` (resume) and
+`hookArgs` (hooks) work as before on those args: a restored tab started with
+`--model haiku --permission-mode plan` spawns
+`--settings <hooks file> --resume <id> --model haiku --permission-mode plan`.
+
+Worktree on restart: the name is always explicit in the args (Kansei generates
+one when the field is empty), so a restart re-passes the same `--worktree
+<name>` and Claude reopens that worktree instead of creating a new one. The
+tab's `cwd` stays the folder it was started in (the main checkout), while the
+session's transcript lives under the worktree's project dir, so
+`session_resumable` takes an optional `worktree` (from `worktreeOf(tab.args)`)
+and also checks `<root>/.claude/worktrees/<name>`, root being the nearest
+folder at or above `cwd` with a `.git` entry (`sessions.rs`
+`worktree_dir`, `valid_worktree_name`, `transcript_resumable_in`, tested on a
+temp tree). Found: the tab spawns `--resume <id> ... --worktree <name>`, the
+documented form. Not found: a fresh conversation in the same worktree. A
+worktree Claude removed on `/exit` (clean, unnamed session) is created again
+on the next start under the same name.
+
+### UI (`src/app/LaunchSheet.tsx`)
+
+- Opened by the caret next to `+` in the tab rail (`data-new-tab-options`),
+  Ctrl+Shift+N (`newTabWithOptions` in `shortcuts.ts`; Ctrl+N stays with the
+  terminal), the palette's "New tab with options" (`tab:new-options`, Tabs
+  group, after New tab) and the Projects row's "Open with options..."
+  (sliders icon, after Open; that folder, and its label as the tab title).
+- Starting folder: the given one (Projects), else the active tab's folder,
+  else home. The plain `+` has no starting folder (it always asks with a
+  picker defaulting to home), so the sheet takes the folder you most likely
+  mean and offers "Change..." (the same tauri-plugin-dialog picker, starting
+  at the current folder). Changing the folder reloads its remembered form
+  while no field was touched.
+- Fields: Model (Default, the aliases, Other... with a model id field), Permission
+  mode (Default and the six modes), Effort (Default and the five levels),
+  Worktree (a checkbox and a name, placeholder the generated name), Extra
+  arguments (one line). A preview line shows `claude <args>` or the error;
+  Start is disabled while there is one. "Reset to defaults" returns every field
+  to Default. Enter starts from any field but a button, Esc closes (overlay
+  host). The tab always runs claude, also when new tabs default to a shell.
+- Rail: a Claude tab with chips shows them joined in one small bordered chip
+  after the title (`data-tab-chips`, at most 90 px, truncated); the tab's
+  tooltip adds them as a line. Shell tabs never show chips.
+
+### Dev driver
+
+`t.launch.{open, state, set, setFolder, reset, start, tabs, chips, memory,
+argsFromForm, formFromArgs, launchChips, splitArgs, recallLaunch, worktreeOf}`:
+`open({ cwd?, title?, ...fields })` opens the sheet and applies the fields;
+`start()` returns the new tab key; `tabs()` lists `key, title, cwd, args,
+chips, railChips, spawnedArgs` per tab.
+
+### Docs
+
+README (Tabs paragraph, Keyboard), CHANGELOG under Unreleased, prefs.ts doc
+comment.
+
+## Permissions editor (added 2026-12-14)
+
+The Settings panel gets a third tab, **Permissions** (Claude | Permissions |
+This app), that shows and edits the `allow`, `ask` and `deny` rule lists and
+`defaultMode` of Claude Code's settings files, plus an Effective view of every
+scope merged. It answers "why did it ask me" without opening JSON.
+
+### Source of truth
+
+Checked against https://code.claude.com/docs/en/permissions and
+https://code.claude.com/docs/en/settings on 2026-12-14:
+
+- A rule is `Tool` or `Tool(specifier)` and must end at the closing `)`;
+  parentheses inside the specifier are literal. MCP rules are
+  `mcp__<server>`, `mcp__<server>__*` or `mcp__<server>__<tool>`, never with
+  parentheses (Claude Code skips those). Deny and ask accept a glob in the tool
+  name (`*`, `mcp__*`); allow accepts one only after a literal, glob-free
+  `mcp__<server>__`. `Tool(param:value)` parameter rules match in deny and ask;
+  a parameter rule on a tool's primary content field (`Bash(command:...)`,
+  `Read(file_path:...)`, `WebFetch(url:...)`...) is ignored.
+- Rules are evaluated deny, then ask, then allow; the first match decides and
+  specificity does not change the order. Lists merge across the user, project
+  and project local files, so a deny in any scope beats an allow in any other.
+- `defaultMode` values: `default` (Manual; `manual` is an alias), `acceptEdits`,
+  `plan`, `auto`, `dontAsk`, `bypassPermissions`. It is an ordinary key: the
+  highest file that sets it wins (local, project, user), but `auto` and
+  `bypassPermissions` do not take effect from project or local files.
+- Allow rules (and `additionalDirectories`) in the shared project file apply
+  only after the folder is trusted; deny and ask apply at once.
+
+### Model (`src/panels/settings/permissions.ts`, pure, tested in `permissions.test.ts`)
+
+- `PermDraft = { allow, ask, deny: string[]; defaultMode: string | null }`: the
+  part of `permissions` the editor owns.
+- `parseRule(rule) -> { tool, specifier } | null`; `validateRule(rule, list,
+  scope) -> { errors, warnings }`. Errors (refused on add): empty, malformed,
+  spaces or dots in the tool name, empty specifier, an `mcp__` rule with
+  parentheses, an unanchored tool-name glob in allow, a parameter rule on the
+  primary content field. Warnings (accepted, shown): a parameter rule in allow,
+  `:*` not at the end, a `*` in the middle of an allowed Bash or PowerShell
+  command, WebFetch without `domain:`, `Write`/`NotebookEdit`/`Glob`/`Grep`
+  path rules (Claude Code matches only Read and Edit paths), a single leading
+  `/` in a Read, Edit or Cd rule in user settings (it anchors at `~/.claude`),
+  and a tool name that is not in the tools reference (names with `_` or `*`
+  are exempt, as in Claude Code's own startup check).
+- `readPermissions(settings)` (throws on a shape it cannot edit: permissions
+  not an object, a list that is not an array of strings, a non-string
+  defaultMode); `applyPermissions(settings, draft)` returns a new object with
+  only allow, ask, deny and defaultMode changed: every other key inside and
+  outside `permissions` keeps its value and position, `additionalDirectories`
+  is never touched, an emptied list stays as `[]` only when the file had that
+  key, a cleared defaultMode is removed, and `permissions` is added (at the
+  end) only when there is something to put in it.
+- `addRule` (trims, validates, refuses a duplicate in the same list),
+  `removeRule`, `moveRule` (into a list that already has the rule just drops
+  the source copy), `crossListDuplicates` (a rule in several lists of one file,
+  with the winner by evaluation order), `inListDuplicates`, `sameDraft`.
+- Effective: `mergeEffective(sources)` lists every rule in evaluation order
+  (deny, ask, allow; within a list local, project, user), marks `shadowedBy`
+  when an earlier-evaluated rule always matches first (`covers`: the same text,
+  a bare tool name or `Tool(*)` over any rule for that tool, a tool-name glob
+  over the tools it names, `mcp__server` over that server's tools; pattern
+  overlap such as `Bash(git *)` over `Bash(git push *)` is not decided) and
+  `needsTrust` on project allow rules. `effectiveMode(sources)` returns the
+  winning mode, its scope (null when nothing sets it) and the ignored project
+  or local values. `filterEffective(rules, q)` matches the rule text, a list
+  name or a scope label, case-insensitive.
+
+### Files (`src/panels/settings/permissionsFiles.ts`)
+
+- User scope edits `~/.claude/settings.json` (`claude_paths().settings`);
+  Project scope edits `<root>/.claude/settings.json` or
+  `<root>/.claude/settings.local.json` (a second switch under the scope
+  switch). `root` is the active tab's project (CONTRACT "Project scope"), whose
+  `.claude/**` the fs allowlist already accepts.
+- Reads and writes go through `readJsonObject` / `writeJson` (`fs_read_text`,
+  `fs_write_text`: atomic, creates parent dirs). No new Rust command.
+- Save re-reads the file and compares the managed slice (allow, ask, deny,
+  defaultMode) with what was loaded; when it changed on disk the panel shows an
+  "Overwrite?" bar (as the Hooks panel does) and writes nothing until confirmed.
+  A missing file is created with just the permissions.
+- `~/.claude/settings.local.json` (read by Claude Code only in sessions started
+  in the home directory), managed settings, `--settings` and session rules are
+  not read.
+
+### UI (`src/panels/settings/PermissionsEditor.tsx`)
+
+- Scope switch (User | project), then for a project `settings.json |
+  settings.local.json`, then `Edit | Effective`. Changing any of them, or
+  leaving the view, is refused with a toast while there are unsaved changes.
+- Edit: the file path with an "Open this file raw" button; a sticky "Unsaved
+  changes" bar with Revert and Save; a Default mode select with "(not set)",
+  the six documented values (in project files `auto` and `bypassPermissions`
+  read "(user settings only)" and a set one shows a warning) and an unknown
+  value kept as "(unknown)"; a filter over the rules; then Allow, Ask and Deny,
+  each with its count, one line on what it does, the rules (mono, a warning
+  icon whose tooltip lists the errors and warnings of a rule already in the
+  file, "twice" for an in-list duplicate, "wins" or "<list> wins" with a
+  strike-through for a rule in several lists), a move menu (Move to the other
+  two lists) and Remove per rule, and an add input (Enter or +) that shows the
+  first error or warning as you type and refuses errors and duplicates.
+- Effective: the default mode and the file it comes from, ignored project or
+  local modes in the warn colour, a filter, and every rule in evaluation
+  order with its list badge (deny danger, ask warn, allow ok), its scope badge
+  (title = file path), "Never decides: ..." under a shadowed rule (struck
+  through) and "Applies once the folder is trusted." under project allow
+  rules. Without a project only user rules are shown. A file that cannot be
+  read is named in a red line and left out.
+- The Claude tab's note now says permission rules have their own tab.
+- Dev driver: `t.permissions` = the pure model plus `fileFor(scope, root)`,
+  `loadFile(scope, root)`, `loadSources(root)`, `saveFile(path, draft,
+  snapshot, force?)` and `effective(root)` -> `{ rules, mode, errors }`. DOM
+  hooks: `[data-permissions]`, `[data-permissions-file=user|project|local]`,
+  `[data-permissions-mode]`, `[data-permissions-list=allow|ask|deny]`,
+  `[data-rule]`, `[data-permissions-add=<list>]`, `[data-permissions-save]`,
+  `[data-permissions-effective]`, `[data-effective-rule]` with `data-list` and
+  `data-scope`, `[data-effective-mode]`.
+
+### Module ownership
+
+- `src/panels/settings/permissions.ts`: rules, validation, merge and precedence.
+- `src/panels/settings/permissionsFiles.ts`: file paths, load and save.
+- `src/panels/settings/PermissionsEditor.tsx`: the tab.
+- The Projects panel keeps owning `permissions.additionalDirectories`
+  (`project_additional_dirs`); this editor only preserves it.
+
+### Out of scope
+
+Suggesting rules from transcripts; matching a concrete tool call against the
+rules (the Effective view lists and orders, it does not evaluate patterns).
+
+## Session context (added 2026-12-14)
+
+What every session pays: the instruction files a Claude Code session started
+in a folder has loaded before the user types anything, with their size, so the
+stack can be trimmed. On the author's machine a session in
+`~/Develop/lab/kansei` loads about 5k tokens of files: `~/.claude/CLAUDE.md`,
+two of the three rules under `~/.claude/rules/qring/` (the third has
+`paths:`), `~/Develop/CLAUDE.md` with its imports `PROJECTS.md`, `FOCUS.md`
+and `SCHEDULE.md`, the project's `CLAUDE.md` and the project's `MEMORY.md`.
+Read only: nothing here writes.
+
+### Load rules (from https://code.claude.com/docs/en/memory, read 2026-12-14)
+
+- Order: the managed policy `CLAUDE.md` (Linux `/etc/claude-code/CLAUDE.md`,
+  macOS `/Library/Application Support/ClaudeCode/CLAUDE.md`, Windows
+  `C:\Program Files\ClaudeCode\CLAUDE.md`), the user `~/.claude/CLAUDE.md`,
+  the user rules `~/.claude/rules/**/*.md` (before project rules), then each
+  directory from the highest down to the cwd (the filesystem root is skipped):
+  `CLAUDE.md`, `.claude/CLAUDE.md`, the directory's `.claude/rules/**/*.md`,
+  `CLAUDE.local.md` (appended after `CLAUDE.md` at that level). Subdirectory
+  `CLAUDE.md` files load on demand and are not listed.
+- Rules: `.md` files found recursively, symlinks followed. A `paths:`
+  frontmatter makes a rule load only when Claude touches a matching file; the
+  frontmatter is removed before loading. Unparseable YAML loads the rule as
+  if it had no `paths`.
+- Imports: `@path` anywhere in the text, relative to the file that contains
+  it, absolute or `~/`, at most four hops; a backslash escapes a space; a
+  quoted path is not imported; Markdown code spans and fenced code blocks are
+  skipped. Imports load together with the file that names them.
+- Block-level HTML comments are stripped before the content is injected
+  (comments inside code blocks are kept).
+- Auto memory: `~/.claude/projects/<project>/memory/MEMORY.md`, `<project>`
+  derived from the git repository (all worktrees share one dir; outside git,
+  the project root), the first 200 lines or 25 KB, whichever comes first.
+  Topic files load on demand. `autoMemoryEnabled` turns it off,
+  `autoMemoryDirectory` moves it.
+- Claude Code skips a `CLAUDE.md` over 4 MiB.
+- AGENTS.md: by default read only when no `CLAUDE.md`, `.claude/CLAUDE.md`
+  or `CLAUDE.local.md` is in the cwd or above (the user and managed files do
+  not count); the "Project instructions" setting
+  (`pluginConfigs["cc-plugin-agents-md@builtin"].options.instructionFiles`,
+  user settings only) can read both, `CLAUDE.md` only, or `managed-only`
+  (managed file and auto memory).
+
+Where the docs are silent, Kansei assumes (and says so here):
+- every directory on the path contributes its `.claude/rules` (not only the
+  cwd); rules are ordered after `.claude/CLAUDE.md` in their directory;
+- imports are expanded in rules and imported files too, and parsed after
+  HTML comments are removed; an on-demand rule's imports are not listed;
+- HTML comments are stripped from every file except `MEMORY.md` (the
+  author's rules have them stripped in a live session, which matches);
+- an `@` starts an import only at the start of a line or after whitespace,
+  and the path starts with a letter, digit, `.`, `/`, `~`, `_` or `-`; a path
+  that does not exist is retried without trailing punctuation (`@README.md.`);
+- 25 KB is 25,000 bytes and the memory cut falls at the last line break within
+  it;
+- the same file reached twice loads once (a repeat import is "already loaded
+  above"); binary files (invalid UTF-8 or a NUL byte) are skipped;
+- external imports (outside the cwd) are counted as loaded: Kansei cannot see
+  whether the approval dialog was accepted;
+- not modelled: `claudeMdExcludes`, `--add-dir` with
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, the managed `claudeMd`
+  settings key, `CLAUDE_CODE_DISABLE_AUTO_MEMORY` (a session's environment is
+  not Kansei's), and the external-symlink approval for project rules.
+
+### Rust (`src-tauri/src/context.rs`)
+
+```ts
+type ContextKind = "managed" | "user" | "rule" | "ancestor" | "project" | "local" | "import" | "memory";
+type ContextItem = {
+  path: string;          // absolute, as Claude Code reaches it (lexical)
+  kind: ContextKind;     // ancestor = a folder above the cwd, project = the cwd itself
+  parent: string | null; // imports: the file whose @path named it
+  depth: number;         // import hops (0 for launch files)
+  bytes: number; chars: number; lines: number;                  // the file on disk (0 when missing)
+  loadedBytes: number; loadedChars: number; loadedLines: number; // what reaches the context
+  capped: boolean;       // MEMORY.md over its cap
+  onDemand: boolean;     // a rule with paths:
+  counted: boolean;      // in the total before the first message
+  note: string | null;
+  editable: boolean;     // files::allowed(path, Write) is ok
+};
+context_stack(cwd: string): Promise<ContextItem[]>   // load order
+context_read(cwd: string, path: string): Promise<string>
+```
+
+- `context_stack` canonicalises `cwd` (an absolute existing folder, else an
+  error) and walks the rules above. Everything else is an item, never an
+  error for the whole call: a missing import ("Not found: Claude Code skips
+  it"), a directory ("A directory: not imported"), a cycle ("Import cycle:
+  this file is already being loaded"), a repeat ("Already loaded above:
+  counted once"), a fifth hop ("More than four import hops deep: not
+  loaded"), a file over 4 MiB, a binary import, MEMORY.md with auto memory
+  off ("Auto memory is off in settings: not loaded"). Those have
+  `counted: false` and `loaded*` 0. An on-demand rule has `counted: false`
+  with `loaded*` set to what it would load. A launch file reached again under
+  another role (home's `.claude/CLAUDE.md` is the user file, home's
+  `.claude/rules` the user rules) is not repeated.
+- `loaded*`: the text after the rule frontmatter and block HTML comments are
+  removed; MEMORY.md cut to 200 lines then 25,000 bytes. `chars` are Unicode
+  scalar values; `lines` is the number of lines (a final newline does not
+  add one).
+- Memory dir: `autoMemoryDirectory` (absolute or `~/`) and
+  `autoMemoryEnabled` from `~/.claude/settings.json`, then the cwd's
+  `.claude/settings.json` and `.claude/settings.local.json` (later wins);
+  otherwise `~/.claude/projects/<encode(repo root)>/memory`, where the repo
+  root is the folder holding `.git` (a worktree's `.git` file is followed to
+  the main repository through `commondir`) and `encode` is `memory::encode`.
+- `context_read` recomputes the stack for `cwd` and returns the text of the
+  listed item with that exact `path` and `bytes > 0` (lossy UTF-8, at most
+  32 MiB); anything else, and `~/.claude/.credentials.json` always, is
+  refused. It lets the editor show files outside the allowlist (ancestors'
+  imports, the managed file) without widening the allowlist: only files a
+  session in that folder would load anyway can be read.
+- The walk is pure over an `Env` (home, claude dir, managed path, mode, memory
+  dir) and an `editable` predicate, so the tests run on temp dirs: chain
+  order, AGENTS.md modes, nested and `~/` imports, cycle and repeat, missing,
+  directory and too-deep imports, path-scoped rules (list and inline forms,
+  frontmatter not loaded), the memory caps (lines and bytes), memory off,
+  HTML comments hiding an import, oversized and binary files, home's
+  `.claude` counted once, the import parser, frontmatter, worktree memory
+  root, settings, `context_read` refusals, the JSON shape.
+
+### Front end
+
+- `src/panels/context/model.ts` (pure, `model.test.ts`): `estimateTokens`
+  (characters / 4, rounded), `compactNumber`, `aboutTokens` ("about 1.2k
+  tokens"), `sectionOf` (counted, onDemand, skipped), `sortItems` (counted
+  largest first by `loadedChars`, then on-demand largest first, then the
+  not-loaded ones in load order; ties keep load order), `totals`,
+  `maxLoaded`, `barPercent` (relative to the largest counted item, at least
+  1 % for a non-empty file, capped at 100), `kindLabel` ("user rule" under
+  `~/.claude/rules`), `linesLabel` ("200 of 250 lines" when capped),
+  `importedBy`, `headline`, `canOpen` (`bytes > 0`).
+- `src/panels/context/ContextSheet.tsx`: `openContextSheet(cwd)` (false while
+  another overlay is open) shows a wide `Sheet` titled "Session context" with
+  the folder as subtitle. Top: "about N tokens before your first message",
+  then "N files, M lines" (plus the on-demand rules' estimate), then the muted
+  line "Not counted: tool and MCP server definitions, the skills list and the
+  system prompt, which Kansei cannot measure from files. Tokens are estimated
+  as characters / 4." Sections "Loaded at launch", "On demand (not in the
+  total)", "Not loaded", each row a button: tildified path, kind chip
+  (memory in the accent), about N tokens, lines, a 4 px bar (accent for
+  counted, muted for on demand), "imported by <file>" and the note. A click
+  opens the file in the editor sheet; for `editable: false` read only through
+  `context_read` with the note "Outside the files Kansei edits: view only.";
+  closing the editor (Esc, backdrop, X) reopens the context sheet.
+- `EditorSheet` options: `load?: () => Promise<string>` (read through it
+  instead of `fs_read_text`) and `onClosed?: () => void` (called after the
+  overlay is cleared).
+- Entry points: a Projects row action (ScrollText icon, disabled for a
+  missing folder) and the palette command "Show session context" (id
+  `tab:context`, Tabs group after Rename tab, hint the active tab's folder,
+  disabled "No tab open"), through `PaletteActions.showContext(cwd)`.
+- `src/lib/ipc.ts`: `context.stack(cwd)`, `context.read(cwd, path)`,
+  `ContextItem`, `ContextKind`.
+- Dev driver: `t.context.{stack, read, open}` and the pure helpers of
+  `model.ts`. DOM hooks: `[data-context-sheet]`, `[data-context-total]`,
+  `[data-context-not-counted]`, `[data-context-section]`,
+  `[data-context-path]` (with `data-counted` on counted rows).
+
+### Docs
+
+README (Projects line, the Session context paragraph under Projects and
+workspaces, the palette paragraph), CHANGELOG under Unreleased.
+
+## Find in terminal (added 2026-12-14)
+
+Search a terminal's scrollback with a small find bar, as in an editor. Uses
+`@xterm/addon-search` 0.16 (released with `@xterm/xterm` 6.0.0, as the fit,
+web-links and webgl addons in use).
+
+### Model (`src/app/find.ts`, pure, tested in `find.test.ts`)
+
+```ts
+type FindState = { open: boolean; query: string; caseSensitive: boolean; regex: boolean;
+                   results: { index: number; count: number } | null };   // index -1: none selected
+```
+
+- One `FindState` per tab key in `findAtom` (`src/app/findState.ts`); a tab
+  without one has `EMPTY_FIND`. Closing the bar keeps the query and the
+  toggles, so reopening on the same tab restores them; closing the tab drops
+  its state.
+- `queryError(query, regex)`: "Invalid pattern" when the regex does not
+  compile with the addon's flags, "Matches empty text" when it matches ""
+  (the addon skips empty matches, so such a pattern finds nothing useful);
+  null for plain text. An erroring query is not searched.
+- `counterText(state)`: "" without a query or before a search, the pattern
+  error, "No results" (danger tone), "3 of 17", "17 matches" / "1 match"
+  while none is selected, and "1000+" as the total from the highlight limit
+  (`HIGHLIGHT_LIMIT`, the addon's default).
+- `matchColors({ bg, accent, warn })` from the CSS tokens: every match is the
+  accent mixed 30 % into the background with an accent outline, the selected
+  match the warn colour at 45 % with a warn outline. All `#rrggbb` (the addon
+  requires it for backgrounds; `toHex6` reads `#rgb`, `#rrggbb`,
+  `#rrggbbaa` and `rgb()`, else the default dark tokens), so every theme and
+  preset works without a hard-coded colour. `searchOptions(flags, colors,
+  incremental)` builds the addon options with decorations on, which the
+  results event needs.
+
+### Terminal
+
+`ensureEntry` in `src/app/terminals.ts` loads one `SearchAddon` per terminal
+when it is created (`Entry.search`). The addon re-runs the search 200 ms after
+new output while a query is active, so the counter follows a streaming tab.
+
+### Behaviour (`src/app/findState.ts`, `src/app/FindBar.tsx`)
+
+- Ctrl+Shift+F (shortcut action `find`, code KeyF; not swallowed by xterm, as
+  every shortcut) or the palette's "Find in terminal" (Tabs group, id
+  `find:open`, hint Ctrl+Shift+F, disabled "No tab open") opens the bar on the
+  focused pane's tab: the right pane's tab while split and the right pane has
+  focus, else the active tab. With a sheet open it toasts "Close the open sheet
+  first"; without a tab "No tab open". When the bar is already open the
+  shortcut focuses its input again with the query selected.
+- The bar sits in the tab's pane (`TerminalView`), top right, above the
+  terminal; each pane of the split has its own. Input (label "Find in
+  terminal", placeholder "Find"), the counter, "Match case" and "Use regular
+  expression" toggles (`aria-pressed`), Previous (Shift+Enter) and Next
+  (Enter) buttons (disabled without matches) and Close (Esc).
+- Typing searches as you type (`findNext` with `incremental`, which keeps the
+  current match while it still matches); Enter = next, Shift+Enter =
+  previous, both wrap. Toggling a flag searches again with the same query.
+  Esc in the input closes the bar, clears the highlights and the selection and
+  focuses the terminal.
+- Window shortcuts keep working while the input has focus (they are handled
+  in the window's capture phase, as for the scratchpad editor).
+- Accessibility: a visually hidden `<label>` for the input, `aria-label` and
+  `title` on every button, the counter in a `role="status"` `aria-live="polite"`
+  region, `aria-invalid` on the input for a pattern error.
+- A theme change (`themeTickAtom`) re-highlights open searches in the new
+  colours.
+- Dev driver: `t.find.{open, close, query, flag, next, prev, state, counter,
+  run, targetKey, findAtom, counterText, queryError, matchColors}`;
+  `t.find.run(q, flags?)` opens the bar, sets flags and query, waits 250 ms and
+  returns `state()` (with the counter text); `t.find.counter()` reads the
+  rendered counter.
+
+### Module ownership
+
+`src/app/find.ts` (pure rules), `src/app/findState.ts` (atoms and actions),
+`src/app/FindBar.tsx` (the bar), the addon in `src/app/terminals.ts`, the
+shortcut in `shortcuts.ts` / `keyboard.ts`, the command in
+`src/app/palette/commands.ts`. No Rust.
+
+### Tests
+
+`find.test.ts`: pattern errors, counter texts and tones, colour normalising
+and mixing with fallbacks, option mapping. `shortcuts.test.ts`: Ctrl+Shift+F
+maps to `find`, Ctrl+F does not. `commands.test.ts`: the command, its hint and
+its disabled reason.
+
+### As implemented (2026-12-14)
+
+- Addon 0.16 stores the new options before comparing them with the last
+  ones, so a flag change with the same query never re-highlighted (the counter
+  kept the old total). `setFindFlag` clears the decorations first, which drops
+  the addon's cached term and forces a fresh highlight.
+- The match nearest the top right corner can sit under the bar; Enter moves
+  on as usual.
+
+## Model breakdown (added 2026-12-14)
+
+See which model did the work. The routing rule is that the main session runs
+on the top model and plans while subagents on cheaper models do the legwork;
+this shows whether that is what happens: per model and as one number, the
+share of output tokens written by the main thread and by subagents. Tokens
+only, no prices.
+
+### Transcript layouts (both are read)
+
+- Current Claude Code: each subagent run is its own file,
+  `<project>/<sessionId>/subagents/agent-<agentId>.jsonl`. Every line has
+  `isSidechain: true` and `agentId`; assistant lines carry `message.model`
+  and `message.usage` like the main thread's, one line per content block with
+  the same `message.id`. Beside it, `agent-<agentId>.meta.json`:
+  `{ agentType, description, toolUseId, spawnDepth, parentAgentId?, model?,
+  ... }` (`model` is what was asked for, often an alias such as `sonnet`, so
+  models always come from the messages). Other files in `subagents/` (a
+  `model-calls/` folder of `.record` files) are not transcripts.
+- Older Claude Code: the runs' lines sit inside the main transcript with
+  `isSidechain: true`, chained by `parentUuid` from a root user line whose
+  `parentUuid` is null and whose content is the run's prompt, with or without
+  `agentId`. None on the author's machine any more; covered by fixtures.
+- The main thread starts a run with a `tool_use` block named `Agent` (`Task`
+  in older versions), input `{ subagent_type, description, prompt, model?,
+  ... }`.
+
+### Usage index (`src-tauri/src/usage.rs`, index version 2)
+
+- `<sessionId>.json` gains `subagents`, the same `Ymd -> model -> UsageBucket`
+  shape as `days` holding the part of it that subagents did: turns read from a
+  subagent transcript or from a sidechain line (`isSidechain: true`) of the
+  main transcript. Absent when empty. Turn counting is unchanged.
+- `INDEX_VERSION` is 2: a version 1 manifest loads as empty, so the first
+  refresh after the upgrade rebuilds every session file instead of reading
+  one without the split. A version 1 session file still parses (`subagents`
+  defaults to empty) if it is read before that refresh.
+- `UsageDay` gains:
+
+  ```ts
+  subagents: UsageBucket;                       // the part of total that subagents did
+  subagentModels: Record<string, UsageBucket>;  // the part of models; models without subagent turns are absent
+  ```
+
+### Session breakdown (`src-tauri/src/breakdown.rs`)
+
+- `session_breakdown(sessionId) -> SessionBreakdown`, on a blocking thread;
+  `sessionId` must look like a UUID ("not a session id" otherwise), "this
+  session has no transcript" when no `<projects>/*/<sessionId>.jsonl` exists.
+
+  ```ts
+  type SessionThread = {
+    kind: "main" | "subagent";
+    agentId: string | null;        // agent-<id>.jsonl or the lines' agentId; null for main and older runs without one
+    agentType: string | null;      // subagent_type
+    description: string | null;
+    parentAgentId: string | null;  // the run that started a nested run
+    depth: number;                 // 0 main, 1 started by main, 2 started by a run
+    models: Record<string, UsageBucket>;  // full model id -> tokens
+    total: UsageBucket;
+    toolUses: number;
+    startTs: number | null;        // epoch ms of the thread's first timestamp
+  };
+  type SessionBreakdown = {
+    sessionId: string;
+    main: SessionThread;
+    subagents: SessionThread[];    // start order, runs without a timestamp last
+    total: UsageBucket;            // main plus every run
+    files: number;                 // transcripts read
+    bytes: number;                 // their size
+  };
+  ```
+
+- Files: every `<projects>/<encoded>/<sessionId>.jsonl` (a renamed project's
+  second dir is the same session) and the `*.jsonl` up to two levels below
+  `<projects>/<encoded>/<sessionId>/`, symlinks not followed (as in the
+  indexes). Main transcripts first, then run files in path order.
+- Turns as in the usage index: one per `message.id`, the last streamed line
+  of an id wins, `<synthetic>` is not counted, no `message.model` counts as
+  `unknown`; a line without `message.usage` is no turn but its tool uses
+  count. A message id belongs to the first thread that has it (main first).
+  Tool uses: `tool_use` blocks of the thread's assistant lines, one per block
+  id.
+- A run file's type, description, depth (`spawnDepth`, default 1) and parent
+  come from its `meta.json`; a missing type or description is taken from the
+  main thread's Agent call named by `toolUseId`. Older sidechain runs inside
+  the main transcript: a sidechain line joins the run of its `agentId`, else
+  the run of its `parentUuid`, else starts a run; such a run takes the type
+  and description of the main thread's Agent / Task call whose `prompt`
+  equals its first user prompt, else of the next unused call in order.
+- No cap on size, as for search and usage: transcripts are streamed line by
+  line (`transcripts::for_each_line`), lines starting with `{"type":"` that
+  are not user or assistant are dropped unparsed, and serde skips every field
+  it does not need (text, thinking, tool results, tool inputs other than an
+  Agent call's) without keeping it. Malformed lines and content of unknown
+  shape are skipped. Measured on the author's largest session (134
+  transcripts, 2.9 GB, 133 runs): 2.6 s in a release build; a 15 MB session
+  with 7 runs 16 ms.
+- Tests (fixture JSONL in temp dirs): main only, separate-file runs with
+  meta (start order, nested run, type from the call, a `model-calls` file
+  ignored), sidechain runs inside the main transcript (parentUuid chains,
+  prompt matching, agentId grouping), a message without usage, an unknown
+  model, malformed lines and odd content, id ownership and a session found
+  under two project dirs. usage.rs: the subagent split per day and model, a
+  sidechain line in the main transcript, the version 1 rebuild.
+
+### Front end
+
+- `src/panels/shared/models.ts` (pure, `models.test.ts`): `shortModel(id)`
+  strips a `claude-` prefix and a `-YYYYMMDD` or `@YYYYMMDD` suffix by rule,
+  never from a list of names (`claude-sonnet-4-5-20250929` -> `sonnet-4-5`,
+  `claude-fable-5-2` -> `fable-5-2`, `unknown` unchanged); `allTokens(b)`
+  (input + cache write + cache read + output); `percent(part, whole)` (whole
+  percent, `"<1"` for a tiny part, null without a whole); `outputSplit(total,
+  subagents)` -> `{ main, subagents }` whole percentages of output tokens that
+  add up to 100 (null without output); `splitLine` -> "main 78 % / subagents
+  22 %"; `modelRows(models, subagentModels)` (rows with turns, most tokens
+  first, ties by id, each with its subagent part and share of all tokens);
+  `sumModels(days)`; `subagentTotal`, `sessionSplit`, `threadModels`,
+  `threadLabel` for a breakdown.
+- Calendar: a Models block under the Usage block, with a Today (or the picked
+  day) / Week or Month / 14 days switch (local state, default the day; Month
+  counts the month's own days, not the grid's padding). It shows the split
+  line "main N % / subagents M % of output" (title: the output tokens of
+  each), then one row per model: short id, share of all tokens with a thin
+  accent bar, and "in · write · read · out" plus "sub N %" (the subagents'
+  share of that model's output) when subagents used it; the title has the
+  full id, exact numbers and turns. It replaces the day's "models:" line; the
+  day line, project rows and strip are unchanged. `daysIn(usage, dates)` in
+  `calendar/usage.ts` picks the loaded days (tested). Nothing renders when the
+  scope has no usage.
+- Sessions panel: rows with a transcript get a chevron before the time;
+  expanding a row reads `session_breakdown` (on expand only) and shows, in an
+  indented block: the split line (or "Reading 14 MB..." while it runs, or the
+  error), a refresh button that reads again, the main thread, then each run in
+  start order indented by depth: label (agent type, "subagent" when unknown,
+  "main"), the short models in the accent colour, the description, and "in ·
+  out · turns · tools"; the title has the full ids, exact numbers, agent id
+  and start time. "N subagent runs" closes the block; a session without runs
+  shows only the main line (and "main 100 % / subagents 0 %").
+- `src/panels/sessions/breakdown.ts` (`breakdown.test.ts`): `breakdownsAtom`
+  (id -> `{ bytes, at, data }`), `breakdownLoadingAtom`, `loadBreakdown(id,
+  transcriptBytes, force?)` (concurrent calls share one read) and
+  `isFresh`: a result is reused while the main transcript keeps its size, and
+  for at least 60 s while it grows, so an expanded live row does not reread a
+  large session on every 15 s list refresh. Collapsing keeps the cache.
+- `src/lib/ipc.ts`: `sessions.breakdown(sessionId)`, `SessionThread`,
+  `SessionBreakdown`, and the two new `UsageDay` fields.
+- Dev driver: `t.breakdown.{load, breakdownsAtom, loadingAtom, shortModel,
+  modelRows, sumModels, outputSplit, sessionSplit}`.
+
+### Docs
+
+README Sessions and Calendar usage paragraphs, CHANGELOG under Unreleased.
+
+## Plugins (added 2026-12-14)
+
+A sidebar panel, after Skills, listing the installed Claude Code plugins: what
+each adds to a session, whether it is enabled and which settings file decides
+it, with a switch that writes `enabledPlugins`. Until now plugins showed only as
+read-only MCP servers in the MCPs panel.
+
+### What the docs and the files say (checked 2026-12-14)
+
+- Docs: https://code.claude.com/docs/en/plugins (overview, scopes),
+  https://code.claude.com/docs/en/plugins/manifest-reference (plugin.json,
+  standard layout, which keys replace, add to or merge with a default),
+  https://code.claude.com/docs/en/plugins/loading (ids, enabledPlugins sources
+  and precedence, files on disk), https://code.claude.com/docs/en/plugins/cli-reference
+  (`claude plugin install|uninstall|enable|disable|update`, `/reload-plugins`).
+- Id: `<name>@<marketplace>`, the key in `installed_plugins.json` and in
+  `enabledPlugins`. `@inline`, `@skills-dir` and `@synced` are reserved origins
+  (session plugins, `~/.claude/skills` plugins, claude.ai sync); they have no
+  install record and are not listed.
+- Enabled state: `enabledPlugins: { "<id>": true | false }` in a settings file.
+  Sources, lowest precedence first: user `~/.claude/settings.json`, project
+  `<project>/.claude/settings.json` (shared, committed), local
+  `<project>/.claude/settings.local.json` (you, this repo), the `--settings`
+  flag, managed (`/etc/claude-code/managed-settings.json` on Linux). They merge
+  key by key: the highest source that mentions the id wins. With no entry,
+  `defaultEnabled` applies (marketplace entry over plugin.json, default true).
+- On disk: `~/.claude/plugins/installed_plugins.json` (`{ version: 2, plugins:
+  { id: [ { scope, installPath, version, projectPath?, installedAt,
+  lastUpdated } ] } }`), `known_marketplaces.json` (`{ name: { source,
+  installLocation, lastUpdated, autoUpdate? } }`),
+  `cache/<marketplace>/<plugin>/<version>/` (the install path),
+  `marketplaces/<name>/` (clones), `data/<id>/`.
+- Plugin folder (standard layout): `.claude-plugin/plugin.json` (optional),
+  `skills/<name>/SKILL.md`, `commands/*.md`, `agents/**/*.md`,
+  `hooks/hooks.json` (`{ "hooks": { Event: [...] } }`), `.mcp.json`, `.lsp.json`,
+  `output-styles/`, `workflows/*.js`, `themes/*.json`,
+  `monitors/monitors.json`, `bin/`. Manifest keys `commands`, `agents`,
+  `outputStyles`, `workflows`, `experimental.themes`, `experimental.monitors`
+  replace the default folder; `skills` adds to `skills/`; `hooks`,
+  `mcpServers`, `lspServers` merge with the default file. Paths start with
+  `./` and must stay inside the plugin. Without plugin.json a marketplace
+  entry can be the manifest (the official `rust-analyzer-lsp` has no
+  plugin.json; its LSP server is in the entry).
+- A running session picks up an enable or disable done outside `/plugin`
+  after `/reload-plugins` in it, or at its next start.
+
+### Rust (`src-tauri/src/plugins.rs`)
+
+| command | args | returns |
+|---|---|---|
+| `plugins_list` | `{ project?: string }` | `PluginsReport` (see ipc.ts) |
+
+- `project` is the active project's root; `<project>/.claude/settings.json`
+  must pass the files allowlist (read). Without it only user and managed
+  settings are read.
+- `PluginsReport { plugins, missing, marketplaces, installedFile, settings: { user, project, local, managed }, notes }`.
+- `Plugin { id, name, marketplace, namespace, displayName, version,
+  installPath, scope, projectPath, installs, description, author, homepage,
+  license, manifestPath, manifestSource: "plugin" | "marketplace" | "none",
+  defaultEnabled, enabled, enabledBy, states: { user, project, local, managed },
+  contents, notes }`, in installed_plugins.json order. `contents` has
+  `skills`, `commands`, `agents`, `outputStyles`, `workflows`, `themes` as
+  `{ name, description, path }` items (`path` null for an inline command;
+  names and descriptions from the Markdown frontmatter, commands named after
+  their file) and `hooks` (event names), `mcpServers`, `lspServers`,
+  `monitors`, `bin` as names. `namespace` is the manifest `name` (what
+  `/namespace:item` uses), else the id's name. `enabledBy` is null when the
+  default applies.
+- An id with several installs is shown from the install for this project
+  (project or local scope with this `projectPath`), else the user install,
+  else the first; `installs` lists them all.
+- `missing`: ids set `true` in some settings file with no install record
+  (the docs' "enabled in project settings but not installed").
+- `marketplaces`: `known_marketplaces.json` (source type and repo, url, path
+  or package), plus names only declared in some `extraKnownMarketplaces`
+  (`known: false`); `declaredIn` lists the settings files that declare each,
+  `installed` counts its installed plugins.
+- Tolerance: a missing or invalid installed_plugins.json, settings file or
+  known_marketplaces.json is a report note, never an error; a missing or
+  malformed plugin.json is a plugin note and the plugin is still listed from
+  its folder (or its marketplace entry). Paths that escape the plugin or do
+  not exist are noted with the docs' wording (`<key> path escapes plugin
+  directory: <path>`, `<key> path not found: <path>`), as is a manifest key
+  that hides an existing default folder.
+- Reads stay below `~/.claude/plugins` (as written and with symlinks resolved;
+  an install path elsewhere is listed with a note and its files are not read),
+  and inside each plugin's root. The one exception is the marketplace's own
+  `.claude-plugin/marketplace.json` at the `installLocation` recorded in
+  `known_marketplaces.json`, read for the plugin's entry. JSON over 8 MiB is
+  skipped, Markdown is read for 16 KiB of frontmatter, at most 500 items per
+  kind. When the marketplace is a local directory and the entry's source a
+  relative path, a note says Claude Code loads the plugin in place from there
+  (the docs' in-place rule) and that the files listed are the install copy.
+- Never writes, never runs `claude`.
+- Tests (temp homes): every default folder; manifest replace, add and merge
+  rules with inline commands, hooks, MCP and LSP servers, bundles and
+  monitors; escape and missing paths; malformed plugin.json; marketplace
+  entry as the manifest; an install outside the plugins dir; precedence over
+  user, project, local and managed; missing ids; marketplaces; the primary
+  install per project; in-place loading; unreadable files; frontmatter forms;
+  a symlink out of a plugin.
+
+### Panel (`src/panels/plugins/`)
+
+- Registry: `{ id: "plugins", label: "Plugins", icon: Puzzle }` after Skills.
+  No shortcut (see Keyboard); the palette lists "Open Plugins" in the Panels
+  group like every panel.
+- `PluginsPanel.tsx`: the User / project scope switch; in the project scope a
+  second switch picks the file, `settings.json` (shared, the default) or
+  `settings.local.json` (you only; wins over settings.json). A search box
+  (every word must match the id, names, description, author or the name of
+  any contributed item). A muted line names the file the switch writes and
+  says a running session picks the change up after `/reload-plugins` or at its
+  next start. Plugins are grouped by marketplace (sorted, plugins by display
+  name). A row: chevron, display name, version chip (hex cut to 7), install
+  scope chip when not user, description (2 lines), one chip per non-empty
+  kind ("40 skills", "3 hook events"), "from User" / "default" when the value
+  is inherited, a warn chip when a higher source overrides the value shown
+  ("Local: off"), a notes chip; the enabled switch on the right, always
+  visible. The name is muted when sessions here get the plugin off.
+- Detail (click the row or chevron): id, author, license and homepage, the
+  effective state and its deciding file (and each source that sets it),
+  installs with scope, project, version and last update, the folder with an
+  "Open plugin.json" action (read only), then one group per kind: skills,
+  commands and agents (and output styles, workflows, themes) with their
+  invocation (`/ns:skill`, `/ns:command`, `ns:agent`) and description, each
+  opening its file in the editor sheet read only with the note "Installed by
+  a plugin. Claude Code manages this file; Kansei only shows it." (groups
+  over 10 fold to 8 with "Show all n"); hook events, MCP servers ("Show in
+  MCPs"), LSP servers, monitors and executables as chips; the notes; the
+  update and uninstall commands for the install shown, with copy buttons
+  (`--scope` and a `cd <project> &&` prefix for project and local installs);
+  "Clear the <scope> setting" when the selected file has an entry.
+- The switch: `setEnabled(path, id, value)` in `state.ts` re-reads the
+  settings file, applies `applyEnabled` (sets or, with null, removes
+  `enabledPlugins[id]`, every other key kept in order; a non-object
+  `enabledPlugins` is refused) and writes it with the shared `writeJson`
+  (`fs_write_text`, so the files allowlist applies). It shows the value seen
+  from the selected scope: the highest source at or below it, else the
+  default (`switchState`). Then `plugins_list` runs again. Kansei never
+  installs, updates or removes a plugin and never runs `claude plugin`.
+- "Enabled, not installed": each missing id with its install command (project
+  scope with a `cd` when only a project file enables it). "Marketplaces"
+  (collapsible, read only): name, source, installed count, auto-update,
+  "not fetched", the settings files that declare it, last fetch. A footer
+  shows `claude plugin install <name>@<marketplace>` to copy.
+- `model.ts` (pure, `model.test.ts`): `groupByMarketplace`, `searchPlugins`,
+  `switchState`, `applyEnabled`, `contentSummary`, `kindLabel`, `invocation`,
+  `cliCommand`, `shellQuote`, `sourceLabel`. `state.ts`: `reportAtom`,
+  `focusAtom`, `loadPlugins(project)`, `showPlugin(id)`, `setEnabled`.
+- MCPs panel: plugin server rows gain "Show in Plugins" (`showPlugin`).
+- Dev driver: `t.plugins.{load, show, setEnabled, reportAtom, focusAtom,
+  model}` and `t.ipc.plugins`. DOM hooks: `[data-plugin-id]` (with
+  `data-enabled="on|off"`), `[data-plugin-detail]`, `[data-plugin-kind]`,
+  `[data-plugin-missing]`, `[data-plugin-marketplaces]`, `[data-copy-command]`.
+- `src/app/shortcuts.ts`: `DIGIT_PANELS` (ids for Ctrl+Shift+1..9,0);
+  `panelShortcut(id)` no longer takes the nav index; the "section" shortcut
+  action is gone (digits are "panel" actions).
+
+### Docs
+
+README Panels list and Keyboard, CHANGELOG under Unreleased.
+
+## File watching (added 2026-12-15)
+
+Panels used to learn about changes on disk from timers (Projects and Sessions
+every 15 s, Calendar activity and usage every 5 min, the Today strip's usage
+check every minute) or from their Refresh button; the other panels went stale
+while open. Now one inotify watcher in the Rust core reports which **area**
+changed, and every mounted panel reloads the data of its areas. The watcher
+never reports paths or contents, and Kansei works fully with it off.
+
+### Areas
+
+An area is a set of paths. A path belongs to the first matching row; one event
+can belong to two areas only when the selected project is home or a workspace
+root (then both rules apply). `<p>` is the selected project's root (the active
+tab's `projectAtom.root`), `<r>` each workspace root the last `workspace_scan`
+found (`prefs.workspaceRoots` that exist). Every configured folder is
+canonicalised before planning (see Commands), so `<p>` and `<r>` are real
+paths.
+
+| area | paths (what is reported) | inotify watches | panels |
+|---|---|---|---|
+| `user` | `~/.claude/{settings.json, settings.local.json, CLAUDE.md}`; `~/.claude/agents/*`, `~/.claude/workflows/*`, `~/.claude/rules/**`, `~/.claude/skills/<name>` and `~/.claude/skills/<name>/*`; `~/.claude/plugins/{installed_plugins.json, known_marketplaces.json}`; each of those folders appearing or going | `~/.claude` (non-recursive), `agents`, `workflows`, `plugins` (non-recursive), `rules` (recursive; a symlinked `rules` folder itself is followed, links below it are not), `skills` and each real (non-link) skill folder (non-recursive) | Agents, Skills, Rules, Workflows, Hooks, Settings (Claude, Permissions), Plugins (user scope), MCPs (the read-only plugin servers) |
+| `mcp` | `~/.claude.json` only (`.claude.json.kansei-bak` and every other home entry are ignored) | home (non-recursive: the file is replaced by rename, so a watch on its inode would go deaf) | MCPs |
+| `sessions` | `~/.claude/projects/**` except `<encoded>/memory` and below (a `<encoded>` folder itself added, removed or renamed is `sessions` and `memory`); `~/.claude/sessions/*`; `~/.claude/history.jsonl` | `~/.claude/projects` (recursive), `~/.claude/sessions` (non-recursive), `~/.claude` (shared) | Sessions, Projects (sessions, LIVE badges, last activity), Calendar (activity and usage, at most every 5 min), Today strip usage |
+| `memory` | `~/.claude/projects/<encoded>/memory` and everything below it (classified by path before `sessions`) | shared with `sessions` | Memory (list and graph), Projects (memory counts) |
+| `project` | `<p>/{CLAUDE.md, CLAUDE.local.md, .mcp.json}`, `<p>/.claude` itself, `<p>/.claude/{settings.json, settings.local.json}`, `<p>/.claude/agents/*`, `<p>/.claude/rules/**`, `<p>/.claude/skills/<name>[/*]` | `<p>` and `<p>/.claude` (non-recursive), `agents` (non-recursive), `rules` (recursive; the folder itself followed when it is a link, links below it not), `skills` and each real skill folder (non-recursive) | project scope of Agents, Skills, Rules, Hooks, Settings, Permissions, Plugins, MCPs; `projectAtom` (`exists` flags, refreshed app-wide); Projects |
+| `projects` | in `<r>`: a folder entry added, removed or renamed, except dot names and `*.md` files; in a direct subfolder `<r>/<d>`: a folder added, removed or renamed, or one of the markers (any kind of change that adds, removes or renames it) `.git`, `.claude`, `CLAUDE.md`, `.mcp.json`, `pnpm-workspace.yaml`, `apps`, `packages` | `<r>` and each direct real subfolder that the scan does not skip (dot names, `node_modules`, `target`, `dist`, `build`, `out`), non-recursive | Projects |
+
+Not watched: `~/.claude/commands` (no panel lists it), the plugin cache trees
+under `~/.claude/plugins` (thousands of folders; only the two metadata files
+are read for areas), anything deeper in a project tree than the table says
+(`node_modules`, `target`, `.git` and a project's own files are never watched),
+and the files a symlinked skill or a link inside `rules` points at (links
+are not followed; the link itself appearing or going is seen). The `rules`
+folder itself and the configured folders are the exception: a watch on a
+link watches its target.
+
+Renames: inotify gives each side of a rename on its own. The new name is
+looked at (`symlink_metadata`): a folder counts as a folder, anything else
+(an editor's atomic save, a lockfile) as a file, so it is a `projects` event
+only for a marker name. The old name waits up to 100 ms for its new name
+(same notify tracker) and is then classified as the new name was; an old
+name whose new name never comes (moved out of every watched folder) cannot
+be looked at and counts as a folder.
+
+What `projects` does not see, so the Projects panel keeps a 60 s timer for it
+(15 s, as before, while the watcher is off or failing for its areas): markers
+two or more levels below a root (wrapper groups such as `products/mineui`,
+monorepo `apps/*` and `packages/*`), the `CLAUDE.md` / `.claude` / `.mcp.json`
+/ `.git` facts of pinned or session-only folders outside every root, a Claude
+process that died without removing its `~/.claude/sessions/<pid>.json` (the
+LIVE badge is a pid check), and the relative times ("5 min ago"). Sessions
+keeps a 60 s timer (15 s while off) for the same pid check, the pty list
+("in tab X") and relative times.
+
+Missing folders: a folder in the table that does not exist yet is not
+watched; its parent always is (`~` for `~/.claude`, `~/.claude` for its
+subfolders, `<p>` for `<p>/.claude`, `<p>/.claude` for its subfolders, a
+skills folder for its skill folders, `<r>` for its subfolders). A missing
+workspace root or project root is covered by a non-recursive watch on its
+nearest existing ancestor. When a planned folder (or an ancestor of one)
+appears, goes or is renamed, the watch set is recomputed (at most once per
+500 ms) and the area of that folder is reported. A watched folder that is
+removed or renamed leaves the watch set at once (`unwatch`, its entry
+dropped): inotify dropped its watch (or kept it on the moved folder), so a
+folder recreated under the same name is watched again by the next resync, as
+one that never existed would be. A watch a resync adds for a folder that
+(re)appeared reports that folder's areas once more, so a file written into
+it before the watch existed is not missed.
+
+### Rust (`src-tauri/src/watch.rs`)
+
+- `notify` 9.0.0 (`default-features = false`; Linux uses inotify), one
+  `RecommendedWatcher` configured with `with_follow_symlinks(false)` and
+  `EventKindMask::CORE` (create, remove, modify; no access events). The plain
+  watcher with Kansei's own coalescing, not `notify-debouncer-full`: the
+  debouncer coalesces per path with one timeout and keeps a file-id cache
+  of every file under a recursive watch (a walk of all transcripts at start
+  and on every new folder), while Kansei needs neither paths nor rename
+  stitching, only per-area rate limits with two different windows.
+- One thread `file-watch` owns the watcher, the classifier and the coalescer.
+  The notify handler and the commands send it messages over one channel; it
+  waits with `recv_timeout` until the next coalescer deadline. It never
+  blocks the async runtime; the commands run in `blocking`.
+- Classification (`classify(cfg, kind, path) -> { areas, resync }`, pure):
+  paths are compared as configured (canonical, see Commands), first against
+  the data dir (as given and canonical: dropped), then `~/.claude.json`, then
+  `~/.claude/...` by first component, then `<p>`, then each `<r>`. Only
+  create, remove and rename count for `projects` (data and metadata changes
+  of entries in a root never change the tree). A notify `Rescan` flag (inotify
+  queue overflow) reports every area.
+- Coalescing (`Coalescer`, pure, `now: Instant` passed in): trailing edge per
+  area. The first event of an idle area arms a deadline at `event + window`;
+  later events before it are folded in; at the deadline the area is reported
+  and its next deadline is at least `last report + window`. Windows:
+  `sessions` and `mcp` 2 s (both churn while a session is busy:
+  `~/.claude.json` is rewritten by every running claude), every other area
+  500 ms. Areas due at the same moment go out in one event.
+- Plan (`plan(cfg) -> Vec<Watch { path, recursive, areas }>`): the table
+  above, deduplicated (a recursive entry wins over a non-recursive one for the
+  same path), skipping missing folders (their nearest existing ancestor is
+  added once, non-recursive) and any folder that is or is inside the data
+  dir (by spelling, and by what the path resolves to, so a link into the data
+  dir is not planned either). `resync` diffs the plan against the current
+  watches (`unwatch` the gone, `watch` the new). `watched` counts the inotify watches the plan asks
+  for: one per non-recursive entry, and per recursive entry one per real
+  folder below it (counted at resync, links not followed).
+- Event `watch:changed` payload `{ areas: string[] }` (area names, sorted,
+  nothing else). Event `watch:status` payload `WatchStatus`, sent whenever
+  the status differs from the last one sent (a failure at runtime, a resync
+  that found or cleared one, the count moving, a configure), so the fallback
+  timers and the toast react at once.
+- Commands:
+
+| command | args | returns |
+|---|---|---|
+| `watch_configure` | `{ enabled: boolean, project: string \| null, roots: string[] }` | `WatchStatus` after the watch set was applied |
+| `watch_status` | `{}` | `WatchStatus` |
+
+  `WatchStatus { running: boolean, watched: number, failures: { path, reason, areas: string[] }[] }`.
+  `areas` on a failure is an addition to the shape asked for: it says which
+  panels must fall back to their timers, so one refused folder does not turn
+  watching off everywhere. `running` is false while disabled or when the
+  watcher could not start (that start failure is a failure entry with the
+  home path and every area). Validation, by the rules the other commands
+  apply to the same paths: `project` and every root must be absolute with no
+  `..`, the project must be a registered project root (the `files.rs`
+  allowlist set: terminal cwds, `project_root` results, scanned projects;
+  `files::is_project_root`), and each root a workspace root registered by
+  `workspace_scan` this run (`workspace::is_workspace_root`, the rule
+  `workspace_claude_md` uses); anything else is
+  `Err("watch path not allowed: <path>")`. At most 64 roots. The front end
+  therefore sends the roots of the last scan (`treeAtom`), not the prefs
+  list: a configured root that does not exist is not scanned and not watched
+  (its appearance is seen at the next scan: a roots change or the Projects
+  timer). Accepted paths are canonicalised (`files::canonical_nearest`: the
+  existing part resolved, a missing tail kept), as are home and the data dir,
+  so a root given through a link cannot bring the data dir into a watch. Home and the data dir come from the `files.rs` helpers
+  `claude_paths` uses (`home_dir`, `app_data_dir`), so a scratch instance
+  (`KANSEI_DATA_DIR`) never watches its own data dir and watches only the
+  roots its own prefs list (none by default).
+- Failures: a refused watch (`ENOSPC` reads as "inotify watch limit reached
+  (fs.inotify.max_user_watches)", `EMFILE` for `max_user_instances`, a
+  permission error as its OS text) is recorded with the plan entry's path and
+  areas, and that entry is retried at the next resync. A recursive watch
+  refused partway keeps the folders notify already added; the entry is
+  unwatched as a whole, so no watch exists that the status does not count. Errors the handler
+  receives later (a new folder under a recursive watch refused) are recorded
+  the same way, with the areas of the plan entry that contains the path. A
+  resync that succeeds for an entry clears its failure.
+- Self-writes (why no write Kansei makes can cause a reload that makes the
+  same write again):
+  1. Everything Kansei writes on its own lives in the data dir
+     (`prefs.json`, `tabs.json`, `workspaces.json`, `schedule.json`,
+     `hooks/` and its spool, `search/`, `usage/`, `scratch/`,
+     `mcp-health.json`, `kansei.log`, `stalls/`). The data dir is never in the
+     plan and its paths are dropped by the classifier before any rule.
+  2. Outside it Kansei writes on its own only `<r>/PROJECTS.md`,
+     `<r>/SCHEDULE.md` and (once per root, the first scan ever)
+     `<r>/CLAUDE.md`, each through a dot-named temp file and a rename. Dot
+     names and `*.md` files in a root are not `projects` events. When a root
+     is also the selected project its `CLAUDE.md` is a `project` event, and
+     every `project` reload is read-only.
+  3. Reloads are read-only except the Projects load: its scan writes
+     `PROJECTS.md` only when the text differs, so even a reported write would
+     render the same text and stop, and `workspaces.json` (data dir) and a
+     root's `CLAUDE.md` only for a root it has not seen before.
+  4. Every other write (editor saves, MCP edits, hooks, permissions, Claude
+     settings, plugin switches, Related dirs in `.claude/settings.json`, a
+     transcript delete, the Claude theme in `~/.claude/settings.json` and
+     `~/.claude/themes/`) happens on a user action or a theme change, never in
+     a reload path. It produces one reload of the affected panels, which reads.
+  Test `self_writes_report_no_area` classifies each of these paths (temp file
+  and final name) for a config whose root contains the data dir.
+- Tests: classification (each area, memory before sessions,
+  `~/.claude.json` vs its backup and other home entries, the data dir, dot and
+  `*.md` names in a root, markers in a subfolder, a project that is home),
+  the plan on a temp tree (a missing folder adds its ancestor, appears on the
+  next plan; a symlinked skill folder is not planned; skipped names; the data
+  dir inside a root; a symlinked root whose target holds the data dir), the
+  coalescer (windows, folding, trailing edge, sessions at 2 s, several areas
+  in one report, `next_deadline`), `dropped` (a removed or renamed folder and
+  everything below it leaves the watch set), renames (file versus folder, an
+  encoded project folder reporting `memory`), `checked` (the registered-path
+  rules), and two real watcher tests on a temp dir with generous timeouts (a
+  file created in a watched agents folder reports `user`; a folder created
+  where one was missing is picked up; agents removed and recreated three
+  times, and renamed away and recreated, still reports a file written into
+  the new folder, and not one written into the renamed one).
+
+### Front end (`src/app/watch.ts`; pure parts in `src/app/watchGate.ts`, tested in `watchGate.test.ts`)
+
+- `startWatch()` at boot (after prefs load): listens to `watch:changed` and
+  `watch:status`, and calls `watch_configure` with `{ enabled:
+  prefs.watchFiles, project: projectAtom.root, roots: <paths of the last
+  workspace scan (treeAtom)> }` at start and whenever one of those changes
+  (compared by value, so a `projectAtom` refresh with the same root does not
+  reconfigure). Status lands in `watchStatusAtom` from every configure, every
+  `watch:status` and a re-read when the document becomes visible.
+- Per-area bookkeeping: `areaVersionsAtom` (a counter per area, bumped per
+  event), `onAreaChanged(area, cb)` (unsubscribe function) and
+  `lastAreaChange(area)` (epoch ms). A `project` event also runs
+  `refreshProject()` once (the `exists` flags).
+- `ReloadGate` (pure, injected `hidden()`, `now()` and timer functions):
+  `bump(area)` reloads now when the document is visible, the gate is not
+  paused and the area's minimum interval has passed since the gate's last
+  reload; otherwise it marks the area pending (one reload, however many
+  bumps). `minIntervalMs` is one number for every area or a per-area map
+  (missing areas: 0). Any reload serves every pending area, so a slow area
+  never reloads more often than its interval while a fast one reloads at
+  once. The pending reload runs when the document becomes visible, when the
+  gate is unpaused, or when the smallest pending interval has passed
+  (trailing edge). `useAreaReload(areas, reload, { paused?, minIntervalMs?,
+  name? })` wires a gate to `onAreaChanged` and `visibilitychange` and counts
+  each reload it runs (by area, and by `name:area` when named).
+  An unmounted panel holds no gate: it loads once when it mounts again, as
+  before.
+- `useLoad(fn, deps, { watch?: Area[] })` (`src/panels/shared/hooks.ts`)
+  gains `refresh()`: a silent reload (no spinner; the old data stays until
+  the new data is in; a failure keeps the old data and toasts once per
+  failure streak, a success ends the streak). With `watch`, area changes call
+  `refresh()`. The manual Refresh button keeps calling `reload()` (spinner,
+  every error toasted). `useLoad` also returns `error` (the newest manual
+  load's failure, cleared by any success); with `{ showsErrors: true }` the
+  panel shows it and a manual load does not toast it. The load function only
+  returns data: it never sets component state, so a result that lost the
+  race (an older load, another scope's load) reaches nothing.
+- Form drafts (`src/panels/shared/draft.ts`, tested in `draft.test.ts`):
+  `useDraft(data, currentKey, { keyOf, draftOf, same })` seeds the draft in
+  one place, from the result `useLoad` accepted. The decision is the pure
+  `seedDecision(seededKey, nextKey, touched)`: another file (scope or
+  project switch) or no draft yet: seed; same file and the draft untouched:
+  seed; same file and the draft touched: keep the edit, keep its `base` (the
+  result it started from, which the save-time conflict check compares with)
+  and remember that the disk moved (`diskMoved`; Revert goes to the newest
+  result). Touched is stricter than dirty: dirty (the Unsaved bar, the paused
+  gate) uses the panel's `same`, which may ignore input that is not worth
+  saving yet (an empty hook row); touched is `sameShape`, structural equality
+  with the draft of the base (drafts are plain JSON data: keys sorted, object
+  entries holding an empty array dropped). So an empty row the user just
+  added survives a reload without a bar. When an edit brings a touched draft
+  back to the shape of its base while `diskMoved` is set, the form goes to
+  the newest result at once (`edited`), so it never sits on stale data
+  without a bar. A result of the same shape as the edit counts as untouched,
+  and a panel's own save calls `reseedNext()` before reloading. Refreshes are
+  paused only while dirty: a touched-but-clean draft keeps them running, as
+  each result is kept or adopted by the rules above. Until a result for
+  `currentKey` is in, `draft` and `base` are null: another scope's data
+  never reaches the form or a save. Used by Hooks, Settings > Claude and
+  Permissions (file view). The MCPs inline editor seeds its form once from
+  the row when it opens and never from a load, so it needs no helper.
+- `watchingAreas(status, enabled, areas)` (pure) / `useWatching(areas)`: true
+  when the pref is on, the watcher runs and no failure names one of `areas`.
+  Panels with a timer use it to pick the slow interval (watching) or the old
+  one (not watching).
+- Failure toast: one per failure streak (`streaks` key `watch`): "File
+  watching is partly off: <first reason> (<path>). Affected panels refresh on
+  a timer." A status with no failures ends the streak.
+
+### Reload rules
+
+- Unsaved edits are never touched. The editor sheet is not part of any area:
+  a watch event never reloads, replaces or closes it. (It has no conflict
+  check on save: a file changed on disk while open is overwritten by Save, as
+  before this change.) The form panels pause their gate while dirty
+  (`paused: dirty`): Hooks, Settings > Claude, Permissions (file view). A
+  change that arrives while dirty reloads once when the form is clean again
+  (saved, which reloads anyway, or reverted). A reload already in flight when
+  the user starts typing cannot overwrite the edit (useDraft keeps it), and
+  Hooks and Permissions still raise their conflict bar on save when the file
+  moved since the edit began. The MCPs server list is held the same way while a
+  server's inline editor is open (a reload could drop the row being edited).
+- Lists keep their state: a silent reload only replaces the loaded data; the
+  search text, selection (`openPath`, Memory's selected project, Sessions'
+  project filter), expanded rows (Sessions breakdowns, Hooks events, Plugins
+  details, Projects tree) and scroll position are component state that is not
+  reset, and no `key` changes.
+- No flicker: the old data stays on screen until the new data is set; nothing
+  is cleared to null first and the spinner shows only for manual loads.
+- A failed reload keeps the old data (and a form's draft) and reports through
+  the panel's existing error path once per failure streak. A failed first
+  load keeps the panel's error view (Permissions shows the error in place of
+  the rules).
+
+| panel | areas | gate options | timer |
+|---|---|---|---|
+| Projects | `projects`, `sessions`, `memory`, `project` | `minIntervalMs: { sessions: 15000 }` (a load scans every root; the other areas at once) | 60 s while watching, 15 s otherwise |
+| Sessions | `sessions` | `minIntervalMs: 5000` | 60 s while watching, 15 s otherwise |
+| Calendar | `sessions` (activity and usage) | `minIntervalMs: 300000` (`USAGE_REFRESH_MS`) | none while watching, 5 min otherwise |
+| Today strip (`startCalendar`) | `sessions` | - | the 60 s clock stays (midnight); its usage refresh runs when watching only if `sessions` changed since the last usage load and that load is over 5 min old, otherwise every 5 min as before |
+| Memory | `memory` (list, projects and graph; the graph through `reload(true)`, silent, in `graphState.ts`) | - | none |
+| Agents, Skills, Rules | `user` (User scope) or `project` (Project scope) | - | none |
+| Workflows | `user` | - | none |
+| Hooks | `user` or `project` by scope | `paused: dirty` | none |
+| Settings > Claude | `user` | `paused: dirty` | none |
+| Settings > Project | `project` (via `projectAtom`) | - | none |
+| Permissions | file view: `user` or `project` by file; Effective: `user`, `project` | file view `paused: dirty` | none |
+| Plugins | `user`, `project` (`loadPlugins`, one toast per failure streak) | - | none |
+| MCPs | servers: `mcp`, `project`; read-only groups: `mcp`, `user` | servers `paused` while an editor is open | none |
+| Board | none (GitHub; its 60 s poll and the clock stay) | - | unchanged |
+
+Resulting rates while a claude is busy (it appends to its transcript all the
+time, so `sessions` is reported every 2 s), against the timers before file
+watching:
+
+| work | before | now (watching) |
+|---|---|---|
+| Sessions list reload | every 15 s | at most every 5 s (trailing), plus the 60 s timer |
+| Projects scan from `sessions` | every 15 s (timer) | at most every 15 s, plus the 60 s timer; `projects`, `memory`, `project` changes reload at once (500 ms Rust window) |
+| Expanded session breakdown | reread when the transcript grew and the cached read is 60 s old (`breakdown.ts` `BREAKDOWN_MIN_AGE_MS`), checked at each list reload | the same rule: at most one reread per 60 s while the row is open, however often the list reloads |
+| Calendar activity and usage | every 5 min | at most every 5 min, only while `sessions` changes |
+| Today strip usage | every 5 min | at most every 5 min, only while `sessions` changes |
+
+So a busy session costs the Sessions list up to three times the reloads it
+did before (5 s against 15 s, the one exception, chosen for a list that
+reads only the sessions folder and the pty list, not transcripts). Projects,
+the breakdown, Calendar and the Today strip do no more `sessions`-driven work
+than before. An idle machine
+does less work everywhere: no timer fires faster than before and the 15 s
+timers became 60 s.
+
+### Prefs and UI
+
+- `watchFiles: boolean` (default true, non-booleans read as the default).
+  Off sends `watch_configure { enabled: false }` (the watcher and its thread's
+  watches are dropped) and every panel behaves exactly as before this change.
+- Settings, This app: "Watch files for changes" switch right after "Tab
+  status from Claude Code hooks", same style, with the line "Panels reload
+  when Claude Code or an editor changes the files they show. Off, Projects
+  and Sessions refresh every 15 s and the rest on Refresh, as before." When
+  on and failing, the line below it says how many paths could not be watched.
+
+### Dev driver
+
+`t.watch.status()` (`watch_status`), `t.watch.statusAtom`, `t.watch.counts()`
+(events per area since the app started), `t.watch.next(area,
+timeoutMs = 5000)` (resolves `{ area, at }` with the next event for the area,
+or null after the timeout), `t.watch.last(area)` (epoch ms of its last event),
+`t.watch.versionsAtom`, `t.watch.reconfigure()` (sends `watch_configure`
+again and resolves to the status), `t.watch.reloads()` (reloads actually run,
+not events received: by area, and by panel for the named gates
+`sessions:sessions`, `projects:<area>`, `calendar:sessions`). `src/panels/calendar/usage.ts` gained
+`usageLoadedAt()` for the Today strip rule.
+
+### Module ownership
+
+`src-tauri/src/watch.rs` (watcher, classifier, coalescer, commands);
+`src/app/watch.ts` (subscription, gates, status, toast); the per-panel wiring
+in each panel; `src/panels/shared/draft.ts` (form drafts). `files.rs` gained
+`is_project_root` and `workspace.rs` exports `is_workspace_root` for the
+`watch_configure` checks; `board.rs` is not touched.
+
+### Docs
+
+README (Panels: a paragraph on live reload; Settings toggle), CHANGELOG under
+Unreleased, the prefs list in Persistence.

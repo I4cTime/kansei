@@ -3,6 +3,7 @@ import { useAtomValue } from "jotai";
 import { BookOpen, List, Network, Plus, Trash } from "lucide-react";
 import { files, memory, type MemoryProject } from "../../lib/ipc";
 import { projectAtom } from "../../app/project";
+import { useAreaReload } from "../../app/watch";
 import { prefsAtom, savePrefs, type MemoryView } from "../../app/prefs";
 import { Button, IconButton, Select, cx } from "../ui";
 import { useOpenEditorTracked } from "../shared/EditorSheet";
@@ -110,6 +111,7 @@ export function MemoryPanel() {
       return sorted;
     }, []),
     [],
+    { watch: ["memory"] },
   );
 
   // Follow the active tab's project root (falling back to home) until a manual pick.
@@ -127,7 +129,12 @@ export function MemoryPanel() {
   const docs = useLoad(
     useMemo(() => (project ? () => loadDocs(project.dir, [".md"], ["MEMORY.md"]) : null), [project?.dir]),
     [project?.dir],
+    { watch: ["memory"] },
   );
+  // The graph, once loaded, follows the memory folders too.
+  useAreaReload(["memory"], () => {
+    if (view === "graph" || graph) void reloadGraph(true);
+  });
 
   // The graph loads the first time the graph view shows.
   useEffect(() => {

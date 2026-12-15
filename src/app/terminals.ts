@@ -8,16 +8,23 @@
 import "@xterm/xterm/css/xterm.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { b64ToBytes, pty } from "../lib/ipc";
+import { b64ToBytes, hookEvents, pty, sessions } from "../lib/ipc";
+import { hookArgs } from "./hooks";
+import { worktreeOf } from "./launch";
 import { noteTabInput } from "./activity";
+import { isTypedInput } from "./links";
+import { hoverLink, leaveLink, openLink, rangeText, startLinkTracking } from "./terminalLinks";
+import { HIGHLIGHT_LIMIT } from "./find";
 import { overlayAtom } from "../lib/overlay";
 import { prefsAtom, spawnCommand } from "./prefs";
+import { resumeCandidate, spawnArgs } from "./resume";
 import { matchShortcut } from "./shortcuts";
 import { store, toastError } from "./store";
-import { getTab, tabsAtom, updateTab } from "./tabState";
+import { streaks } from "./streaks";
+import { getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { readTerminalTheme, themeTickAtom } from "./terminalTheme";
 
 type Dims = { cols: number; rows: number };
@@ -26,6 +33,8 @@ type Entry = {
   key: string;
   term: Terminal;
   fit: FitAddon;
+  /** Find in scrollback (findState.ts drives it). */
+  search: SearchAddon;
   /** Element xterm is opened into; moved between containers if needed. */
   host: HTMLDivElement;
   opened: boolean;
@@ -42,6 +51,20 @@ const idToKey = new Map<string, string>();
 type Pending = { chunks: Uint8Array[]; exited: boolean; code: number | null; at: number };
 const pending = new Map<string, Pending>();
 const spawning = new Set<string>();
+/** The args each tab's last pty spawn used (dev driver: whether a restored tab got --resume and --settings). */
+const lastArgs = new Map<string, string[]>();
+/** The hook settings file, asked once (hook_events_info); null when the hooks are not installed. */
+let hookSettings: Promise<string | null> | null = null;
+function hookSettingsPath(): Promise<string | null> {
+  hookSettings ??= hookEvents
+    .info()
+    .then((i) => i.settingsPath)
+    .catch(() => {
+      hookSettings = null;
+      return null;
+    });
+  return hookSettings;
+}
 
 /** Last good fitted size; used when a terminal is hidden at spawn time. */
 let lastGood: Dims = { cols: 100, rows: 30 };
@@ -76,6 +99,7 @@ export function startPtyRouting(): Promise<void> {
     // Live font and theme updates for every terminal.
     store.sub(prefsAtom, applyPrefsToAll);
     store.sub(themeTickAtom, applyThemeToAll);
+    startLinkTracking();
   })().catch((e) => {
     routing = null;
     throw e;
@@ -117,18 +141,35 @@ function ensureEntry(key: string): Entry {
     scrollback: 10000,
     allowProposedApi: true,
     macOptionIsMeta: true,
+    // OSC 8 hyperlinks (what claude prints for links and file paths). Without
+    // this xterm falls back to confirm() + window.open(), and window.open()
+    // does nothing in the Tauri webview.
+    // allowNonHttpProtocols: xterm otherwise drops every OSC 8 link that is
+    // not http(s) before it reaches us; openLink decides what may open.
+    // hover / leave drive the link target strip (CONTRACT.md "Terminal links").
+    linkHandler: {
+      activate: (ev, uri) => void openLink(uri, ev),
+      hover: (ev, uri, range) => hoverLink(key, term, uri, rangeText(term, range), ev),
+      leave: () => leaveLink(key),
+      allowNonHttpProtocols: true,
+    },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT });
+  term.loadAddon(search);
   term.loadAddon(
-    new WebLinksAddon((_ev, uri) => {
-      openUrl(uri).catch(() => window.open(uri, "_blank"));
+    new WebLinksAddon((ev, uri) => void openLink(uri, ev), {
+      hover: (ev, uri) => hoverLink(key, term, uri, null, ev),
+      leave: () => leaveLink(key),
     }),
   );
+  // The strip goes away when the text under it moves or the user types.
+  term.onScroll(() => leaveLink(key));
   const host = document.createElement("div");
   host.style.width = "100%";
   host.style.height = "100%";
-  e = { key, term, fit, host, opened: false, container: null, staging: null, lastSent: null, fitFrame: null };
+  e = { key, term, fit, search, host, opened: false, container: null, staging: null, lastSent: null, fitFrame: null };
   entries.set(key, e);
 
   term.attachCustomKeyEventHandler((ev) => {
@@ -137,6 +178,7 @@ function ensureEntry(key: string): Entry {
     if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && !ev.altKey) {
       if (ev.code === "KeyC") {
         const sel = term.getSelection();
+        // Clipboard refused: nothing was copied and the selection stays, retry is one key away.
         if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
         ev.preventDefault();
         return false;
@@ -145,6 +187,7 @@ function ensureEntry(key: string): Entry {
         navigator.clipboard
           ?.readText()
           .then((text) => text && term.paste(text))
+          // Clipboard refused or empty: nothing to paste.
           .catch(() => {});
         ev.preventDefault();
         return false;
@@ -154,9 +197,18 @@ function ensureEntry(key: string): Entry {
   });
 
   const send = (data: string) => {
+    if (isTypedInput(data)) leaveLink(key);
     const tab = getTab(key);
     if (tab?.id && tab.status === "alive") {
-      pty.write(tab.id, data).catch(() => {});
+      // Input to a pty that died without an exit event would vanish: say so
+      // once per failure streak (not per key), again after a write succeeds.
+      const streak = `pty:${key}`;
+      pty.write(tab.id, data).then(
+        () => streaks.ok(streak),
+        (err) => {
+          if (streaks.fail(streak)) toastError(err, `Could not send input to ${tab.title}`);
+        },
+      );
       noteTabInput(key, data);
     }
   };
@@ -260,6 +312,8 @@ export function disposeTerminal(key: string) {
   e.host.remove();
   e.staging?.remove();
   entries.delete(key);
+  lastArgs.delete(key);
+  streaks.drop(`pty:${key}`);
   for (const [id, k] of idToKey) if (k === key) idToKey.delete(id);
 }
 
@@ -282,6 +336,7 @@ export function fitTerminal(key: string): Dims | null {
   const tab = getTab(key);
   if (tab?.id && (!e.lastSent || e.lastSent.cols !== dims.cols || e.lastSent.rows !== dims.rows)) {
     e.lastSent = dims;
+    // A pty that just exited cannot resize; a live one gets the size on the next fit.
     pty.resize(tab.id, dims.cols, dims.rows).catch(() => {});
   }
   return dims;
@@ -325,14 +380,29 @@ export async function spawnTab(key: string): Promise<void> {
   try {
     await startPtyRouting();
     command = await spawnCommand(tab.command);
+    const resumed = await argsForSpawn(key, tab);
+    // Kansei's hook settings go in front (hooks.ts); env KANSEI_TAB / KANSEI_EVENTS follow from tabKey and hookEvents.
+    const enabled = store.get(prefsAtom).hookEvents;
+    const settingsPath = enabled ? await hookSettingsPath() : null;
+    const hooked = hookArgs({ command: tab.command, args: resumed, settingsPath, enabled });
+    const args = hooked.args;
     let dims = fitTerminal(key);
     if (!dims) {
       dims = lastGood;
       e.term.resize(dims.cols, dims.rows);
     }
-    const { id, pid } = await pty.spawn({ cwd: tab.cwd, command, args: tab.args, cols: dims.cols, rows: dims.rows });
+    lastArgs.set(key, args);
+    const { id, pid } = await pty.spawn({
+      cwd: tab.cwd,
+      command,
+      args,
+      cols: dims.cols,
+      rows: dims.rows,
+      tabKey: key,
+      hookEvents: hooked.hookEvents,
+    });
     if (!getTab(key) || !entries.has(key)) {
-      // Closed while spawning.
+      // Closed while spawning (a pty that is already gone needs no kill).
       pending.delete(id);
       pty.kill(id).catch(() => {});
       return;
@@ -355,6 +425,28 @@ export async function spawnTab(key: string): Promise<void> {
   } finally {
     spawning.delete(key);
   }
+}
+
+/**
+ * The args for this spawn. A restored Claude tab with a remembered session
+ * (Tab.resumeSession) gets `--resume <id>` when prefs.resumeOnRestart is on
+ * and session_resumable finds a non-empty transcript; otherwise, and on every
+ * later spawn (restart), the tab's own args. resumeSession is cleared here, so
+ * only the first spawn after a restore resumes. tab.args never changes.
+ */
+async function argsForSpawn(key: string, tab: Tab): Promise<string[]> {
+  if (!tab.resumeSession) return tab.args;
+  updateTab(key, { resumeSession: null });
+  const candidate = resumeCandidate(tab, store.get(prefsAtom).resumeOnRestart);
+  if (!candidate) return tab.args;
+  // A tab started with --worktree <name> keeps its transcript under the worktree's project dir (launch.ts).
+  const ok = await sessions.resumable({ sessionId: candidate, cwd: tab.cwd, worktree: worktreeOf(tab.args) }).catch(() => false);
+  return spawnArgs(tab.args, candidate, ok);
+}
+
+/** The args the tab's last pty spawn used, or undefined before its first spawn. */
+export function spawnedArgs(key: string): string[] | undefined {
+  return lastArgs.get(key);
 }
 
 /** Re-spawn a dead tab in the same cwd, keeping the scrollback. */

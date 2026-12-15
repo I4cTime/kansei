@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { ChevronDown, ChevronRight, Eye, EyeOff, FolderPlus, History, Layers, Link2, Pencil, Pin, PinOff, Play, RotateCcw, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, FolderPlus, History, Layers, Link2, Pencil, Pin, PinOff, Play, RotateCcw, ScrollText, SlidersHorizontal, Terminal } from "lucide-react";
 import { memory, projects, sessions, type MemoryProject, type ProjectsInfo, type Session, type WorkspaceNode } from "../../lib/ipc";
 import { prefsAtom, setPrefs } from "../../app/prefs";
 import { projectAtom } from "../../app/project";
 import { CLAUDE, SHELL_COMMAND, activeTabAtom, openTab } from "../../app/tabs";
 import { store } from "../../app/store";
+import { useAreaReload, useWatching } from "../../app/watch";
 import { Badge, Button, IconButton, Select, cx } from "../ui";
 import { getPaths, useToast } from "../shared/hooks";
 import { EmptyState, Panel, SearchInput, SectionHeader } from "../shared/list";
@@ -17,6 +18,8 @@ import { addProjectWithPicker, hideProject, pinProject, unhideProject, unpinProj
 import { collectPaths, filterRows, groupRows, mergeProjects, normPath, NO_FLAGS, queryWords, type ProjectFilter, type ProjectRow } from "./model";
 import { EditSheet, PickerSheet } from "./sheets";
 import { openWithSheet } from "./openWith";
+import { openLaunchSheet } from "../../app/LaunchSheet";
+import { openContextSheet } from "../context/ContextSheet";
 import {
   EMPTY_ENTRY,
   countProjects,
@@ -45,6 +48,21 @@ function todayFirst(nodes: WorkspaceNode[], path: string | null): WorkspaceNode[
 }
 
 const AUTO_REFRESH_MS = 15_000;
+/**
+ * While the watcher covers the areas below (CONTRACT.md "File watching"): what
+ * it cannot see, markers deeper than a root's subfolders and of folders
+ * outside the roots, a claude that died without removing its sessions file,
+ * and the relative times.
+ */
+const WATCHING_REFRESH_MS = 60_000;
+const PROJECT_AREAS = ["projects", "sessions", "memory", "project"] as const;
+/**
+ * A load scans every workspace root. Folder, marker, memory and project-file
+ * changes reload at once; `sessions` (busy transcripts) at most once per 15 s,
+ * the rate of the timer before file watching, so a busy claude never makes
+ * this panel do more work than it did then.
+ */
+const WATCH_MIN_INTERVAL = { sessions: 15_000 } as const;
 /** projects_info looks at no more than this many paths per call. */
 const INFO_CHUNK = 500;
 
@@ -113,11 +131,19 @@ function useProjects() {
 
   useEffect(() => {
     void load(false);
-    const t = window.setInterval(() => {
-      if (!document.hidden) void load(true);
-    }, AUTO_REFRESH_MS);
-    return () => window.clearInterval(t);
   }, [load]);
+
+  const watching = useWatching(PROJECT_AREAS);
+  useEffect(() => {
+    const t = window.setInterval(
+      () => {
+        if (!document.hidden) void load(true);
+      },
+      watching ? WATCHING_REFRESH_MS : AUTO_REFRESH_MS,
+    );
+    return () => window.clearInterval(t);
+  }, [load, watching]);
+  useAreaReload(PROJECT_AREAS, () => void load(true), { minIntervalMs: WATCH_MIN_INTERVAL, name: "projects" });
 
   return { data, setData, loading, reload: load };
 }
@@ -144,7 +170,7 @@ type RowMeta = {
   related: { path: string; name: string }[];
 };
 
-type ActionName = "open" | "shell" | "openWith" | "resume" | "sessions" | "related" | "edit" | "pin" | "hide";
+type ActionName = "open" | "options" | "shell" | "openWith" | "resume" | "sessions" | "context" | "related" | "edit" | "pin" | "hide";
 type Actions = Record<ActionName, (r: ProjectRow, m: RowMeta) => unknown>;
 
 export function ProjectsPanel() {
@@ -257,6 +283,9 @@ export function ProjectsPanel() {
 
   const actions: Actions = {
     open: (r) => r.exists && openTab({ cwd: r.path }),
+    options: (r, m) => {
+      if (r.exists) void openLaunchSheet({ cwd: r.path, title: labelFor(r, m) });
+    },
     shell: (r) => r.exists && openTab({ cwd: r.path, command: SHELL_COMMAND.command, args: [...SHELL_COMMAND.args] }),
     openWith: (r, m) => {
       if (!r.exists) return;
@@ -271,6 +300,7 @@ export function ProjectsPanel() {
       setSessionsFilter(r.sessionsKey);
       setPrefs({ sidebarSection: "sessions", sidebarCollapsed: false });
     },
+    context: (r) => r.exists && openContextSheet(r.path),
     related: (_r, m) => {
       const ref = m.ref;
       if (!ref) return;
@@ -564,6 +594,7 @@ function ProjectRowView({
   const gone = "Folder does not exist";
   const openTip = r.exists ? `New tab in ${r.path}` : gone;
   const shellTip = r.exists ? `Shell tab in ${r.path}` : gone;
+  const optionsTip = r.exists ? "Open with options... (model, permission mode, worktree)" : gone;
   const withTip = r.exists ? "Open with... (claude --add-dir other projects)" : gone;
   const resumeTip = !r.exists
     ? gone
@@ -572,6 +603,7 @@ function ProjectRowView({
       : r.live > 0
         ? "Only running sessions here"
         : "No session to resume";
+  const contextTip = r.exists ? "Session context: what a session here loads before your first message" : gone;
   const sessionsTip = r.sessionsKey ? `Show ${plural(r.sessions, "session")} in Sessions` : "No sessions here";
   const relatedTip = meta.ref ? "Related projects..." : NOT_IN_WORKSPACE;
   const editTip = meta.ref ? "Edit description, status and accent" : NOT_IN_WORKSPACE;
@@ -632,6 +664,9 @@ function ProjectRowView({
         <span title={openTip}>
           <IconButton icon={Play} title={openTip} onClick={act("open")} disabled={!r.exists} />
         </span>
+        <span title={optionsTip}>
+          <IconButton icon={SlidersHorizontal} title={optionsTip} onClick={act("options")} disabled={!r.exists} />
+        </span>
         <span title={shellTip}>
           <IconButton icon={Terminal} title={shellTip} onClick={act("shell")} disabled={!r.exists} />
         </span>
@@ -643,6 +678,9 @@ function ProjectRowView({
         </span>
         <span title={sessionsTip}>
           <IconButton icon={History} title={sessionsTip} onClick={act("sessions")} disabled={!r.sessionsKey} />
+        </span>
+        <span title={contextTip}>
+          <IconButton icon={ScrollText} title={contextTip} onClick={act("context")} disabled={!r.exists} />
         </span>
         <span title={relatedTip}>
           <IconButton icon={Link2} title={relatedTip} onClick={act("related")} disabled={!meta.ref} />

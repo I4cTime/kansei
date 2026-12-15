@@ -7,6 +7,7 @@ import { PANELS } from "../../panels";
 import { snapshotAtom, boardConfigAtom } from "../../panels/board/model";
 import { refreshBoard, setItemField } from "../../panels/board/actions";
 import { openWithSheet } from "../../panels/projects/openWith";
+import { openContextSheet } from "../../panels/context/ContextSheet";
 import { pickItems } from "../../panels/projects/workspace";
 import { registryAtom, treeAtom } from "../../panels/projects/workspaceStore";
 import { sessionsListAtom, projectLabel } from "../../panels/sessions/model";
@@ -15,6 +16,8 @@ import { store, toastError } from "../store";
 import { activateTab, activeKeyAtom, closeTab, newTabWithPicker, openTab, requestRename, restartTab, SHELL_COMMAND, tabsAtom } from "../tabs";
 import { rightKey, splitWith, unsplit } from "../split";
 import { toggleScratch } from "../scratchState";
+import { openLaunchSheet } from "../LaunchSheet";
+import { openFind } from "../findState";
 import { PRESETS } from "../theme/presets";
 import { buildCommands, type Command, type PaletteActions, type PaletteInput } from "./commands";
 import { pushRecent } from "./fuzzy";
@@ -58,12 +61,15 @@ export function togglePalette() {
 export const actions: PaletteActions = {
   activateTab,
   newTab: () => newTabWithPicker(),
+  newTabWithOptions: () => openLaunchSheet(),
   newShellTab: (cwd) => void openTab({ cwd, command: SHELL_COMMAND.command, args: [...SHELL_COMMAND.args] }),
   closeTab,
   restartTab,
   renameTab: requestRename,
+  showContext: (cwd) => void openContextSheet(cwd),
   splitWith,
   unsplit,
+  findInTerminal: () => void openFind(),
   openPanel: (id) => setPrefs({ sidebarSection: id, sidebarCollapsed: false }),
   toggleSidebar: () => setPrefs({ sidebarCollapsed: !store.get(prefsAtom).sidebarCollapsed }),
   toggleScratch,

@@ -20,6 +20,17 @@ export type Tab = {
   error: string | null;
   /** The pty child's pid (from pty_spawn or pty_list); null while spawning, after exit or when unknown. */
   pid: number | null;
+  /**
+   * Newest Claude session id seen on this tab's pty (activity.ts), restored
+   * from tabs.json; null until one is seen. Persisted (resume.ts).
+   */
+  sessionId: string | null;
+  /**
+   * Session to resume on the next spawn: set only for a restored tab with a
+   * remembered session, cleared by that first spawn, so a restart does not
+   * resume (terminals.ts). Not persisted.
+   */
+  resumeSession: string | null;
 };
 
 export const tabsAtom = atom<Tab[]>([]);

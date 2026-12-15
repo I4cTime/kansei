@@ -6,7 +6,160 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ## [Unreleased]
 
+### Changed
+
+- **Panels follow the files on disk** (2026-12-15). A file watcher in the
+  Rust core (`notify` 9, inotify) watches what the panels read: `~/.claude`
+  settings, `CLAUDE.md`, agents, skills, rules, workflows and the plugin
+  lists, `~/.claude.json`, transcripts and live sessions, memory folders, the
+  active tab's project files (`CLAUDE.md`, `.mcp.json`, `.claude/`) and the
+  top two levels of each workspace root. It reports only which area changed
+  (`watch:changed { areas }`, at most every 500 ms per area, every 2 s for
+  sessions and `~/.claude.json`), and the open panel reloads quietly: the old
+  list stays until the new one is in, search, selection, open rows and scroll
+  stay, a failed reload keeps the old data with one toast. Forms with unsaved
+  changes (Hooks, Settings, Permissions, an MCP server being edited) and the
+  editor sheet are never reloaded. Kansei's data dir is never watched, so its
+  own writes cannot start a reload loop. Projects and Sessions keep a 60 s
+  timer (was 15 s) for what a watch cannot see. While a claude is busy its
+  transcript changes all the time: the Sessions list then reloads up to every
+  5 s (was every 15 s), Projects rescans for session changes at most every
+  15 s and Calendar and Today usage at most every 5 minutes, as before; an
+  idle machine does less work than before. A folder deleted and recreated,
+  or renamed away and recreated, is watched again. New commands
+  `watch_configure` (only registered project and scanned workspace roots)
+  and `watch_status`, events `watch:changed` and `watch:status`; Settings,
+  This app: "Watch files for changes" (`watchFiles`, default on; off is the
+  old timers). A refused watch (inotify limit) is one toast, sent the moment
+  it happens, and the affected panels go back to their timers.
+
+- Internal: the 3,500-line `src-tauri/src/board.rs` is split into
+  `src-tauri/src/board/`, one file per section; no behaviour change (2026-12-15).
+- **Tab status from Claude Code hooks** (2026-12-14). The Claude tabs Kansei
+  spawns now report busy, waiting and done through Claude Code hooks instead
+  of Kansei polling Claude Code's session files every second and running
+  `claude agents --json` every 4 s while a tab is busy. Kansei writes a
+  hooks-only settings file and a small relay script into its data dir
+  (`hooks/`) and starts Claude tabs with `--settings <that file>`; your
+  `~/.claude/settings.json` is not touched and your own hooks keep running.
+  Each hook drops its payload into a private spool that Kansei reads four
+  times a second. A permission prompt shows what it asks for ("permission to
+  use Bash", or Claude's own notification text), and answering it with Enter
+  or a number shows the tab busy again right away. The context gauge is
+  re-read when an event arrives. Tabs that deliver no event (an older Claude
+  Code, a tab with its own `--settings`, the pref off) keep the old polling.
+  The pty gets `KANSEI_TAB` and `KANSEI_EVENTS`; new Rust commands
+  `hook_events_info` and `hook_events_status`; Settings, This app, Terminal:
+  "Tab status from Claude Code hooks" (`hookEvents`, default on).
+
 ### Added
+
+- **Plugins panel** (2026-12-14). A new sidebar panel after Skills lists the
+  installed Claude Code plugins (`~/.claude/plugins/installed_plugins.json`)
+  grouped by marketplace, with a search box over names, descriptions and
+  everything a plugin adds. Each row shows its version, what it contributes
+  (skills, commands, agents, hook events, MCP and LSP servers, output styles,
+  workflows, themes, monitors, executables) and an enabled switch; the detail
+  lists every item with its `/plugin:name` form, opens skills, commands and
+  agents read only in the editor, and says which settings file decides the
+  state. The switch writes `enabledPlugins` in `~/.claude/settings.json`, or
+  in the project's `.claude/settings.json` or `.claude/settings.local.json`,
+  keeping every other key, and warns when a higher-precedence file overrides
+  it. Install, update and uninstall stay with the CLI: the panel shows the
+  exact `claude plugin` command with a copy button and never runs it. A
+  read-only Marketplaces list shows each marketplace's source, and ids enabled
+  in a settings file but not installed get their install command. Missing or
+  malformed manifests are listed with a note. The MCPs panel's plugin servers
+  get "Show in Plugins". Ctrl+Shift+1..9,0 are now bound to their panels by
+  id, so Workflows keeps Ctrl+Shift+0; Plugins has no key of its own.
+- **Model breakdown** (2026-12-14). See which model did the work. The
+  Calendar's Usage block gets a Models block for the day, the visible week or
+  month, or the last 14 days: per model the input, cache write, cache read
+  and output tokens and the share of the total, under the headline
+  "main N % / subagents M % of output". In Sessions a row's chevron opens the
+  session as a tree: the main thread with its models and tokens, then each
+  subagent run in start order with its agent type, description, model,
+  tokens and tool uses. Model ids are shortened by rule (`claude-` prefix and
+  date suffix dropped). The usage index moves to version 2 and is rebuilt
+  once; the tree is read on demand (the new `session_breakdown` command) from
+  both transcript layouts, subagent files with their meta and the older
+  sidechain lines inside the main transcript.
+- **Find in terminal** (2026-12-14). Ctrl+Shift+F or "Find in terminal" in
+  the palette opens a find bar at the top right of the focused terminal pane
+  (each pane of the split has its own). It searches the scrollback as you
+  type and highlights every match in the theme's accent, the current one in
+  its warn colour, with a "3 of 17" counter; Enter and Shift+Enter step
+  through the matches, the toggles switch to case-sensitive and regular
+  expression search, and Esc closes the bar, clears the highlights and goes
+  back to the terminal. Each tab keeps its query, so reopening the bar
+  restores it. Uses `@xterm/addon-search` 0.16.
+- **Session context** (2026-12-14). What every session pays before the first
+  message: a Projects row action (the scroll icon) and the palette command
+  "Show session context" (active tab's folder) open a sheet listing every
+  instruction file a Claude Code session started there loads, in the
+  documented order (managed policy, user `CLAUDE.md` and rules, each
+  `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules` and `CLAUDE.local.md` from
+  the top of the tree down, `@path` imports up to four hops, the first 200
+  lines or 25 KB of `MEMORY.md`), largest first with a size bar, kind, about
+  N tokens (characters / 4) and lines, and the importing file. The total at
+  the top counts only what loads at launch; path-scoped rules are listed as on
+  demand, missing imports, repeats and cycles as not loaded, and a line says
+  what files cannot show (tools, MCP definitions, skills, system prompt).
+  Clicking a file opens it in the editor, view only outside Kansei's
+  allowlist. New commands `context_stack` and `context_read`; read only.
+- **Permissions editor** (2026-12-14). Settings gets a Permissions tab for the
+  `allow`, `ask` and `deny` rules and `defaultMode` of `~/.claude/settings.json`,
+  a project's `.claude/settings.json` or its `.claude/settings.local.json`.
+  Rules are added through one input checked against the documented syntax
+  (malformed rules, `mcp__` rules with parentheses, unanchored allow globs and
+  duplicates are refused; risky but valid rules get a warning), removed, or
+  moved to another list; a rule in several lists of one file shows which list
+  wins (deny, then ask, then allow). The mode select offers only the documented
+  modes and says when Claude Code ignores `auto` or `bypassPermissions` in a
+  project file. The Effective view merges every scope in evaluation order with
+  each rule's source, crosses out rules an earlier one always beats, marks
+  project allow rules that wait for folder trust, and filters by text. Saving
+  rewrites only those four keys, keeps every other key and its order, leaves
+  `additionalDirectories` alone, and asks before overwriting a file that
+  changed on disk.
+- **New tab with options** (2026-12-14). The caret next to `+` in the tab
+  rail, Ctrl+Shift+N, the palette's "New tab with options" and the Projects
+  row's "Open with options..." open a small sheet that starts a Claude tab
+  with a model (Default, fable, opus, sonnet, haiku, opusplan, opus[1m],
+  sonnet[1m] or any model id), a permission mode (plan, acceptEdits, auto,
+  dontAsk, bypassPermissions, manual), an effort level, a git worktree
+  (`--worktree <name>`, a name generated when left empty) and extra arguments
+  split like a shell (`--resume`, `--continue` and `--settings` are refused:
+  Kansei manages them). The choice becomes the tab's own args, so it survives
+  a restart, and composes with resume on restart and the hook settings; a
+  worktree tab resumes its conversation in the same worktree
+  (`session_resumable` takes an optional `worktree`). Tabs started with
+  options show chips such as "opus plan" in the rail and the tooltip. The
+  sheet remembers the last choice per folder (`launchMemory`, 30 folders);
+  "Reset to defaults" clears it. Enter starts, Esc closes.
+
+- **Resume on restart** (2026-12-14). Each tab remembers the newest Claude
+  session seen on its terminal (it follows `/clear` and resumes inside
+  Claude) and tabs.json keeps it as an optional `sessionId` per tab, so files
+  from older versions still load. When Kansei starts, a restored Claude tab
+  runs `claude --resume <id>` (an older `--resume` from the Sessions panel is
+  replaced, not doubled) when the session's transcript exists in the tab
+  folder's project dir and is not empty; otherwise it starts fresh, silently.
+  Restarting a dead tab keeps running a fresh Claude. New Rust command
+  `session_resumable`; Settings, This app, Tabs: "Resume conversations on
+  restart" (`resumeOnRestart`, default on).
+- **Link targets and file links** (2026-12-14). Hovering a link in a
+  terminal shows its real target in a one-line strip at the bottom left of
+  that pane, as a browser does: long URLs shortened in the middle with the
+  scheme and host kept whole, file links as a `~` path with what a click will
+  do, and a warning mark with "different from the text" when a hyperlink's
+  text is a URL on another host than the one it opens. The strip never takes
+  the pointer or focus and goes away on leave, scroll, typing and tab
+  switches. A `file://` link to a text file Kansei edits opens in the editor
+  sheet (read only where the sidebar would show it read only) at its `#L12` or
+  `:12` line; other files are shown in the file manager, Ctrl+click always
+  shows the file manager, and a missing file says so in a toast. New command
+  `fs_link_check`; the file allowlist is unchanged.
 
 - **Prompt scratchpad** (2026-11-04). Ctrl+Shift+Space, the pencil at the end
   of the tab rail or "Open scratchpad" in the palette opens a drawer between
@@ -168,6 +321,33 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Fixed
 
+- The memory graph test "lays out 300 nodes in under 100 ms" no longer fails at
+  random in CI. It measured wall-clock time on GitHub's hosted runners, which
+  are slower than a desktop, and missed by 12 and 18 ms in two of about fifteen
+  runs. It now takes the best of five runs and allows 300 ms when `CI` is set;
+  the 100 ms budget holds everywhere else (2026-12-15).
+- Saving in the editor no longer silently overwrites a file that changed on
+  disk after the editor read it (Claude edits memory notes, CLAUDE.md and
+  settings while the editor is open), nor a new file that something else
+  created meanwhile. Save checks the file first and, if it changed or was
+  deleted, writes nothing and shows a bar with Overwrite, Reload from disk (or
+  Keep editing for a deleted file) and Cancel. If the file already holds the
+  text being saved, it counts as saved (2026-12-15).
+- A scratch instance (`KANSEI_DATA_DIR` set, no `workspaceRoots` in its
+  prefs.json) no longer defaults to `~/Develop` as its workspace root, so it
+  cannot rewrite the real `SCHEDULE.md` from an empty board cache, regenerate
+  `PROJECTS.md` from an empty registry or append imports to `CLAUDE.md`. The
+  normal data dir keeps the `~/Develop` default (2026-12-14).
+- Background failures that used to vanish now show one toast when they start
+  (again only after the action worked in between): keystrokes to a tab whose
+  pty no longer accepts input, the waiting notification, the minute refresh
+  of today's usage and the midnight SCHEDULE.md render (2026-12-14).
+- Links that claude prints as hyperlinks (OSC 8) open again. They used to show
+  a "Do you want to navigate" popup and then do nothing, because xterm's
+  built-in handler ends in `window.open()`, which the webview ignores. Web and
+  mail links now go straight to the system handler, a `file://` link is shown
+  in the file manager, and anything that cannot be opened says so in a toast
+  (2026-12-14).
 - A hidden tab's terminal (and its pty) no longer shrinks to 11x5 when it is
   hidden: WebKitGTK measured the display:none container as a small box
   instead of nothing, so the fit now skips a host with no size (2026-11-04).

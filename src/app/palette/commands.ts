@@ -37,16 +37,22 @@ export type PaletteActions = {
   activateTab: (key: string) => void;
   /** Folder picker, then prefs.newTabCommand (as Ctrl+Shift+T). */
   newTab: () => void | Promise<void>;
+  /** The New tab with options sheet (as Ctrl+Shift+N), for the active tab's folder. */
+  newTabWithOptions: () => void | Promise<unknown>;
   /** A login shell in `cwd`. */
   newShellTab: (cwd: string) => void;
   closeTab: (key: string) => void;
   restartTab: (key: string) => void;
   /** Put the tab's rail item into edit mode. */
   renameTab: (key: string) => void;
+  /** The Session context sheet for a session started in `cwd`. */
+  showContext: (cwd: string) => void;
   /** Show the tab on the split's right pane. */
   splitWith: (key: string) => void;
   /** Close the split's right pane. */
   unsplit: () => void;
+  /** Open the find bar on the focused pane's terminal. */
+  findInTerminal: () => void;
   openPanel: (id: string) => void;
   toggleSidebar: () => void;
   /** Open or close the prompt scratchpad drawer. */
@@ -67,7 +73,7 @@ const NO_TAB = "No tab open";
 
 /**
  * "Switch to <title>" per tab (the active one last), then the tab actions on the
- * active tab, then "Split with <title>" per tab except the active one and
+ * active tab and Find in terminal, then "Split with <title>" per tab except the active one and
  * "Close the right pane" while split (`right` = the right pane's tab key).
  */
 export function tabCommands(tabs: Tab[], activeKey: string | null, home: string | undefined, act: PaletteActions, right: string | null = null): Command[] {
@@ -84,6 +90,14 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
   const shellCwd = active?.cwd ?? home ?? "/";
   out.push(
     { id: "tab:new", group: "Tabs", title: "New tab", hint: "Ctrl+Shift+T", run: () => act.newTab() },
+    {
+      id: "tab:new-options",
+      group: "Tabs",
+      title: "New tab with options",
+      hint: "Ctrl+Shift+N",
+      keywords: ["model", "permission", "plan", "worktree", "effort", "opus", "sonnet", "haiku"],
+      run: () => void act.newTabWithOptions(),
+    },
     { id: "tab:new-shell", group: "Tabs", title: "New shell tab", hint: tildify(shellCwd, home), keywords: ["terminal", "bash"], run: () => act.newShellTab(shellCwd) },
     {
       id: "tab:close",
@@ -115,6 +129,26 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
         if (active) act.renameTab(active.key);
       },
     },
+    {
+      id: "tab:context",
+      group: "Tabs",
+      title: "Show session context",
+      hint: active ? tildify(active.cwd, home) : undefined,
+      keywords: ["claude.md", "memory", "rules", "imports", "tokens"],
+      disabled: active ? undefined : NO_TAB,
+      run: () => {
+        if (active) act.showContext(active.cwd);
+      },
+    },
+    {
+      id: "find:open",
+      group: "Tabs",
+      title: "Find in terminal",
+      hint: "Ctrl+Shift+F",
+      keywords: ["search", "scrollback"],
+      disabled: active ? undefined : NO_TAB,
+      run: () => act.findInTerminal(),
+    },
   );
   for (const t of tabs) {
     if (t === active) continue;
@@ -137,11 +171,11 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
 
 /** "Open <label>" per panel in nav order (hint: its shortcut), then Toggle sidebar and Open (or Close) scratchpad. */
 export function panelCommands(panels: { id: string; label: string }[], act: PaletteActions, scratchOpen = false): Command[] {
-  const out: Command[] = panels.map((p, i) => ({
+  const out: Command[] = panels.map((p) => ({
     id: `panel:${p.id}`,
     group: "Panels",
     title: `Open ${p.label}`,
-    hint: panelShortcut(p.id, i) ?? undefined,
+    hint: panelShortcut(p.id) ?? undefined,
     keywords: [p.label],
     run: () => act.openPanel(p.id),
   }));

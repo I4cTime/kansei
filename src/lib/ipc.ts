@@ -13,6 +13,8 @@ export type Paths = {
   workflowsDir: string;
   projectsDir: string;
   appData: string;
+  /** appData comes from KANSEI_DATA_DIR: no default workspace root. */
+  appDataOverride: boolean;
 };
 
 export type Entry = {
@@ -198,7 +200,11 @@ export type Schedule = {
 export type ActivityDay = { date: string; projects: Record<string, number> };
 
 export const pty = {
-  spawn: (a: { cwd: string; command: string; args: string[]; cols: number; rows: number }) =>
+  /**
+   * tabKey sets KANSEI_TAB in the child's env; hookEvents (with a tabKey) adds KANSEI_EVENTS, for a spawn whose args
+   * carry Kansei's hook settings (CONTRACT.md "Tab status and context gauge").
+   */
+  spawn: (a: { cwd: string; command: string; args: string[]; cols: number; rows: number; tabKey?: string; hookEvents?: boolean }) =>
     invoke<{ id: string; pid?: number | null }>("pty_spawn", a),
   write: (id: string, data: string) => invoke<null>("pty_write", { id, data }),
   resize: (id: string, cols: number, rows: number) => invoke<null>("pty_resize", { id, cols, rows }),
@@ -210,6 +216,12 @@ export const pty = {
     listen<{ id: string; code: number | null }>("pty:exit", (ev) => cb(ev.payload)),
 };
 
+/**
+ * fs_link_check result. `mode`: "edit" / "view" opens the editor sheet (view = read only), null shows the file
+ * manager. `exists` is a stat of any absolute path; `reason` says why `mode` is null (driver only).
+ */
+export type LinkCheck = { exists: boolean; mode: "edit" | "view" | null; reason: string | null };
+
 export const files = {
   paths: () => invoke<Paths>("claude_paths"),
   readText: (path: string) => invoke<string>("fs_read_text", { path }),
@@ -218,6 +230,8 @@ export const files = {
   list: (path: string) => invoke<Entry[]>("fs_list", { path }),
   exists: (path: string) => invoke<boolean>("fs_exists", { path }),
   mkdir: (path: string) => invoke<null>("fs_mkdir", { path }),
+  /** How a terminal `file://` link opens (CONTRACT.md "Terminal links"). Never fails for a disallowed path. */
+  linkCheck: (path: string) => invoke<LinkCheck>("fs_link_check", { path }),
   /** Absolute path to a regular file (symlinks followed) with an execute bit. Stat only, no allowlist. */
   executable: (path: string) => invoke<boolean>("file_executable", { path }),
 };
@@ -226,6 +240,33 @@ export const memory = {
   projects: () => invoke<MemoryProject[]>("memory_projects"),
   /** Every note in every memory dir and the [[links]] between them. Read only. */
   graph: () => invoke<MemoryGraph>("memory_graph"),
+};
+
+/** One instruction file a session loads at launch (CONTRACT.md "Session context"). */
+export type ContextKind = "managed" | "user" | "rule" | "ancestor" | "project" | "local" | "import" | "memory";
+export type ContextItem = {
+  path: string; // absolute, as Claude Code reaches it
+  kind: ContextKind;
+  parent: string | null; // the file whose @path named it (imports)
+  depth: number; // import hops below the launch file
+  bytes: number; // the file on disk (0 when missing)
+  chars: number;
+  lines: number;
+  loadedBytes: number; // what reaches the context (frontmatter and block HTML comments removed, MEMORY.md capped)
+  loadedChars: number;
+  loadedLines: number;
+  capped: boolean; // MEMORY.md over 200 lines or 25 KB
+  onDemand: boolean; // a rule with paths: frontmatter
+  counted: boolean; // part of the total before the first message
+  note: string | null;
+  editable: boolean; // inside Kansei's allowlist; otherwise view only
+};
+
+export const context = {
+  /** The instruction files a session started in `cwd` loads, in load order. Read only. */
+  stack: (cwd: string) => invoke<ContextItem[]>("context_stack", { cwd }),
+  /** The text of a file from that list (for files outside the allowlist). */
+  read: (cwd: string, path: string) => invoke<string>("context_read", { cwd, path }),
 };
 
 /** A prompt scratchpad draft, `<appData>/scratch/<key>.md` (CONTRACT.md "Prompt scratchpad"). */
@@ -241,8 +282,44 @@ export const scratch = {
   list: () => invoke<ScratchDraft[]>("scratch_list"),
 };
 
+/** The main thread or one subagent run of a session (CONTRACT.md "Model breakdown"). */
+export type SessionThread = {
+  kind: "main" | "subagent";
+  /** The run's id; null for the main thread and older runs without one. */
+  agentId: string | null;
+  /** subagent_type, e.g. "general-purpose" or a custom agent's name; null when unknown. */
+  agentType: string | null;
+  description: string | null;
+  /** The run that started this one (a nested run). */
+  parentAgentId: string | null;
+  /** 0 main, 1 a run the main thread started, 2 a run started by a run. */
+  depth: number;
+  /** Full model id -> tokens. */
+  models: Record<string, UsageBucket>;
+  total: UsageBucket;
+  toolUses: number;
+  /** Epoch ms of the thread's first line; null when none has a timestamp. */
+  startTs: number | null;
+};
+
+export type SessionBreakdown = {
+  sessionId: string;
+  main: SessionThread;
+  /** In start order. */
+  subagents: SessionThread[];
+  total: UsageBucket;
+  /** Transcript files read and their size in bytes. */
+  files: number;
+  bytes: number;
+};
+
 export const sessions = {
   list: () => invoke<Session[]>("sessions_list"),
+  /** True when `<projects>/<encoded cwd>/<sessionId>.jsonl` exists and is not empty (CONTRACT.md "Resume on restart"). */
+  /** `worktree`: the tab's `--worktree <name>`, so a worktree session's transcript counts too (CONTRACT.md "Launch options"). */
+  resumable: (a: { sessionId: string; cwd: string; worktree?: string | null }) => invoke<boolean>("session_resumable", a),
+  /** One session's main thread and subagent runs with their models and tokens; read on demand, off the main thread. */
+  breakdown: (sessionId: string) => invoke<SessionBreakdown>("session_breakdown", { sessionId }),
 };
 
 /** search_index_refresh and usage_refresh result (CONTRACT.md "Session search", "Usage"). `bytes` is the index size on disk. */
@@ -277,6 +354,10 @@ export type UsageDay = {
   /** Project path ("" when unknown) as sessions_list resolves it. */
   projects: Record<string, UsageBucket>;
   models: Record<string, UsageBucket>;
+  /** The part of `total` that subagents did. */
+  subagents: UsageBucket;
+  /** The part of `models` that subagents did; models without subagent turns are absent. */
+  subagentModels: Record<string, UsageBucket>;
 };
 
 export const usage = {
@@ -316,6 +397,90 @@ export const mcp = {
   remove: (s: { scope: McpScope; project?: string; name: string }) => invoke<null>("mcp_remove", s),
   /** Plugin servers, claude.ai connectors and built-ins. Read only. */
   extras: () => invoke<McpExtras>("mcp_extras"),
+};
+
+/** A settings source of `enabledPlugins`, lowest precedence first: user < project < local < managed. */
+export type PluginSettingScope = "user" | "project" | "local" | "managed";
+/** `enabledPlugins[id]` per source; null when that source does not mention the id. */
+export type PluginStates = Record<PluginSettingScope, boolean | null>;
+export type PluginInstall = {
+  scope: string | null;
+  projectPath: string | null;
+  version: string | null;
+  installPath: string | null;
+  installedAt: string | null;
+  lastUpdated: string | null;
+};
+/** One contributed item; `path` is null for an inline definition. */
+export type PluginItem = { name: string; description: string | null; path: string | null };
+export type PluginContents = {
+  skills: PluginItem[];
+  commands: PluginItem[];
+  agents: PluginItem[];
+  /** Hook event names. */
+  hooks: string[];
+  mcpServers: string[];
+  lspServers: string[];
+  outputStyles: PluginItem[];
+  workflows: PluginItem[];
+  themes: PluginItem[];
+  monitors: string[];
+  bin: string[];
+};
+/** One installed plugin (CONTRACT.md "Plugins"). */
+export type Plugin = {
+  /** "<name>@<marketplace>", the key in installed_plugins.json and enabledPlugins. */
+  id: string;
+  name: string;
+  marketplace: string | null;
+  /** Components run as /<namespace>:<item>. */
+  namespace: string;
+  displayName: string | null;
+  version: string | null;
+  installPath: string | null;
+  /** Install scope of the install shown ("user", "project", "local"). */
+  scope: string | null;
+  projectPath: string | null;
+  installs: PluginInstall[];
+  description: string | null;
+  author: string | null;
+  homepage: string | null;
+  license: string | null;
+  manifestPath: string | null;
+  manifestSource: "plugin" | "marketplace" | "none";
+  defaultEnabled: boolean;
+  enabled: boolean;
+  /** The source that decides `enabled`; null when the default applies. */
+  enabledBy: PluginSettingScope | null;
+  states: PluginStates;
+  contents: PluginContents;
+  notes: string[];
+};
+export type MissingPlugin = { id: string; name: string; marketplace: string | null; states: PluginStates };
+export type PluginMarketplace = {
+  name: string;
+  sourceType: string | null;
+  source: string | null;
+  installLocation: string | null;
+  lastUpdated: string | null;
+  autoUpdate: boolean | null;
+  declaredIn: PluginSettingScope[];
+  /** False when only declared in settings (not fetched yet). */
+  known: boolean;
+  installed: number;
+};
+export type PluginsReport = {
+  plugins: Plugin[];
+  missing: MissingPlugin[];
+  marketplaces: PluginMarketplace[];
+  installedFile: string;
+  settings: { user: string; project: string | null; local: string | null; managed: string };
+  notes: string[];
+};
+
+export const plugins = {
+  /** Installed plugins, what they add and their enabled state. `project` adds its settings files. Read only. */
+  list: (project?: string) => invoke<PluginsReport>("plugins_list", project ? { project } : {}),
 };
 
 /** One probe result (CONTRACT.md "MCP health"). */
@@ -403,8 +568,9 @@ export type TabActivity = {
   sessionId: string;
   status: "busy" | "waiting" | "idle";
   /**
-   * Why it waits, when known: "permission prompt", "input needed", "sandbox request", "worker request",
-   * "dialog open", or "turn finished" for the idle-after-busy rule.
+   * Why it waits, when known. Hook-driven tabs: "permission to use <tool>", or the message of Claude Code's
+   * notification ("Claude needs your permission to use Bash"). Polled tabs: "permission prompt", "input needed",
+   * "sandbox request", "worker request", "dialog open". Both: "turn finished" for the idle-after-busy rule.
    */
   waitingFor: string | null;
   /** Epoch ms. */
@@ -413,8 +579,48 @@ export type TabActivity = {
   context: { tokens: number; model: string | null } | null;
 };
 
+/** Which source drives a live pty's tab status (hook_events_status, dev driver). */
+export type HookTabSource = {
+  tabKey: string | null;
+  pid: number;
+  /** "hooks" once the tab's Claude delivered a hook event, else "poll". */
+  source: "hooks" | "poll";
+  events: number;
+  lastEvent: string | null;
+  /** Epoch ms the last event was drained; 0 when none. */
+  lastEventAt: number;
+  sessionId: string | null;
+  status: "busy" | "waiting" | "idle" | null;
+  waitingFor: string | null;
+};
+
+/** A file-watching area (CONTRACT.md "File watching"). */
+export type WatchArea = "user" | "mcp" | "sessions" | "memory" | "project" | "projects";
+export const WATCH_AREAS: readonly WatchArea[] = ["user", "mcp", "sessions", "memory", "project", "projects"];
+
+export type WatchFailure = { path: string; reason: string; areas: WatchArea[] };
+export type WatchStatus = { running: boolean; watched: number; failures: WatchFailure[] };
+
+export const watch = {
+  /** Apply the watch set (enabled false switches watching off); resolves to the status after it. */
+  configure: (a: { enabled: boolean; project: string | null; roots: string[] }) => invoke<WatchStatus>("watch_configure", a),
+  status: () => invoke<WatchStatus>("watch_status"),
+  /** `watch:changed`: the areas whose files changed (names only, at most one report per area per 500 ms, sessions and mcp 2 s). */
+  onChanged: (cb: (areas: string[]) => void): Promise<UnlistenFn> =>
+    listen<{ areas: string[] }>("watch:changed", (ev) => cb(Array.isArray(ev.payload?.areas) ? ev.payload.areas : [])),
+  /** `watch:status`: the status whenever it changes (a failure at runtime, a resync clearing one). */
+  onStatus: (cb: (s: WatchStatus) => void): Promise<UnlistenFn> => listen<WatchStatus>("watch:status", (ev) => ev.payload && cb(ev.payload)),
+};
+
+export const hookEvents = {
+  /** The `--settings` file Claude tabs get, and the spool; null when the hook files could not be written. */
+  info: () => invoke<{ settingsPath: string | null; spool: string | null }>("hook_events_info"),
+  /** Per live pty: hooks or poll, and its last event. */
+  status: () => invoke<HookTabSource[]>("hook_events_status"),
+};
+
 export const activity = {
-  /** Fires with every matched tab whenever status, waitingFor, tokens or membership changed (polled every second). */
+  /** Fires with every Claude tab whenever status, waitingFor, tokens or membership changed (hook events, else polled every second). */
   onChange: (cb: (list: TabActivity[]) => void): Promise<UnlistenFn> =>
     listen<TabActivity[]>("tabs:activity", (ev) => cb(ev.payload)),
   /** Desktop notification (omarchy-notification-send, else notify-send); false when neither exists. */

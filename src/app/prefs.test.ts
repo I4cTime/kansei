@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PREFS, sanitizeBoard, sanitizePrefs } from "./prefs";
+import { DEFAULT_PREFS, defaultWorkspaceRoot, sanitizeBoard, sanitizePrefs } from "./prefs";
 
 describe("sanitizePrefs theme keys", () => {
   it("defaults the new keys", () => {
@@ -75,6 +75,44 @@ describe("sanitizePrefs tab status keys", () => {
   });
 });
 
+describe("sanitizePrefs resumeOnRestart", () => {
+  it("defaults to on and keeps only booleans", () => {
+    expect(DEFAULT_PREFS.resumeOnRestart).toBe(true);
+    expect(sanitizePrefs({}).resumeOnRestart).toBe(true);
+    expect(sanitizePrefs({ resumeOnRestart: false }).resumeOnRestart).toBe(false);
+    expect(sanitizePrefs({ resumeOnRestart: "no" }).resumeOnRestart).toBe(true);
+  });
+});
+
+describe("sanitizePrefs hookEvents", () => {
+  it("defaults to on and keeps only booleans", () => {
+    expect(DEFAULT_PREFS.hookEvents).toBe(true);
+    expect(sanitizePrefs({}).hookEvents).toBe(true);
+    expect(sanitizePrefs({ hookEvents: false }).hookEvents).toBe(false);
+    expect(sanitizePrefs({ hookEvents: 0 }).hookEvents).toBe(true);
+  });
+});
+
+describe("sanitizePrefs watchFiles", () => {
+  it("defaults to on and keeps only booleans", () => {
+    expect(DEFAULT_PREFS.watchFiles).toBe(true);
+    expect(sanitizePrefs({}).watchFiles).toBe(true);
+    expect(sanitizePrefs({ watchFiles: false }).watchFiles).toBe(false);
+    expect(sanitizePrefs({ watchFiles: "no" }).watchFiles).toBe(true);
+  });
+});
+
+describe("sanitizePrefs launchMemory", () => {
+  it("defaults to empty and keeps valid entries only", () => {
+    expect(DEFAULT_PREFS.launchMemory).toEqual([]);
+    expect(sanitizePrefs({}).launchMemory).toEqual([]);
+    expect(sanitizePrefs({ launchMemory: "x" }).launchMemory).toEqual([]);
+    const kept = sanitizePrefs({ launchMemory: [{ folder: "/p/a/", form: { model: "opus" } }, { folder: "rel", form: { model: "opus" } }] }).launchMemory;
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ folder: "/p/a", form: { model: "opus", permissionMode: "" } });
+  });
+});
+
 describe("sanitizePrefs paletteRecent", () => {
   it("defaults to empty, keeps strings in order without duplicates, caps at 8", () => {
     expect(DEFAULT_PREFS.paletteRecent).toEqual([]);
@@ -119,5 +157,15 @@ describe("sanitizePrefs scratchpad", () => {
     expect(sanitizePrefs({ scratchHeight: 99999 }).scratchHeight).toBe(4000);
     expect(sanitizePrefs({ scratchHeight: "300" }).scratchHeight).toBe(220);
     expect(sanitizePrefs({ scratchHeight: Number.POSITIVE_INFINITY }).scratchHeight).toBe(220);
+  });
+});
+
+describe("defaultWorkspaceRoot", () => {
+  it("is <home>/Develop for the normal data dir", () => {
+    expect(defaultWorkspaceRoot({ home: "/home/me", appDataOverride: false })).toBe("/home/me/Develop");
+  });
+
+  it("is none when the data dir comes from KANSEI_DATA_DIR", () => {
+    expect(defaultWorkspaceRoot({ home: "/home/me", appDataOverride: true })).toBeNull();
   });
 });

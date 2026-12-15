@@ -1,8 +1,8 @@
 // Tab status and context gauge (CONTRACT.md "Tab status and context gauge").
 //
 // The backend emits `tabs:activity` with what each tab's Claude session is
-// doing (busy / waiting / idle from ~/.claude/sessions and `claude agents`)
-// and its context size. This module adds the idle-after-busy rule: a session
+// doing (busy / waiting / idle from Claude Code hook events, else polled from
+// ~/.claude/sessions and `claude agents`) and its context size. This module adds the idle-after-busy rule: a session
 // that goes from busy to idle shows as waiting ("turn finished") until its tab
 // gets keyboard input or is in view while the window has focus: the active tab,
 // or the split's right tab while its pane has focus (split.ts). It also raises a
@@ -13,9 +13,11 @@
 import { atom } from "jotai";
 import { activity, pty, type TabActivity } from "../lib/ipc";
 import { prefsAtom } from "./prefs";
-import { store } from "./store";
+import { store, toastError } from "./store";
+import { streaks } from "./streaks";
 import { activeKeyAtom, getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { effectiveRight, focusedPaneAtom, splitAtom } from "./split";
+import { sessionUpdates } from "./resume";
 
 export type { TabActivity } from "../lib/ipc";
 
@@ -187,12 +189,20 @@ function publish() {
     const tab = tabByPid(pid);
     if (!tab) continue;
     const reason = next[pid].waitingFor;
-    activity.notify({ title: tab.title, body: reason ? capitalize(reason) : "Waiting for you" }).catch(() => {});
+    // No notification daemon (or it failed): say so once per failure streak.
+    activity.notify({ title: tab.title, body: reason ? capitalize(reason) : "Waiting for you" }).then(
+      () => streaks.ok("notify"),
+      (e) => {
+        if (streaks.fail("notify")) toastError(e, "Could not show the waiting notification");
+      },
+    );
   }
 }
 
 function onList(list: TabActivity[]) {
   raw = list;
+  // Each tab remembers its newest session id (tabs.json, resume on restart).
+  for (const [key, sessionId] of sessionUpdates(store.get(tabsAtom), list)) updateTab(key, { sessionId });
   for (const a of list) if (a.context && a.context.tokens > STANDARD_WINDOW) extendedSessions.add(a.sessionId);
   stepTracks(tracks, list, inView);
   publish();

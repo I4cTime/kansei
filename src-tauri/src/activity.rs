@@ -1,8 +1,9 @@
 //! Tab status and context gauge (CONTRACT.md "Tab status and context gauge").
 //!
-//! A 1 s poll thread matches Claude Code sessions to the tabs' pty pids and
-//! emits `tabs:activity` with one `TabActivity` per matched tab whenever the
-//! list changed (status, waitingFor, tokens or membership).
+//! One thread emits `tabs:activity` with one `TabActivity` per Claude tab
+//! whenever the list changed (status, waitingFor, tokens or membership). A tab
+//! whose Claude delivered a hook event (`hook_events.rs`, drained every
+//! 250 ms) is driven by its events; every other tab by the 1 s poll below:
 //!
 //! - `~/.claude/sessions/<pid>.json` gives `busy` / `idle`. The session pid is
 //!   a descendant of the tab's pty child, so `/proc/<pid>/stat` parents are
@@ -32,6 +33,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// How often the session files are polled.
 const POLL: Duration = Duration::from_secs(1);
+/// How often the hook spool is drained.
+const TICK: Duration = Duration::from_millis(250);
 /// Minimum gap between two `claude agents` runs.
 const AGENTS_EVERY: Duration = Duration::from_secs(4);
 /// A `claude agents` run is killed after this.
@@ -217,11 +220,11 @@ fn usage_from_file(path: &Path, len: u64, prev_len: Option<u64>) -> Option<Conte
 }
 
 #[derive(Default)]
-struct Transcript {
+pub(crate) struct Transcript {
     path: Option<PathBuf>,
     last_search: Option<Instant>,
     size: Option<u64>,
-    context: Option<Context>,
+    pub(crate) context: Option<Context>,
 }
 
 /// `<projects>/<encoded cwd>/<id>.jsonl` when it exists.
@@ -243,6 +246,25 @@ fn search_transcript(projects: &Path, id: &str) -> Option<PathBuf> {
 }
 
 impl Transcript {
+    /// `refresh` with a known path (a hook payload's `transcript_path`): used
+    /// first when given, else the usual guess and search.
+    pub(crate) fn refresh_with(
+        &mut self,
+        projects: &Path,
+        path: Option<&Path>,
+        cwd: Option<&str>,
+        id: &str,
+    ) {
+        if let Some(p) = path
+            && self.path.as_deref() != Some(p)
+            && p.is_file()
+        {
+            self.path = Some(p.to_path_buf());
+            self.size = None;
+        }
+        self.refresh(projects, cwd, id);
+    }
+
     /// Locate the file and, when its size changed, re-read the usage.
     fn refresh(&mut self, projects: &Path, cwd: Option<&str>, id: &str) {
         let meta = self.path.as_deref().and_then(|p| fs::metadata(p).ok());
@@ -653,7 +675,23 @@ fn changed(a: &[TabActivity], b: &[TabActivity]) -> bool {
     a.len() != b.len() || a.iter().zip(b).any(|(x, y)| key(x) != key(y))
 }
 
-/// Start the poll thread; emits `tabs:activity` with `TabActivity[]`.
+/// Merge the polled list (minus tabs now driven by hook events) with the
+/// hook-driven list, ordered by pid.
+fn merge(polled: &[TabActivity], hooked: Vec<TabActivity>) -> Vec<TabActivity> {
+    let driven: HashSet<u32> = hooked.iter().map(|a| a.pid).collect();
+    let mut out: Vec<TabActivity> = polled
+        .iter()
+        .filter(|a| !driven.contains(&a.pid))
+        .cloned()
+        .chain(hooked)
+        .collect();
+    out.sort_by_key(|a| a.pid);
+    out
+}
+
+/// Start the activity thread; emits `tabs:activity` with `TabActivity[]`.
+/// Every `TICK` it drains the hook spool (`hook_events`); every `POLL` it
+/// polls the session files for the tabs no hook event drives.
 pub fn start(app: &AppHandle) {
     let Ok(claude) = crate::files::claude_dir() else {
         return;
@@ -669,13 +707,34 @@ pub fn start(app: &AppHandle) {
             );
             let mut runner = AgentsRunner::new();
             let mut last: Vec<TabActivity> = Vec::new();
+            let mut polled: Vec<TabActivity> = Vec::new();
+            let mut last_poll: Option<Instant> = None;
             loop {
-                thread::sleep(POLL);
-                let tabs = app.state::<crate::pty::PtyState>().live_pids();
-                let now = poller.poll(&tabs, &mut |busy| {
-                    runner.tick(busy);
-                    runner.snapshot()
-                });
+                thread::sleep(TICK);
+                let live = app.state::<crate::pty::PtyState>().live_tabs();
+                let hooks = app.state::<crate::hook_events::HookEvents>();
+                hooks.sync(&live);
+                let events = hooks.drain();
+                let poll_due = last_poll.is_none_or(|t| t.elapsed() >= POLL);
+                if poll_due {
+                    last_poll = Some(Instant::now());
+                    let driven = hooks.driven_pids(&live);
+                    let tabs: HashSet<u32> = live
+                        .iter()
+                        .map(|(pid, _)| *pid)
+                        .filter(|pid| !driven.contains(pid))
+                        .collect();
+                    polled = poller.poll(&tabs, &mut |busy| {
+                        runner.tick(busy);
+                        runner.snapshot()
+                    });
+                }
+                // Hook tabs are rebuilt on events, and on every poll tick
+                // (membership, and the transcript settle window).
+                if !events && !poll_due {
+                    continue;
+                }
+                let now = merge(&polled, hooks.activities(&live));
                 if !changed(&last, &now) {
                     continue;
                 }
@@ -1254,6 +1313,27 @@ mod tests {
             assert!(json.get(key).is_some(), "missing {key}");
         }
         assert_eq!(json["context"]["tokens"], 5);
+    }
+
+    #[test]
+    fn merge_prefers_hook_driven_entries() {
+        let a = |pid, status: &str| TabActivity {
+            pid,
+            session_id: S1.into(),
+            status: status.into(),
+            waiting_for: None,
+            status_updated_at: 0,
+            context: None,
+        };
+        let polled = vec![a(10, "idle"), a(30, "busy")];
+        let got = merge(&polled, vec![a(30, "waiting"), a(20, "busy")]);
+        assert_eq!(
+            got.iter()
+                .map(|x| (x.pid, x.status.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(10, "idle"), (20, "busy"), (30, "waiting")]
+        );
+        assert_eq!(merge(&polled, vec![]), polled);
     }
 
     #[test]

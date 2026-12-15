@@ -99,6 +99,11 @@ export function modelTurns(day: UsageDay | undefined): { model: string; turns: n
     .sort((a, b) => b.turns - a.turns || a.model.localeCompare(b.model));
 }
 
+/** The loaded days among `dates` (days without usage are absent), in the order given. */
+export function daysIn(usage: Map<Ymd, UsageDay>, dates: Ymd[]): UsageDay[] {
+  return dates.map((d) => usage.get(d)).filter((u): u is UsageDay => !!u && u.total.turns > 0);
+}
+
 /**
  * The strip's days for a visible range: USAGE_STRIP_DAYS days ending today
  * when the range reaches today, else ending on the range's last day.
@@ -157,7 +162,7 @@ function flush() {
   if (!req) return;
   // One load at a time: a load asked for while one runs waits for it.
   const p = chain.then(() => run(req.from, req.to));
-  chain = p.catch(() => {});
+  chain = p.catch(() => {}); // the chain only orders loads; the error reaches the waiters below
   p.then(
     (r) => ws.forEach((w) => w.resolve(r)),
     (e) => ws.forEach((w) => w.reject(e)),
@@ -176,6 +181,11 @@ export function loadUsage(from: Ymd, to: Ymd, debounceMs = USAGE_DEBOUNCE_MS): P
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(flush, Math.max(0, debounceMs));
   });
+}
+
+/** Epoch ms the last usage load finished; null before the first. */
+export function usageLoadedAt(): number | null {
+  return lastLoad?.at ?? null;
 }
 
 /** True when no load covering `day` finished in the last `maxAgeMs`. */

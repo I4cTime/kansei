@@ -65,7 +65,7 @@ before you install it:
   [Board](#board). Until then the Board shows a setup card and the Calendar
   plans days without tasks.
 - **Everything else is generic Claude Code tooling**: Projects, Sessions,
-  Memory, Rules, MCPs, Agents, Skills, Workflows, Hooks, Settings, Themes and
+  Memory, Rules, MCPs, Agents, Skills, Plugins, Workflows, Hooks, Settings, Themes and
   the terminal tabs work on any machine with Claude Code, and they edit the
   real files under `~/.claude` and `~/.claude.json`. Kansei never touches
   `~/.claude/.credentials.json`.
@@ -136,12 +136,12 @@ pnpm tauri dev   # or ./run-dev.sh, see Run below
 
 ## Panels
 
-The sidebar has twelve panels. The first ten have Ctrl+Shift+1..9 and 0
+The sidebar has thirteen panels. Ten of them have Ctrl+Shift+1..9 and 0
 shortcuts (see [Keyboard](#keyboard)).
 
 - **Projects**: every project under your workspace roots as a tree; open one
-  as a Claude tab, open it with related projects, describe and link them. See
-  [Projects and workspaces](#projects-and-workspaces).
+  as a Claude tab, open it with related projects, describe and link them, or
+  see its session context. See [Projects and workspaces](#projects-and-workspaces).
 - **Board**: a GitHub Project you connect (epics, tasks, lanes, dates), read
   and edited through `gh`. See [Board](#board).
 - **Calendar**: a weekly rhythm, per-day notes and the board's scheduled
@@ -151,6 +151,9 @@ shortcuts (see [Keyboard](#keyboard)).
   text of every transcript (your prompts and Claude's replies, subagents
   included) through a small index in the app data dir, with highlighted
   snippets; the command palette shows those hits too when few commands match.
+  The chevron on a row opens which models did the work in that session: the
+  main thread and each subagent run (agent type, description, model, tokens,
+  tool uses) and the share of output tokens each side wrote.
 - **Memory**: the `CLAUDE.md` files and the per-project memory folders under
   `~/.claude/projects`. The List / Graph switch in the header shows every
   memory note of every folder as a node graph of the `[[links]]` between
@@ -171,19 +174,52 @@ shortcuts (see [Keyboard](#keyboard)).
 - **Agents**: subagent definitions in `~/.claude/agents` and the project's
   `.claude/agents`.
 - **Skills**: skills in `~/.claude/skills` and the project's `.claude/skills`.
+- **Plugins**: the installed Claude Code plugins, grouped by marketplace, with
+  a search box. Each shows what it adds to a session (skills, commands,
+  agents, hook events, MCP and LSP servers, output styles and more; its
+  files open read only) and an enabled switch that writes `enabledPlugins` in
+  `~/.claude/settings.json`, or in the project's `.claude/settings.json` or
+  `.claude/settings.local.json`, with a warning when another settings file
+  overrides it. Kansei never installs, updates or removes a plugin: it shows
+  the `claude plugin` command to copy. A read-only Marketplaces list shows
+  where they come from. A running session picks up a change after
+  `/reload-plugins` or at its next start.
 - **Workflows**: the workflow scripts in `~/.claude/workflows`.
 - **Hooks**: the hooks in the user `settings.json` or the project's
   `.claude/settings.json`.
 - **Settings**: Claude Code's settings files (and a project's `CLAUDE.md`
-  files), plus Kansei's own preferences (Appearance, This app).
+  files), plus Kansei's own preferences (Appearance, This app). The
+  Permissions tab edits the allow, ask and deny rules and the default mode of
+  the user, project or project local `settings.json`, checks each new rule
+  against Claude Code's syntax, and its Effective view lists every rule from
+  every scope in the order Claude Code checks them (deny, ask, allow), with
+  where each comes from: the place to look when Claude asks more, or less,
+  than expected.
 
-Rules, Agents, Skills, MCPs, Hooks and Settings have a User / Project scope
+Rules, Agents, Skills, Plugins, MCPs, Hooks and Settings have a User / Project scope
 switch; Project means the folder of the active tab.
+
+**Live reload**: the panels follow the files they show. One inotify watcher
+in the Rust core looks at `~/.claude` (settings, agents, skills, rules,
+workflows, the plugin lists, transcripts, live sessions, memory),
+`~/.claude.json`, the active tab's project files and the top two levels of
+each workspace root, and tells the open panel which kind of file changed;
+the panel reloads quietly, keeping your search, selection, open rows and
+scroll position. It never reloads an editor or a form with unsaved changes
+(that waits until you save or revert), and never watches Kansei's own data
+dir, project source trees or `node_modules`. Projects and Sessions still
+refresh once a minute for what a watch cannot see (a crashed session, deeper
+project folders, the "5 min ago" times). Turn it off in Settings, This app,
+"Watch files for changes": then Projects and Sessions refresh every 15 s and
+the rest on their Refresh button, as before. If the system's inotify limit
+refuses a folder, one toast says so and the panels that read it go back to
+their timers.
 
 **Command palette**: Ctrl+Shift+P opens a fuzzy palette over the terminal
 column: switch, open, close, restart or rename tabs, open any panel, open a
 project (or open it with its related projects), resume one of the 40 most
-recent sessions, start, review or finish board tasks, and switch themes. Type
+recent sessions, start, review or finish board tasks, show the active tab's
+session context, and switch themes. Type
 to filter, Up/Down to move, Enter to run, Esc to close; the commands you ran
 last come first. Ctrl+K stays with the shell.
 
@@ -219,9 +255,34 @@ processes by name, so an installed `kansei` keeps running. `./run-dev.sh stop`
 only stops it. `drive.py --shot` prefers the dev window (`target/debug/kansei`)
 when both are open.
 
+A dev instance on a scratch data dir (`KANSEI_DATA_DIR=/tmp/kansei-scratch
+./run-dev.sh`) starts with no projects: workspace roots default to
+`~/Develop` only for the normal data dir. To try the Projects panel or the
+calendar there, put a throwaway root in the scratch prefs first, for example
+`{"workspaceRoots": ["/tmp/kansei-scratch-root"]}` in
+`/tmp/kansei-scratch/prefs.json`.
+
 Claude tabs run `~/.local/bin/claude` when that file is executable (a launcher
 that can load MCP credentials before starting claude), otherwise `claude` from
 PATH; set Settings, This app, "Claude command" to use something else.
+
+**New tab with options**: the caret next to `+` (or Ctrl+Shift+N, the
+palette's "New tab with options", a Projects row's sliders icon) opens a small
+sheet for a Claude tab that starts on another model, in a permission mode
+(plan, accept edits, auto...), at an effort level, in its own git worktree, or
+with extra arguments. It starts in the active tab's folder ("Change..." picks
+another), remembers the last choice per folder, and the flags become the tab's
+own args, so a restart brings it back the same way. Tabs started with options
+show a small chip such as "opus plan" after the title. Enter starts, Esc closes.
+
+**Resume on restart**: tabs come back when Kansei starts (tabs.json), and a
+Claude tab comes back in its conversation: each tab remembers the newest
+session its Claude reported (it changes after `/clear`) and the restored tab
+runs `claude --resume <id>`, replacing the `--resume` of a tab opened from
+Sessions. A session with no transcript yet (no prompt was sent) starts fresh
+instead. Restarting a dead tab still runs a fresh Claude. Turn it off in
+Settings, This app, Tabs, "Resume conversations on restart"
+(`resumeOnRestart` in prefs.json).
 
 **Split**: two tabs side by side, to watch one agent while prompting another.
 Ctrl+Shift+\\ splits with the next tab in the rail (and unsplits), right click
@@ -232,6 +293,23 @@ clicking the right tab in the rail swaps the two panes. Drag the divider to
 resize (30 to 70 %), double click it for half and half. The right tab shows a
 columns icon in the rail, the focused pane an accent line on top, and the
 split is kept in tabs.json across restarts.
+
+**Links**: links in a terminal (the ones claude prints and plain URLs) open
+on click. Hovering one shows where it really goes in a strip at the bottom
+left of its pane: the full URL (long ones shortened in the middle, the host
+always whole), or for a file the path and what a click does; a link whose text
+is a URL on another host is marked "different from the text". Web and mail
+links go to the system handler. A file link to something Kansei edits (a
+memory note, a rule, a CLAUDE.md) opens in the editor sheet at its line
+(`#L12` or `:12`); any other file is shown in the file manager, as is any file
+link with Ctrl+click. Other schemes are refused with a toast.
+
+**Find**: Ctrl+Shift+F (or "Find in terminal" in the palette) opens a find
+bar at the top right of the focused terminal pane. It searches the scrollback
+as you type and highlights the matches with a "3 of 17" counter; Enter and
+Shift+Enter go to the next and previous match, the two toggles switch to
+case-sensitive and regular expression search, and Esc closes the bar and
+returns to the terminal. Each tab keeps its last query for the next time.
 
 **Scratchpad**: Ctrl+Shift+Space (or the pencil at the end of the tab rail,
 or "Open scratchpad" in the palette) opens a drawer above the terminal to
@@ -264,6 +342,10 @@ built-in Chrome server, below the editable ones.
 
 `KANSEI_DATA_DIR=/some/dir` runs an instance with its own tabs.json and
 prefs.json (useful for trying the release binary while a dev instance runs).
+Such an instance has no default workspace root: until its prefs.json sets
+`workspaceRoots`, it sees no projects and writes nothing into a workspace
+(no `PROJECTS.md`, `SCHEDULE.md` or `CLAUDE.md` import), so a scratch data
+dir cannot overwrite the files the real instance generates in `~/Develop`.
 
 ## Projects and workspaces
 
@@ -281,6 +363,23 @@ importing `@PROJECTS.md` (or appends the import once to an existing one), so
 every Claude session under the root knows the sibling projects. Related...
 also writes `permissions.additionalDirectories` in the project's
 `.claude/settings.json`, keeping entries added by hand.
+
+**Session context**: the scroll icon on a project row (or "Show session
+context" in the palette, for the active tab's folder) lists what a Claude
+session started there loads before your first message: the managed policy
+`CLAUDE.md`, `~/.claude/CLAUDE.md` and `~/.claude/rules`, every `CLAUDE.md`,
+`.claude/CLAUDE.md`, `.claude/rules` and `CLAUDE.local.md` from the top of the
+tree down to the folder, the files they `@import` (four hops deep), and the
+first 200 lines or 25 KB of the project's auto memory `MEMORY.md`. Largest
+first, each with a size bar, its kind, about how many tokens (characters / 4,
+an estimate) and lines, and which file imported it; the total at the top reads
+"about N tokens before your first message". Rules with a `paths:` frontmatter
+load on demand and are listed apart, outside the total; missing imports,
+repeats and cycles are listed as not loaded. Tool and MCP definitions, the
+skills list and the system prompt are not counted (Kansei cannot measure them
+from files). Click a file to open it in the editor (view only when it is
+outside the files Kansei edits); closing the editor comes back to the list.
+Read only.
 
 Git worktrees (a `.git` file pointing elsewhere) show a "worktree" chip, are
 marked "git worktree" in PROJECTS.md and do not list their monorepo apps.
@@ -370,9 +469,13 @@ for the last 14 days (today in the accent colour, hover a bar for its numbers,
 click it to pick that day), and a Usage block shows the picked day (today
 unless you opened or picked another): tokens in (fresh input plus cache writes
 and reads), tokens out, the cache hit share and the turn count, the five
-projects with the most tokens in, and the turns per model. Tokens only, no
-prices. The numbers come from the transcripts under `~/.claude/projects`
-(subagents count towards their session), indexed incrementally into
+projects with the most tokens in. A Models block below shows, for that day,
+the visible week or month or the last 14 days, each model's input, cache
+write, cache read and output tokens with its share of the total, and the
+headline "main N % / subagents M % of output": how much of the writing the
+main session did and how much its subagents did. Tokens only, no prices. The numbers come from the transcripts under `~/.claude/projects`
+(subagents count towards their session, and are kept apart for the split),
+indexed incrementally into
 `<appData>/usage/` with the activity dots' five-minute refresh or the block's
 Refresh button. The Today strip adds today's total (`· 31M tok`).
 
@@ -393,8 +496,17 @@ the title (accent = busy, warn with a ring = waiting for you, muted = idle,
 red = exited, hollow = starting; hover it for why it waits) and a 2 px bar
 under the title with how full the context window is (green below 70 %, amber
 to 90 %, red above; hover it for the tokens and the model). Status comes from
-`~/.claude/sessions` every second, plus `claude agents --json` every 4 s
-while a session is busy to tell a permission prompt or a question from work.
+Claude Code hooks: Kansei starts each Claude tab with `--settings
+~/.local/share/kansei/hooks/settings.json`, a file with only a `hooks` block
+(your `~/.claude/settings.json` is not changed and your own hooks still run).
+Its relay script copies each event (prompt sent, permission asked, tool done,
+turn finished) into `~/.local/share/kansei/hooks/events/`, which Kansei reads
+four times a second; the pty tells the script where with `KANSEI_EVENTS` and
+which tab with `KANSEI_TAB`. Answering a permission prompt with Enter or a
+number shows the tab busy again at once. A tab with its own `--settings`, an
+older Claude Code without these hooks, or the pref "Tab status from Claude
+Code hooks" turned off falls back to polling `~/.claude/sessions` every
+second, plus `claude agents --json` every 4 s while a session is busy.
 A session that finishes its turn shows as waiting until you type in its tab
 or look at it. The context is read from the end of the session transcript;
 the window is Settings, This app, "Context window" (200k by default), and a
@@ -431,14 +543,14 @@ other way round. Spec: `CONTRACT.md`, "Themes".
 
 ## Keyboard
 
-Ctrl+Shift+T new tab, Ctrl+Shift+W close, Ctrl+PageUp/PageDown switch,
-Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 jump to the first ten
-sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules,
-MCPs, Agents, Skills, Workflows), Ctrl+Shift+H opens Hooks and Ctrl+Shift+,
-Settings, Ctrl+Shift+P toggles the command palette (see
+Ctrl+Shift+T new tab, Ctrl+Shift+N new tab with options, Ctrl+Shift+W close, Ctrl+PageUp/PageDown switch,
+Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 open Projects, Board,
+Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills and Workflows,
+Ctrl+Shift+H opens Hooks and Ctrl+Shift+, Settings (Plugins has no key; use
+the palette), Ctrl+Shift+P toggles the command palette (see
 [Panels](#panels)), Ctrl+Shift+\\ toggles the split terminal and Ctrl+Shift+Space the
 prompt scratchpad (see [Run](#run); inside it Ctrl+Enter sends, Ctrl+Shift+Enter
-pastes, Ctrl+L clears, Esc returns to the terminal), Esc closes the editor sheet, the palette and the
+pastes, Ctrl+L clears, Esc returns to the terminal), Ctrl+Shift+F finds in the terminal (see [Run](#run); Enter and Shift+Enter step, Esc closes), Esc closes the editor sheet, the palette and the
 Projects, Board and Calendar sheets, Ctrl+S saves in the editor, Ctrl+Enter saves the Edit sheet,
 Ctrl+Shift+C / V copy and paste in the terminal.
 

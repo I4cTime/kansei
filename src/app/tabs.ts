@@ -1,12 +1,14 @@
 // Tab store API (atoms re-exported from tabState.ts) and persistence to
-// <appData>/tabs.json: { version: 1, active: number, tabs: { title, cwd, command, args }[],
-// split: { right: number | null, ratio } } (split.ts; right is an index into tabs).
+// <appData>/tabs.json: { version: 1, active: number, tabs: { title, cwd, command, args, sessionId? }[],
+// split: { right: number | null, ratio } } (split.ts; right is an index into tabs;
+// sessionId is the tab's newest Claude session, resumed on restore, see resume.ts).
 // Claude tabs keep command "claude" there (never the resolved path), so a later
 // prefs.claudeCommand change applies to restored tabs too.
 import { open } from "@tauri-apps/plugin-dialog";
 import { files, pty } from "../lib/ipc";
 import { markTabSeen } from "./activity";
 import { CLAUDE, prefsAtom } from "./prefs";
+import { parseTabEntry, tabEntry, type TabEntry } from "./resume";
 import { basename, debounce, getPaths, joinPath, store, toastError, uuid } from "./store";
 import { activeKeyAtom, getTab, renameRequestAtom, tabsAtom, tabsRestoredAtom, updateTab, type Tab } from "./tabState";
 import { disposeTerminal, restartTerminal } from "./terminals";
@@ -15,7 +17,14 @@ import { afterClose, nextActiveAfterClose, setActiveKey, splitAtom, splitFromFil
 export { CLAUDE } from "./prefs";
 export { activeKeyAtom, activeTabAtom, renameRequestAtom, tabsAtom, tabsRestoredAtom, getTab, type Tab, type TabStatus } from "./tabState";
 
-export type TabSpec = { cwd: string; command?: string; args?: string[]; title?: string };
+export type TabSpec = {
+  cwd: string;
+  command?: string;
+  args?: string[];
+  title?: string;
+  /** Restore only: the remembered Claude session, resumed on the first spawn when it still has a transcript. */
+  sessionId?: string | null;
+};
 
 let homeDir: string | null = null;
 
@@ -50,6 +59,8 @@ function makeTab(spec: TabSpec): Tab {
     exitCode: null,
     error: null,
     pid: null,
+    sessionId: spec.sessionId ?? null,
+    resumeSession: spec.sessionId ?? null,
   };
 }
 
@@ -87,7 +98,7 @@ export function closeTab(key: string) {
   const idx = tabs.findIndex((t) => t.key === key);
   if (idx < 0) return;
   const tab = tabs[idx];
-  if (tab.id) pty.kill(tab.id).catch(() => {});
+  if (tab.id) pty.kill(tab.id).catch(() => {}); // a pty that already exited needs no kill
   const rest = tabs.filter((t) => t.key !== key);
   const split = afterClose(store.get(splitAtom), key);
   if (store.get(activeKeyAtom) === key) {
@@ -139,7 +150,7 @@ export function cycleTab(delta: number) {
   setActiveKey(next.key);
 }
 
-/** Re-spawn a dead tab in the same cwd, keeping its scrollback. */
+/** Re-spawn a dead tab in the same cwd, keeping its scrollback. Runs the tab's own args: no resume (resume.ts). */
 export function restartTab(key: string) {
   restartTerminal(key);
 }
@@ -150,7 +161,7 @@ export function restartTab(key: string) {
 type TabsFile = {
   version: 1;
   active: number;
-  tabs: { title: string; cwd: string; command: string; args: string[] }[];
+  tabs: TabEntry[];
   /** Missing in files written before the split terminal; parsed by splitFromFile. */
   split?: SplitFile;
 };
@@ -164,7 +175,7 @@ function serialize(): string {
   const file: TabsFile = {
     version: 1,
     active,
-    tabs: tabs.map((t) => ({ title: t.title, cwd: t.cwd, command: t.command, args: t.args })),
+    tabs: tabs.map(tabEntry),
     split: splitToFile(store.get(splitAtom), tabs.map((t) => t.key), store.get(activeKeyAtom)),
   };
   return JSON.stringify(file, null, 2) + "\n";
@@ -173,14 +184,7 @@ function serialize(): string {
 function parseTabsFile(text: string): TabsFile | null {
   const raw = JSON.parse(text) as Partial<TabsFile>;
   if (!raw || !Array.isArray(raw.tabs)) return null;
-  const tabs = raw.tabs
-    .filter((t) => t && typeof t.cwd === "string" && typeof t.command === "string")
-    .map((t) => ({
-      title: typeof t.title === "string" ? t.title : "",
-      cwd: t.cwd,
-      command: t.command,
-      args: Array.isArray(t.args) ? t.args.filter((a): a is string => typeof a === "string") : [],
-    }));
+  const tabs = (raw.tabs as unknown[]).map(parseTabEntry).filter((t): t is TabEntry => t !== null);
   return { version: 1, active: typeof raw.active === "number" ? raw.active : 0, tabs, split: raw.split };
 }
 
@@ -203,7 +207,7 @@ export async function restoreTabs(): Promise<void> {
       }
     }
     if (!file) file = { version: 1, active: 0, tabs: [{ title: "", cwd: paths.home, command: CLAUDE, args: [] }] };
-    const tabs = file.tabs.map((t) => makeTab({ cwd: t.cwd, command: t.command, args: t.args, title: t.title }));
+    const tabs = file.tabs.map((t) => makeTab({ cwd: t.cwd, command: t.command, args: t.args, title: t.title, sessionId: t.sessionId }));
     store.set(tabsAtom, tabs);
     const activeIndex = Math.min(Math.max(0, file.active), tabs.length - 1);
     const active = tabs[activeIndex];
@@ -228,6 +232,7 @@ export async function restoreTabs(): Promise<void> {
   store.sub(splitAtom, persist);
   // First launch: write the default tab so the file exists.
   files.exists(target).then((ok) => {
+    // A failed first write is harmless: the next change persists (and reports a failure).
     if (!ok) files.writeText(target, lastWritten).catch(() => {});
   });
 }

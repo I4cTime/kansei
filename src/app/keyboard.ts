@@ -8,11 +8,16 @@ import { closeActiveTab, cycleTab, newTabWithPicker } from "./tabs";
 import { togglePalette } from "./palette";
 import { toggleSplit } from "./split";
 import { toggleScratch } from "./scratchState";
+import { openLaunchSheet } from "./LaunchSheet";
+import { openFind } from "./findState";
 
 function run(a: ShortcutAction) {
   switch (a.type) {
     case "newTab":
       void newTabWithPicker();
+      return;
+    case "newTabWithOptions":
+      void openLaunchSheet();
       return;
     case "closeTab":
       closeActiveTab();
@@ -26,11 +31,6 @@ function run(a: ShortcutAction) {
     case "toggleSidebar":
       setPrefs({ sidebarCollapsed: !store.get(prefsAtom).sidebarCollapsed });
       return;
-    case "section": {
-      const panel = PANELS[a.index];
-      if (panel) setPrefs({ sidebarSection: panel.id, sidebarCollapsed: false });
-      return;
-    }
     case "panel":
       if (PANELS.some((p) => p.id === a.id)) setPrefs({ sidebarSection: a.id, sidebarCollapsed: false });
       return;
@@ -42,6 +42,9 @@ function run(a: ShortcutAction) {
       return;
     case "toggleScratch":
       toggleScratch();
+      return;
+    case "find":
+      openFind();
       return;
   }
 }
@@ -67,7 +70,7 @@ export function installShortcuts(): () => void {
     if (!action) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.repeat && (action.type === "newTab" || action.type === "closeTab" || action.type === "palette" || action.type === "toggleSplit" || action.type === "toggleScratch")) return;
+    if (e.repeat && (action.type === "newTab" || action.type === "newTabWithOptions" || action.type === "closeTab" || action.type === "palette" || action.type === "toggleSplit" || action.type === "toggleScratch" || action.type === "find")) return;
     run(action);
   };
   window.addEventListener("keydown", onKey, true);

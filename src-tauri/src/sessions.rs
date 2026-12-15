@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -344,6 +344,93 @@ pub async fn sessions_list() -> Result<Vec<Session>, String> {
     blocking(list_all).await
 }
 
+/// True when `<projects>/<encoded cwd>/<id>.jsonl` is a non-empty file, for
+/// the cwd as given or its canonical form. Only the tab folder's project dir
+/// counts: that is where `claude --resume <id>` started in that folder looks.
+/// A malformed id or a relative cwd is never resumable.
+pub fn transcript_resumable(projects: &Path, cwd: &str, id: &str) -> bool {
+    if !looks_like_uuid(id) || !Path::new(cwd).is_absolute() {
+        return false;
+    }
+    let mut dirs = vec![crate::memory::encode(cwd.trim_end_matches('/'))];
+    if let Ok(real) = fs::canonicalize(cwd) {
+        let real = crate::memory::encode(&real.to_string_lossy());
+        if !dirs.contains(&real) {
+            dirs.push(real);
+        }
+    }
+    let name = format!("{id}.jsonl");
+    dirs.iter().any(|d| {
+        fs::metadata(projects.join(d).join(&name)).is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
+}
+
+/// A worktree name Kansei passes to `claude --worktree <name>` (CONTRACT.md
+/// "Launch options"): 1 to 64 of `A-Z a-z 0-9 . _ -`, not starting with `.`
+/// or `-`. Such a name is the folder name under `.claude/worktrees/` as is.
+pub fn valid_worktree_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Where `claude --worktree <name>` started in `cwd` puts its worktree:
+/// `<root>/.claude/worktrees/<name>`, where root is the nearest folder at or
+/// above `cwd` with a `.git` entry (a directory, or the `gitdir:` file of a
+/// linked worktree). None for an invalid name, a relative cwd or no repository.
+pub fn worktree_dir(cwd: &Path, name: &str) -> Option<PathBuf> {
+    if !valid_worktree_name(name) || !cwd.is_absolute() {
+        return None;
+    }
+    cwd.ancestors()
+        .find(|a| fs::symlink_metadata(a.join(".git")).is_ok())
+        .map(|root| root.join(".claude").join("worktrees").join(name))
+}
+
+/// `transcript_resumable` for the tab's cwd, then, for a tab started with
+/// `--worktree <name>`, for the worktree folder: Claude Code records a
+/// worktree session under the worktree's own project dir, and
+/// `claude --worktree <name> --resume <id>` run from the checkout finds it.
+pub fn transcript_resumable_in(
+    projects: &Path,
+    cwd: &str,
+    worktree: Option<&str>,
+    id: &str,
+) -> bool {
+    if transcript_resumable(projects, cwd, id) {
+        return true;
+    }
+    worktree
+        .and_then(|name| worktree_dir(Path::new(cwd), name))
+        .is_some_and(|dir| transcript_resumable(projects, &dir.to_string_lossy(), id))
+}
+
+/// Whether a tab restored in `cwd` can resume `session_id` (CONTRACT.md
+/// "Resume on restart"): its transcript exists in the folder's project dir, or
+/// in the project dir of the tab's `--worktree <name>` when `worktree` is
+/// given (CONTRACT.md "Launch options"), and is not empty.
+#[tauri::command]
+pub async fn session_resumable(
+    session_id: String,
+    cwd: String,
+    worktree: Option<String>,
+) -> Result<bool, String> {
+    blocking(move || {
+        let projects = claude_dir()?.join("projects");
+        Ok(transcript_resumable_in(
+            &projects,
+            &cwd,
+            worktree.as_deref(),
+            &session_id,
+        ))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +624,113 @@ mod tests {
             assert!(json.get(key).is_some(), "missing {key}");
         }
         assert!(json["live"].is_null());
+    }
+
+    #[test]
+    fn resumable_needs_a_non_empty_transcript_in_the_cwd_project_dir() {
+        let r = roots();
+        transcript(&r, "-work-proj", A, 10);
+        transcript(&r, "-work-proj", B, 0);
+        transcript(&r, "-elsewhere", C, 10);
+        assert!(transcript_resumable(&r.projects, "/work/proj", A));
+        assert!(transcript_resumable(&r.projects, "/work/proj/", A));
+        // Empty file: a session that never got a prompt.
+        assert!(!transcript_resumable(&r.projects, "/work/proj", B));
+        // Missing, or only under another folder's project dir.
+        assert!(!transcript_resumable(&r.projects, "/work/proj", D));
+        assert!(!transcript_resumable(&r.projects, "/work/proj", C));
+        // Malformed id or relative cwd.
+        assert!(!transcript_resumable(&r.projects, "/work/proj", "../x"));
+        assert!(!transcript_resumable(&r.projects, "work/proj", A));
+    }
+
+    #[test]
+    fn worktree_names_are_plain_folder_names() {
+        for ok in ["feature-auth", "kansei-3f2a", "a", "v1.2_x"] {
+            assert!(valid_worktree_name(ok), "{ok}");
+        }
+        let long = "x".repeat(65);
+        for bad in [
+            "", ".", "..", ".hidden", "-x", "a/b", "a b", "#12", "a+b", &long,
+        ] {
+            assert!(!valid_worktree_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn worktree_dir_sits_under_the_nearest_repository_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("crates").join("core");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let want = repo.join(".claude").join("worktrees").join("wt");
+        assert_eq!(worktree_dir(&repo, "wt"), Some(want.clone()));
+        assert_eq!(worktree_dir(&sub, "wt"), Some(want));
+        // A linked worktree's .git is a file; it is a root too.
+        let linked = tmp.path().join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(linked.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        assert_eq!(
+            worktree_dir(&linked, "wt"),
+            Some(linked.join(".claude").join("worktrees").join("wt"))
+        );
+        // Bad name, relative cwd.
+        assert_eq!(worktree_dir(&repo, "../x"), None);
+        assert_eq!(worktree_dir(Path::new("repo"), "wt"), None);
+    }
+
+    #[test]
+    fn resumable_in_a_worktree_checks_the_worktree_project_dir() {
+        let r = roots();
+        let base = r.projects.parent().unwrap().to_path_buf();
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let repo_s = repo.to_string_lossy().into_owned();
+        let wt = repo.join(".claude").join("worktrees").join("wt");
+        transcript(&r, &crate::memory::encode(&wt.to_string_lossy()), A, 10);
+        transcript(&r, &crate::memory::encode(&repo_s), B, 10);
+        // The worktree session: only with the worktree name.
+        assert!(transcript_resumable_in(&r.projects, &repo_s, Some("wt"), A));
+        assert!(!transcript_resumable_in(&r.projects, &repo_s, None, A));
+        assert!(!transcript_resumable_in(
+            &r.projects,
+            &repo_s,
+            Some("other"),
+            A
+        ));
+        // A session in the checkout itself still counts with a worktree name.
+        assert!(transcript_resumable_in(&r.projects, &repo_s, Some("wt"), B));
+        assert!(transcript_resumable_in(&r.projects, &repo_s, None, B));
+        // An invalid name never reaches the filesystem.
+        assert!(!transcript_resumable_in(
+            &r.projects,
+            &repo_s,
+            Some("../wt"),
+            A
+        ));
+    }
+
+    #[test]
+    fn resumable_follows_a_symlinked_cwd() {
+        let r = roots();
+        let base = r.projects.parent().unwrap().to_path_buf();
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real_canon = fs::canonicalize(&real).unwrap();
+        transcript(
+            &r,
+            &crate::memory::encode(&real_canon.to_string_lossy()),
+            E,
+            5,
+        );
+        assert!(transcript_resumable(
+            &r.projects,
+            &link.to_string_lossy(),
+            E
+        ));
     }
 
     #[test]

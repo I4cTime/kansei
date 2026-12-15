@@ -4,6 +4,7 @@ import { ExternalLink, FileText, FolderPlus, Palette as PaletteIcon, Unlink, Upl
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_MIN, claudeCommandAtom, prefsAtom, savePrefs, type Prefs } from "../../app/prefs";
 import { refreshProject } from "../../app/project";
+import { useAreaReload, watchStatusAtom } from "../../app/watch";
 import { theme as themeIpc, type ProjectInfo } from "../../lib/ipc";
 import { activeThemeAtom, omarchyAtom } from "../../app/theme/apply";
 import { BASE_COLORS, prettyName } from "../../app/theme/palette";
@@ -11,6 +12,7 @@ import { PRESETS, findPreset, type Preset } from "../../app/theme/presets";
 import { themeTickAtom } from "../../app/terminalTheme";
 import { Badge, Button, Field, IconButton, Select, TextInput, Toggle, cx } from "../ui";
 import { useOpenEditor } from "../shared/EditorSheet";
+import { useDraft } from "../shared/draft";
 import { getPaths, readJsonObject, useLoad, usePaths, useToast, writeJson } from "../shared/hooks";
 import { Note, Panel, SectionHeader } from "../shared/list";
 import { basename, joinPath, tildify } from "../shared/paths";
@@ -18,8 +20,9 @@ import { addWorkspaceRootWithPicker, removeWorkspaceRoot } from "../projects/act
 import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
 import { BoardConnectForm, RequiredFieldsNote } from "../board/BoardConnect";
 import { disconnectBoard } from "../board/actions";
+import { PermissionsEditor } from "./PermissionsEditor";
 
-type Tab = "claude" | "app";
+type Tab = "claude" | "permissions" | "app";
 
 const CLAUDE_THEMES = ["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"];
 
@@ -32,6 +35,7 @@ export function SettingsPanel() {
         {(
           [
             ["claude", "Claude"],
+            ["permissions", "Permissions"],
             ["app", "This app"],
           ] as const
         ).map(([id, label]) => (
@@ -50,7 +54,7 @@ export function SettingsPanel() {
           </button>
         ))}
       </div>
-      {tab === "claude" ? <ClaudeScoped reloadKey={reloadKey} /> : <AppSettings />}
+      {tab === "claude" ? <ClaudeScoped reloadKey={reloadKey} /> : tab === "permissions" ? <PermissionsEditor reloadKey={reloadKey} /> : <AppSettings />}
     </Panel>
   );
 }
@@ -117,12 +121,14 @@ function ProjectSettings({ project }: { project: ProjectInfo }) {
 
 type ClaudeForm = { model: string; theme: string; autoMode: boolean | null };
 
+const sameClaudeForm = (a: ClaudeForm, b: ClaudeForm) => a.model === b.model && a.theme === b.theme && a.autoMode === b.autoMode;
+
 function ClaudeSettings() {
   const toast = useToast();
   const openEditor = useOpenEditor();
-  const [form, setForm] = useState<ClaudeForm | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // The load only returns data; the form seeds from the accepted result (useDraft).
   const loaded = useLoad(
     useCallback(async () => {
       const p = await getPaths();
@@ -132,14 +138,16 @@ function ClaudeSettings() {
         theme: typeof s.theme === "string" ? s.theme : "",
         autoMode: typeof s.autoMode === "boolean" ? s.autoMode : null,
       };
-      setForm(f);
       return { paths: p, form: f, autoModeKind: s.autoMode === undefined ? "absent" : typeof s.autoMode === "boolean" ? "boolean" : "object" };
     }, []),
     [],
   );
-
-  const base = loaded.data?.form;
-  const dirty = !!form && !!base && (form.model !== base.model || form.theme !== base.theme || form.autoMode !== base.autoMode);
+  const draft = useDraft(loaded.data, "user", { keyOf: () => "user", draftOf: (d) => ({ ...d.form }), same: sameClaudeForm });
+  const form = draft.draft;
+  const setForm = (f: ClaudeForm) => draft.setDraft(() => f);
+  const dirty = draft.dirty;
+  // A change on disk while the fields are edited waits until they are saved or reverted.
+  useAreaReload(["user"], () => void loaded.refresh(), { paused: dirty });
 
   const save = async () => {
     if (!form || !loaded.data) return;
@@ -155,6 +163,7 @@ function ClaudeSettings() {
       if (form.autoMode !== null && (typeof s.autoMode === "boolean" || s.autoMode === undefined)) next.autoMode = form.autoMode;
       await writeJson(loaded.data.paths.settings, next);
       toast.info("Saved settings.json");
+      draft.reseedNext();
       await loaded.reload();
     } catch (e) {
       toast.error(e, "Save failed");
@@ -201,7 +210,7 @@ function ClaudeSettings() {
             )}
           </div>
           <div className="flex justify-end gap-1.5">
-            <Button variant="ghost" onClick={() => base && setForm(base)} disabled={!dirty || saving}>
+            <Button variant="ghost" onClick={draft.revert} disabled={!dirty || saving}>
               Revert
             </Button>
             <Button variant="primary" onClick={() => void save()} disabled={!dirty || saving}>
@@ -212,7 +221,7 @@ function ClaudeSettings() {
       ) : (
         <Note>Loading...</Note>
       )}
-      <Note>Permissions, plugins, marketplaces and the rest are edited raw for now.</Note>
+      <Note>Permission rules have their own tab. Plugins, marketplaces and the rest are edited raw for now.</Note>
 
       <SectionHeader title="Raw files" />
       <div className="flex flex-col gap-1.5 px-3 py-1">
@@ -244,6 +253,7 @@ function AppSettings() {
   const [ctxWindow, setCtxWindow] = useState(String(prefs.contextWindow));
   const [claude, setClaude] = useState(prefs.claudeCommand);
   const resolved = useAtomValue(claudeCommandAtom);
+  const watchStatus = useAtomValue(watchStatusAtom);
   const home = usePaths()?.home;
   useEffect(() => setFont(prefs.fontFamily), [prefs.fontFamily]);
   useEffect(() => setClaude(prefs.claudeCommand), [prefs.claudeCommand]);
@@ -305,6 +315,13 @@ function AppSettings() {
             data-claude-command
           />
         </Field>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Resume conversations on restart</span>
+            <Toggle label="Resume conversations on restart" checked={prefs.resumeOnRestart} onChange={(v) => save({ resumeOnRestart: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">When Kansei starts, each Claude tab picks up its last conversation with claude --resume. A tab whose conversation has no transcript yet starts fresh.</span>
+        </div>
       </div>
       <WorkspaceRoots />
       <BoardSettings />
@@ -350,6 +367,25 @@ function AppSettings() {
             <Toggle label="Notify when a hidden tab needs you" checked={prefs.notifyWaiting} onChange={(v) => save({ notifyWaiting: v })} />
           </div>
           <span className="text-[11px] text-fg-muted">A desktop notification when Claude in a tab you are not looking at asks for permission, asks a question or finishes its turn.</span>
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Tab status from Claude Code hooks</span>
+            <Toggle label="Tab status from Claude Code hooks" checked={prefs.hookEvents} onChange={(v) => save({ hookEvents: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">Claude tabs report busy, waiting and done through hooks Kansei adds with --settings; your own settings and hooks stay as they are. Off, or for a tab with its own --settings, the status is polled. Applies to tabs started after the change.</span>
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Watch files for changes</span>
+            <Toggle label="Watch files for changes" checked={prefs.watchFiles} onChange={(v) => save({ watchFiles: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">Panels reload when Claude Code or an editor changes the files they show. Off, Projects and Sessions refresh every 15 s and the rest on Refresh, as before.</span>
+          {prefs.watchFiles && watchStatus && watchStatus.failures.length > 0 && (
+            <span className="text-[11px] text-warn" data-watch-failures={watchStatus.failures.length} title={watchStatus.failures.map((f) => `${f.path}: ${f.reason}`).join("\n")}>
+              {watchStatus.failures.length === 1 ? "1 path" : `${watchStatus.failures.length} paths`} could not be watched ({watchStatus.failures[0].reason}). The panels that read them refresh on a timer.
+            </span>
+          )}
         </div>
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">

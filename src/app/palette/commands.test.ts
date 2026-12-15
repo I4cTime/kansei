@@ -7,12 +7,15 @@ import { GROUP_ORDER, pushRecent, rank } from "./fuzzy";
 const act = (): PaletteActions => ({
   activateTab: vi.fn(),
   newTab: vi.fn(),
+  newTabWithOptions: vi.fn(),
   newShellTab: vi.fn(),
   closeTab: vi.fn(),
   restartTab: vi.fn(),
   renameTab: vi.fn(),
+  showContext: vi.fn(),
   splitWith: vi.fn(),
   unsplit: vi.fn(),
+  findInTerminal: vi.fn(),
   openPanel: vi.fn(),
   toggleSidebar: vi.fn(),
   toggleScratch: vi.fn(),
@@ -38,6 +41,8 @@ const tab = (key: string, title: string, cwd: string, status: Tab["status"] = "a
   exitCode: null,
   error: null,
   pid: null,
+  sessionId: null,
+  resumeSession: null,
 });
 
 describe("tabCommands", () => {
@@ -45,7 +50,7 @@ describe("tabCommands", () => {
 
   it("lists Switch to per tab with the active one last, then the tab actions", () => {
     const list = tabCommands(tabs, "b", HOME, act());
-    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "split:a", "split:c"]);
+    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-options", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "tab:context", "find:open", "split:a", "split:c"]);
     expect(list[0]).toMatchObject({ group: "Tabs", title: "Switch to q-ring", hint: "~/Develop/products/q-ring" });
     expect(list[1].hint).toBe("~");
     expect(list.find((c) => c.id === "tab:new-shell")!.hint).toBe("~/Develop/lab/kansei");
@@ -61,10 +66,18 @@ describe("tabCommands", () => {
     void byId("tab:close").run();
     void byId("tab:rename").run();
     void byId("tab:new-shell").run();
+    void byId("tab:new-options").run();
+    void byId("tab:context").run();
+    expect(a.showContext).toHaveBeenCalledWith("/home/me/Develop/lab/kansei");
+    expect(byId("tab:context")).toMatchObject({ title: "Show session context", hint: "~/Develop/lab/kansei" });
+    void byId("find:open").run();
+    expect(byId("find:open")).toMatchObject({ title: "Find in terminal", hint: "Ctrl+Shift+F" });
+    expect(a.findInTerminal).toHaveBeenCalled();
     expect(a.activateTab).toHaveBeenCalledWith("a");
     expect(a.closeTab).toHaveBeenCalledWith("b");
     expect(a.renameTab).toHaveBeenCalledWith("b");
     expect(a.newShellTab).toHaveBeenCalledWith("/home/me/Develop/lab/kansei");
+    expect(a.newTabWithOptions).toHaveBeenCalled();
     const dead = tabCommands([tab("d", "dead", "/x", "dead")], "d", HOME, a);
     expect(dead.find((c) => c.id === "tab:restart")!.disabled).toBeUndefined();
   });
@@ -90,10 +103,13 @@ describe("tabCommands", () => {
     const list = tabCommands([], null, HOME, act());
     expect(list.map((c) => [c.id, c.disabled ?? null])).toEqual([
       ["tab:new", null],
+      ["tab:new-options", null],
       ["tab:new-shell", null],
       ["tab:close", "No tab open"],
       ["tab:restart", "No tab open"],
       ["tab:rename", "No tab open"],
+      ["tab:context", "No tab open"],
+      ["find:open", "No tab open"],
     ]);
   });
 });
@@ -101,22 +117,23 @@ describe("tabCommands", () => {
 describe("panelCommands", () => {
   it("opens each panel with its shortcut as the hint, then Toggle sidebar and the scratchpad", () => {
     const a = act();
-    const panels = ["projects", "board", "calendar", "sessions", "memory", "rules", "mcps", "agents", "skills", "workflows", "hooks", "settings"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
+    const panels = ["projects", "board", "calendar", "sessions", "memory", "rules", "mcps", "agents", "skills", "plugins", "workflows", "hooks", "settings"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
     const list = panelCommands(panels, a);
-    expect(list).toHaveLength(14);
+    expect(list).toHaveLength(15);
     expect(list[0]).toMatchObject({ id: "panel:projects", title: "Open Projects", hint: "Ctrl+Shift+1" });
-    expect(list[9].hint).toBe("Ctrl+Shift+0");
-    expect(list[10]).toMatchObject({ id: "panel:hooks", hint: "Ctrl+Shift+H" });
-    expect(list[11]).toMatchObject({ id: "panel:settings", title: "Open Settings", hint: "Ctrl+Shift+," });
-    expect(list[12]).toMatchObject({ id: "sidebar:toggle", title: "Toggle sidebar" });
-    void list[11].run();
+    expect(list[9]).toMatchObject({ id: "panel:plugins", title: "Open Plugins", hint: undefined });
+    expect(list[10]).toMatchObject({ id: "panel:workflows", hint: "Ctrl+Shift+0" });
+    expect(list[11]).toMatchObject({ id: "panel:hooks", hint: "Ctrl+Shift+H" });
+    expect(list[12]).toMatchObject({ id: "panel:settings", title: "Open Settings", hint: "Ctrl+Shift+," });
+    expect(list[13]).toMatchObject({ id: "sidebar:toggle", title: "Toggle sidebar" });
     void list[12].run();
+    void list[13].run();
     expect(a.openPanel).toHaveBeenCalledWith("settings");
     expect(a.toggleSidebar).toHaveBeenCalled();
-    expect(list[13]).toMatchObject({ id: "scratch:toggle", title: "Open scratchpad", hint: "Ctrl+Shift+Space" });
-    void list[13].run();
+    expect(list[14]).toMatchObject({ id: "scratch:toggle", title: "Open scratchpad", hint: "Ctrl+Shift+Space" });
+    void list[14].run();
     expect(a.toggleScratch).toHaveBeenCalled();
-    expect(panelCommands(panels, a, true)[13]).toMatchObject({ id: "scratch:toggle", title: "Close scratchpad" });
+    expect(panelCommands(panels, a, true)[14]).toMatchObject({ id: "scratch:toggle", title: "Close scratchpad" });
   });
 });
 

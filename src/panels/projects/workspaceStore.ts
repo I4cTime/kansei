@@ -46,7 +46,7 @@ async function writeRegistry(reg: Registry): Promise<void> {
 let chain: Promise<unknown> = Promise.resolve();
 function serial<T>(fn: () => Promise<T>): Promise<T> {
   const run = chain.then(fn, fn);
-  chain = run.catch(() => {});
+  chain = run.catch(() => {}); // the chain only orders the work; `run` carries the error to the caller
   return run;
 }
 
