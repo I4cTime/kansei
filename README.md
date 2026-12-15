@@ -412,8 +412,17 @@ the title (accent = busy, warn with a ring = waiting for you, muted = idle,
 red = exited, hollow = starting; hover it for why it waits) and a 2 px bar
 under the title with how full the context window is (green below 70 %, amber
 to 90 %, red above; hover it for the tokens and the model). Status comes from
-`~/.claude/sessions` every second, plus `claude agents --json` every 4 s
-while a session is busy to tell a permission prompt or a question from work.
+Claude Code hooks: Kansei starts each Claude tab with `--settings
+~/.local/share/kansei/hooks/settings.json`, a file with only a `hooks` block
+(your `~/.claude/settings.json` is not changed and your own hooks still run).
+Its relay script copies each event (prompt sent, permission asked, tool done,
+turn finished) into `~/.local/share/kansei/hooks/events/`, which Kansei reads
+four times a second; the pty tells the script where with `KANSEI_EVENTS` and
+which tab with `KANSEI_TAB`. Answering a permission prompt with Enter or a
+number shows the tab busy again at once. A tab with its own `--settings`, an
+older Claude Code without these hooks, or the pref "Tab status from Claude
+Code hooks" turned off falls back to polling `~/.claude/sessions` every
+second, plus `claude agents --json` every 4 s while a session is busy.
 A session that finishes its turn shows as waiting until you type in its tab
 or look at it. The context is read from the end of the session transcript;
 the window is Settings, This app, "Context window" (200k by default), and a

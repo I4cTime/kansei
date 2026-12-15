@@ -1,6 +1,7 @@
 mod activity;
 mod board;
 mod files;
+mod hook_events;
 mod mcp;
 mod mcp_health;
 mod memory;
@@ -26,6 +27,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(pty::PtyState::default())
+        .manage(hook_events::HookEvents::setup())
         .manage(driver::DriverState::default())
         .setup(|app| {
             driver::start(app.handle());
@@ -87,6 +89,8 @@ pub fn run() {
             theme::theme_omarchy,
             theme::theme_export_omarchy,
             activity::notify,
+            hook_events::hook_events_info,
+            hook_events::hook_events_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

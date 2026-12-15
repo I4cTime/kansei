@@ -84,6 +84,15 @@ describe("sanitizePrefs resumeOnRestart", () => {
   });
 });
 
+describe("sanitizePrefs hookEvents", () => {
+  it("defaults to on and keeps only booleans", () => {
+    expect(DEFAULT_PREFS.hookEvents).toBe(true);
+    expect(sanitizePrefs({}).hookEvents).toBe(true);
+    expect(sanitizePrefs({ hookEvents: false }).hookEvents).toBe(false);
+    expect(sanitizePrefs({ hookEvents: 0 }).hookEvents).toBe(true);
+  });
+});
+
 describe("sanitizePrefs paletteRecent", () => {
   it("defaults to empty, keeps strings in order without duplicates, caps at 8", () => {
     expect(DEFAULT_PREFS.paletteRecent).toEqual([]);

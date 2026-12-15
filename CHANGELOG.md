@@ -6,6 +6,25 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ## [Unreleased]
 
+### Changed
+
+- **Tab status from Claude Code hooks** (2026-12-14). The Claude tabs Kansei
+  spawns now report busy, waiting and done through Claude Code hooks instead
+  of Kansei polling Claude Code's session files every second and running
+  `claude agents --json` every 4 s while a tab is busy. Kansei writes a
+  hooks-only settings file and a small relay script into its data dir
+  (`hooks/`) and starts Claude tabs with `--settings <that file>`; your
+  `~/.claude/settings.json` is not touched and your own hooks keep running.
+  Each hook drops its payload into a private spool that Kansei reads four
+  times a second. A permission prompt shows what it asks for ("permission to
+  use Bash", or Claude's own notification text), and answering it with Enter
+  or a number shows the tab busy again right away. The context gauge is
+  re-read when an event arrives. Tabs that deliver no event (an older Claude
+  Code, a tab with its own `--settings`, the pref off) keep the old polling.
+  The pty gets `KANSEI_TAB` and `KANSEI_EVENTS`; new Rust commands
+  `hook_events_info` and `hook_events_status`; Settings, This app, Terminal:
+  "Tab status from Claude Code hooks" (`hookEvents`, default on).
+
 ### Added
 
 - **Resume on restart** (2026-12-14). Each tab remembers the newest Claude

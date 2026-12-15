@@ -4,7 +4,7 @@
 // helpers below and the JSON result is handed back through driver_result.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { activity as activityIpc, pty, files, memory, mcp, projects as projectsIpc, sessions as sessionsIpc, project as projectIpc, workspace as workspaceIpc, board as boardIpc, schedule as scheduleIpc } from "../lib/ipc";
+import { activity as activityIpc, hookEvents as hookEventsIpc, pty, files, memory, mcp, projects as projectsIpc, sessions as sessionsIpc, project as projectIpc, workspace as workspaceIpc, board as boardIpc, schedule as scheduleIpc } from "../lib/ipc";
 import { projectAtom, refreshProject } from "./project";
 import * as terminals from "./terminals";
 import * as tabs from "./tabs";
@@ -40,6 +40,7 @@ import { clearLinkHover, hoverLink, linkHoverAtom, openLink } from "./terminalLi
 import { describeLink, fileTarget, stripLine } from "./links";
 import { activeKeyAtom, tabsAtom } from "./tabState";
 import { parseTabEntry, sessionUpdates, spawnArgs, tabEntry, withResume } from "./resume";
+import { hasSettingsFlag, hookArgs } from "./hooks";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -64,7 +65,7 @@ export function installDriver() {
     dismissOverlay,
     invoke,
     listen,
-    ipc: { activity: activityIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
+    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
     /**
      * Board atoms and pure helpers (boardConfigAtom, snapshotAtom, ghStatusAtom, laneGroups, areaProject...) and its
      * actions (configureBoard, disconnectBoard, refreshBoard, setItemField: writes to GitHub).
@@ -208,6 +209,36 @@ export function installDriver() {
       parseTabEntry,
       tabEntry,
       sessionUpdates,
+    },
+    /**
+     * Hook events: sources() lists each tab ({ key, title, pid, source: "hooks" | "poll" | null, events, lastEvent,
+     * lastEventAt, status, waitingFor, hooked }) joined with hook_events_status by pid (source null for a tab without a
+     * live pty; hooked = the last spawn's args carry --settings); status() and info() are the raw commands
+     * (hook_events_status, hook_events_info); hookArgs and hasSettingsFlag are the pure arg rules.
+     */
+    hooks: {
+      sources: async () => {
+        const live = await hookEventsIpc.status();
+        return store.get(tabsAtom).map((x) => {
+          const s = live.find((l) => l.pid === x.pid);
+          return {
+            key: x.key,
+            title: x.title,
+            pid: x.pid,
+            source: s?.source ?? null,
+            events: s?.events ?? 0,
+            lastEvent: s?.lastEvent ?? null,
+            lastEventAt: s?.lastEventAt ?? 0,
+            status: s?.status ?? null,
+            waitingFor: s?.waitingFor ?? null,
+            hooked: hasSettingsFlag(terminals.spawnedArgs(x.key) ?? []),
+          };
+        });
+      },
+      status: hookEventsIpc.status,
+      info: hookEventsIpc.info,
+      hookArgs,
+      hasSettingsFlag,
     },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {

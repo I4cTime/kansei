@@ -50,6 +50,10 @@
 //   resumeOnRestart:  boolean              a restored Claude tab resumes its last conversation with
 //                                          `claude --resume <id>` when that session's transcript exists and is
 //                                          not empty (default true, see src/app/resume.ts)
+//   hookEvents:       boolean              Claude tabs started from now on get `--settings <data>/hooks/settings.json`,
+//                                          Claude Code hooks that report busy, waiting and done to Kansei; off, or for
+//                                          a tab with its own --settings, the status is polled (default true, see
+//                                          src/app/hooks.ts)
 //
 // Usage from a panel:
 //   const prefs = useAtomValue(prefsAtom);
@@ -94,6 +98,7 @@ export type Prefs = {
   scratchOpen: boolean;
   scratchHeight: number;
   resumeOnRestart: boolean;
+  hookEvents: boolean;
 };
 
 export type MemoryView = "list" | "graph";
@@ -135,6 +140,7 @@ export const DEFAULT_PREFS: Prefs = {
   scratchOpen: false,
   scratchHeight: SCRATCH_DEFAULT,
   resumeOnRestart: true,
+  hookEvents: true,
 };
 
 export const prefsAtom = atom<Prefs>(DEFAULT_PREFS);
@@ -231,6 +237,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
         ? Math.round(Math.min(SCRATCH_PREF_MAX, Math.max(SCRATCH_MIN, r.scratchHeight)))
         : d.scratchHeight,
     resumeOnRestart: typeof r.resumeOnRestart === "boolean" ? r.resumeOnRestart : d.resumeOnRestart,
+    hookEvents: typeof r.hookEvents === "boolean" ? r.hookEvents : d.hookEvents,
   };
 }
 
