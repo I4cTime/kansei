@@ -2,6 +2,7 @@
 // also excluded from xterm via attachCustomKeyEventHandler in terminals.ts.
 export type ShortcutAction =
   | { type: "newTab" }
+  | { type: "newTabWithOptions" }
   | { type: "closeTab" }
   | { type: "prevTab" }
   | { type: "nextTab" }
@@ -39,6 +40,8 @@ export function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
   switch (e.code) {
     case "KeyT":
       return { type: "newTab" };
+    case "KeyN":
+      return { type: "newTabWithOptions" };
     case "KeyW":
       return { type: "closeTab" };
     case "KeyB":

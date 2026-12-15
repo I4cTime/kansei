@@ -93,6 +93,17 @@ describe("sanitizePrefs hookEvents", () => {
   });
 });
 
+describe("sanitizePrefs launchMemory", () => {
+  it("defaults to empty and keeps valid entries only", () => {
+    expect(DEFAULT_PREFS.launchMemory).toEqual([]);
+    expect(sanitizePrefs({}).launchMemory).toEqual([]);
+    expect(sanitizePrefs({ launchMemory: "x" }).launchMemory).toEqual([]);
+    const kept = sanitizePrefs({ launchMemory: [{ folder: "/p/a/", form: { model: "opus" } }, { folder: "rel", form: { model: "opus" } }] }).launchMemory;
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ folder: "/p/a", form: { model: "opus", permissionMode: "" } });
+  });
+});
+
 describe("sanitizePrefs paletteRecent", () => {
   it("defaults to empty, keeps strings in order without duplicates, caps at 8", () => {
     expect(DEFAULT_PREFS.paletteRecent).toEqual([]);

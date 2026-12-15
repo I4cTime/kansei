@@ -31,7 +31,8 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 - Sidebar: left, resizable (default 300 px, min 220, collapsible to a 44 px icon
   rail). Top = section nav (icon + label). Below = the active section's panel.
 - Tab rail: horizontal, above the terminal. One tab per pty. `+` opens a folder
-  picker (tauri-plugin-dialog) and spawns a new tab there. Middle click or the
+  picker (tauri-plugin-dialog) and spawns a new tab there. The caret next to it
+  opens "New tab with options" (see "Launch options"). Middle click or the
   x closes (kills the pty). Double click renames.
 - Terminal: fills the rest. All tabs stay mounted (display:none when inactive)
   so their scrollback survives. Fit addon on resize. Links in it open on click
@@ -44,6 +45,7 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 ## Keyboard (handled at window level, xterm must not swallow them)
 
 - Ctrl+Shift+T new tab, Ctrl+Shift+W close tab
+- Ctrl+Shift+N new tab with options (see "Launch options")
 - Ctrl+PageUp / Ctrl+PageDown previous / next tab
 - Ctrl+Shift+B toggle sidebar collapse
 - Ctrl+Shift+1..9 and 0 jump to the first ten sidebar sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills, Workflows; 0 is Workflows)
@@ -190,9 +192,10 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
 - `prefs.json`: `{ newTabCommand: "claude" | "shell", claudeCommand: string, fontSize: number, fontFamily: string, theme: "system" | "dark" | "light",
   sidebarWidth, sidebarCollapsed, sidebarSection, pinnedProjects: string[], hiddenProjects: string[],
   workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number,
-  resumeOnRestart: boolean, hookEvents: boolean }` (see `src/app/prefs.ts`;
+  resumeOnRestart: boolean, hookEvents: boolean, launchMemory: { folder, form }[] }` (see `src/app/prefs.ts`;
   `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad";
-  `resumeOnRestart` see "Resume on restart"; `hookEvents` see "Tab status and context gauge").
+  `resumeOnRestart` see "Resume on restart"; `hookEvents` see "Tab status and context gauge";
+  `launchMemory` see "Launch options").
 - `claudeCommand` (default `""`, trimmed): the executable a Claude tab runs.
   `claudeCommand(prefs, local, home)` in `src/app/prefs.ts` returns the pref
   when non-empty (a leading `~/` expanded), else `<home>/.local/bin/claude`
@@ -2486,7 +2489,7 @@ so every restored tab started a new session in the right folder.
 
 ### Rust (`src-tauri/src/sessions.rs`)
 
-`session_resumable { sessionId, cwd }` -> `bool`: true when
+`session_resumable { sessionId, cwd, worktree? }` -> `bool`: true when
 `~/.claude/projects/<encode(cwd)>/<sessionId>.jsonl` (or the same for the
 canonical cwd, when it differs) is a file with at least one byte. A session id
 that is not 8-4-4-4-12 hex or a relative cwd is `false`. Only the tab folder's
@@ -2494,7 +2497,9 @@ project dir counts, not a search of every project dir as `sessions_list` does:
 `claude --resume <id>` run in that folder looks there, so a hit elsewhere would
 still leave a dead tab. Pure `transcript_resumable(projects, cwd, id)` tested
 on a temp tree (present, empty, missing, other project dir, malformed id,
-relative cwd, symlinked cwd). Runs on the blocking pool.
+relative cwd, symlinked cwd). Runs on the blocking pool. With `worktree` (a
+tab started with `--worktree <name>`, see "Launch options") the worktree's
+project dir counts too.
 
 ### Prefs and UI
 
@@ -2515,4 +2520,134 @@ is the args the tab's last pty spawn used (from `terminals.ts`).
 ### Docs
 
 README (Tabs paragraph and prefs), CHANGELOG under Unreleased, prefs.ts doc
+comment.
+
+## Launch options (added 2026-12-14)
+
+A new Claude tab ran plain `claude` (only `--resume` and `--add-dir` were ever
+passed); another model, plan mode or a worktree meant typing flags or slash
+commands. "New tab with options" is a small sheet that starts a Claude tab with
+them. The plain `+`, the Projects row's open action, Open with... and the
+Sessions panel's resume keep their behaviour.
+
+### Flags (verified 2026-12-14 against `claude --help`, Claude Code 2.1.347, and code.claude.com/docs/en/cli-reference, model-config, worktrees)
+
+- `--model <model>`: "an alias for the latest model (e.g. 'fable', 'opus', or
+  'sonnet') or a model's full name". The docs' alias table: `default`, `best`
+  (same as opus), `fable`, `sonnet`, `opus`, `haiku`, `sonnet[1m]`,
+  `opus[1m]`, `opusplan`.
+- `--permission-mode <mode>`: help choices `acceptEdits`, `auto`,
+  `bypassPermissions`, `manual`, `dontAsk`, `plan`; the docs add `default`, of
+  which `manual` is an alias. Without the flag the session starts in the
+  settings' `defaultMode`.
+- `--effort <level>`: `low`, `medium`, `high`, `xhigh`, `max` (the docs also
+  list `ultracode`, a setting more than a level; not offered).
+- `-w, --worktree [name]`: a git worktree at `<repo>/.claude/worktrees/<name>`
+  on branch `worktree-<name>`; without a name Claude generates one. An existing
+  name is reopened, not recreated. The documented way back into a kept worktree
+  session is `claude --worktree <name> --resume <session-id>` from the main
+  checkout, and the transcript is recorded under the worktree's own folder.
+  Outside a git repository Claude exits with "Can only use --worktree in a git
+  repository" (the tab shows it and dies).
+
+### Model (`src/app/launch.ts`, pure, tested in `launch.test.ts`)
+
+- `MODEL_ALIASES` = fable, opus, sonnet, haiku, opusplan, opus[1m], sonnet[1m]
+  (one constant, commented with its source and the date; `default` is the
+  Default choice and `best` duplicates opus). `PERMISSION_MODES` = plan,
+  acceptEdits, auto, dontAsk, bypassPermissions, manual. `EFFORT_LEVELS` = low,
+  medium, high, xhigh, max.
+- `LaunchForm = { model: "" | alias | "other", modelId, permissionMode: "" |
+  mode, effort: "" | level, worktree: boolean, worktreeName, extra }`; ""
+  means Default (no flag).
+- `argsFromForm(form, fallbackName)` -> `{ args }` or `{ error, field }`: in
+  this order `--model <alias or id>`, `--permission-mode <m>`, `--effort <l>`,
+  `--worktree <name>`, then the extra arguments; each flag only when not
+  Default. A model id is one word not starting with `-`. The worktree name is
+  the field, else `fallbackName` (the sheet's generated `kansei-<4 hex>`), and
+  must match `^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$` (a plain folder name; no
+  `/`, `#<pr>` or URL).
+- `splitArgs(s)`: shell-style words without expansion (whitespace separates,
+  '...' literal, "..." with `\"`, `\\`, `\$`, `` \` `` escapes, a backslash
+  outside quotes escapes the next character, adjacent pieces join); an unclosed
+  quote or a trailing backslash is an error. `joinArgs` quotes back so that
+  `splitArgs(joinArgs(x))` is `x`.
+- `parseExtra(extra)` rejects `--resume`, `-r`, `--continue`, `-c`,
+  `--fork-session` and `--settings` (also as `--x=y`) with a short message:
+  Kansei manages those (resume.ts, hooks.ts). Flags that have a field
+  (`--model`, `--permission-mode`, `--effort`, `--worktree`, `-w`) are sent to
+  their field. A quoted value that only looks like a flag passes.
+- `formFromArgs(args)` reads args back into a form (first `--model`,
+  `--permission-mode`, `--effort`, `--worktree` / `-w`, `=` spellings too; a
+  model that is not an alias is Other; an unknown mode or level stays extra).
+- `launchChips(args)`: model (a full id without its `claude-` prefix), mode
+  (plan, accept edits, auto, dont ask, bypass, manual; `--dangerously-skip-permissions`
+  is bypass), `<level> effort`, `worktree <name>`, `+N dirs` for `--add-dir`,
+  `+N args` for the rest. `--resume`, `--continue` and `--settings` give none.
+- Per-folder memory: `prefs.launchMemory: { folder, form }[]`, newest first, at
+  most 30 folders (`LAUNCH_MEMORY_MAX`), oldest dropped. `rememberLaunch` moves
+  the folder to the front with the form, or removes it when the form is all
+  Default; the worktree name is never kept (the next tab gets its own
+  worktree; the checkbox is kept). `recallLaunch` gives a copy or the default
+  form. `sanitizeLaunchMemory` (in `sanitizePrefs`) drops relative folders,
+  duplicates and unknown values.
+
+### Persistence and spawn
+
+The chosen flags are the tab's ordinary `args`: tabs.json keeps them and a
+restored tab starts the same way. Nothing else is stored; the chips are
+derived from the args every render. At spawn, `argsForSpawn` (resume) and
+`hookArgs` (hooks) work as before on those args: a restored tab started with
+`--model haiku --permission-mode plan` spawns
+`--settings <hooks file> --resume <id> --model haiku --permission-mode plan`.
+
+Worktree on restart: the name is always explicit in the args (Kansei generates
+one when the field is empty), so a restart re-passes the same `--worktree
+<name>` and Claude reopens that worktree instead of creating a new one. The
+tab's `cwd` stays the folder it was started in (the main checkout), while the
+session's transcript lives under the worktree's project dir, so
+`session_resumable` takes an optional `worktree` (from `worktreeOf(tab.args)`)
+and also checks `<root>/.claude/worktrees/<name>`, root being the nearest
+folder at or above `cwd` with a `.git` entry (`sessions.rs`
+`worktree_dir`, `valid_worktree_name`, `transcript_resumable_in`, tested on a
+temp tree). Found: the tab spawns `--resume <id> ... --worktree <name>`, the
+documented form. Not found: a fresh conversation in the same worktree. A
+worktree Claude removed on `/exit` (clean, unnamed session) is created again
+on the next start under the same name.
+
+### UI (`src/app/LaunchSheet.tsx`)
+
+- Opened by the caret next to `+` in the tab rail (`data-new-tab-options`),
+  Ctrl+Shift+N (`newTabWithOptions` in `shortcuts.ts`; Ctrl+N stays with the
+  terminal), the palette's "New tab with options" (`tab:new-options`, Tabs
+  group, after New tab) and the Projects row's "Open with options..."
+  (sliders icon, after Open; that folder, and its label as the tab title).
+- Starting folder: the given one (Projects), else the active tab's folder,
+  else home. The plain `+` has no starting folder (it always asks with a
+  picker defaulting to home), so the sheet takes the folder you most likely
+  mean and offers "Change..." (the same tauri-plugin-dialog picker, starting
+  at the current folder). Changing the folder reloads its remembered form
+  while no field was touched.
+- Fields: Model (Default, the aliases, Other... with a model id field), Permission
+  mode (Default and the six modes), Effort (Default and the five levels),
+  Worktree (a checkbox and a name, placeholder the generated name), Extra
+  arguments (one line). A preview line shows `claude <args>` or the error;
+  Start is disabled while there is one. "Reset to defaults" returns every field
+  to Default. Enter starts from any field but a button, Esc closes (overlay
+  host). The tab always runs claude, also when new tabs default to a shell.
+- Rail: a Claude tab with chips shows them joined in one small bordered chip
+  after the title (`data-tab-chips`, at most 90 px, truncated); the tab's
+  tooltip adds them as a line. Shell tabs never show chips.
+
+### Dev driver
+
+`t.launch.{open, state, set, setFolder, reset, start, tabs, chips, memory,
+argsFromForm, formFromArgs, launchChips, splitArgs, recallLaunch, worktreeOf}`:
+`open({ cwd?, title?, ...fields })` opens the sheet and applies the fields;
+`start()` returns the new tab key; `tabs()` lists `key, title, cwd, args,
+chips, railChips, spawnedArgs` per tab.
+
+### Docs
+
+README (Tabs paragraph, Keyboard), CHANGELOG under Unreleased, prefs.ts doc
 comment.

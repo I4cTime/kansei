@@ -27,6 +27,22 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **New tab with options** (2026-12-14). The caret next to `+` in the tab
+  rail, Ctrl+Shift+N, the palette's "New tab with options" and the Projects
+  row's "Open with options..." open a small sheet that starts a Claude tab
+  with a model (Default, fable, opus, sonnet, haiku, opusplan, opus[1m],
+  sonnet[1m] or any model id), a permission mode (plan, acceptEdits, auto,
+  dontAsk, bypassPermissions, manual), an effort level, a git worktree
+  (`--worktree <name>`, a name generated when left empty) and extra arguments
+  split like a shell (`--resume`, `--continue` and `--settings` are refused:
+  Kansei manages them). The choice becomes the tab's own args, so it survives
+  a restart, and composes with resume on restart and the hook settings; a
+  worktree tab resumes its conversation in the same worktree
+  (`session_resumable` takes an optional `worktree`). Tabs started with
+  options show chips such as "opus plan" in the rail and the tooltip. The
+  sheet remembers the last choice per folder (`launchMemory`, 30 folders);
+  "Reset to defaults" clears it. Enter starts, Esc closes.
+
 - **Resume on restart** (2026-12-14). Each tab remembers the newest Claude
   session seen on its terminal (it follows `/clear` and resumes inside
   Claude) and tabs.json keeps it as an optional `sessionId` per tab, so files

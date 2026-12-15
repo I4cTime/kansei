@@ -7,6 +7,7 @@ import { GROUP_ORDER, pushRecent, rank } from "./fuzzy";
 const act = (): PaletteActions => ({
   activateTab: vi.fn(),
   newTab: vi.fn(),
+  newTabWithOptions: vi.fn(),
   newShellTab: vi.fn(),
   closeTab: vi.fn(),
   restartTab: vi.fn(),
@@ -47,7 +48,7 @@ describe("tabCommands", () => {
 
   it("lists Switch to per tab with the active one last, then the tab actions", () => {
     const list = tabCommands(tabs, "b", HOME, act());
-    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "split:a", "split:c"]);
+    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-options", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "split:a", "split:c"]);
     expect(list[0]).toMatchObject({ group: "Tabs", title: "Switch to q-ring", hint: "~/Develop/products/q-ring" });
     expect(list[1].hint).toBe("~");
     expect(list.find((c) => c.id === "tab:new-shell")!.hint).toBe("~/Develop/lab/kansei");
@@ -63,10 +64,12 @@ describe("tabCommands", () => {
     void byId("tab:close").run();
     void byId("tab:rename").run();
     void byId("tab:new-shell").run();
+    void byId("tab:new-options").run();
     expect(a.activateTab).toHaveBeenCalledWith("a");
     expect(a.closeTab).toHaveBeenCalledWith("b");
     expect(a.renameTab).toHaveBeenCalledWith("b");
     expect(a.newShellTab).toHaveBeenCalledWith("/home/me/Develop/lab/kansei");
+    expect(a.newTabWithOptions).toHaveBeenCalled();
     const dead = tabCommands([tab("d", "dead", "/x", "dead")], "d", HOME, a);
     expect(dead.find((c) => c.id === "tab:restart")!.disabled).toBeUndefined();
   });
@@ -92,6 +95,7 @@ describe("tabCommands", () => {
     const list = tabCommands([], null, HOME, act());
     expect(list.map((c) => [c.id, c.disabled ?? null])).toEqual([
       ["tab:new", null],
+      ["tab:new-options", null],
       ["tab:new-shell", null],
       ["tab:close", "No tab open"],
       ["tab:restart", "No tab open"],

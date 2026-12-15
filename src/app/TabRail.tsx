@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue } from "jotai";
-import { Columns2, Pencil, Plus, X } from "lucide-react";
-import { activateTab, activeKeyAtom, closeTab, newTabWithPicker, renameRequestAtom, renameTab, tabsAtom, type Tab } from "./tabs";
+import { ChevronDown, Columns2, Pencil, Plus, X } from "lucide-react";
+import { CLAUDE, activateTab, activeKeyAtom, closeTab, newTabWithPicker, renameRequestAtom, renameTab, tabsAtom, type Tab } from "./tabs";
 import { activityAtom, dotFor, gaugeFor, isExtended, tabActivity, type DotLook } from "./activity";
 import { prefsAtom } from "./prefs";
 import { draggedTabAtom, effectiveRight, splitAtom, splitWith, unsplit } from "./split";
@@ -10,6 +10,8 @@ import { accentOfAtom, accentsOnAtom } from "./accentState";
 import { scratchOpenAtom, toggleScratch } from "./scratchState";
 import { store } from "./store";
 import { IconButton } from "./ui";
+import { launchChips } from "./launch";
+import { openLaunchSheet } from "./LaunchSheet";
 
 type Menu = { key: string; x: number; y: number };
 
@@ -48,6 +50,14 @@ export function TabRail() {
       </div>
       <div className="flex shrink-0 items-center px-1">
         <IconButton icon={Plus} label="New tab (Ctrl+Shift+T)" size="sm" onClick={() => void newTabWithPicker()} />
+        <IconButton
+          icon={ChevronDown}
+          label="New tab with options: model, permission mode, worktree (Ctrl+Shift+N)"
+          size="sm"
+          data-new-tab-options
+          className="-ml-1 w-4"
+          onClick={() => void openLaunchSheet()}
+        />
         <IconButton
           icon={Pencil}
           label={`${scratchOpen ? "Close" : "Open"} the scratchpad (Ctrl+Shift+Space)`}
@@ -152,6 +162,8 @@ function TabItem({ tab, active, right, onMenu }: { tab: Tab; active: boolean; ri
   // Project accent: a 3 px inner left edge (box-shadow, so no layout change).
   const accent = useAtomValue(accentOfAtom)(tab.cwd);
   const accentsOn = useAtomValue(accentsOnAtom);
+  // Launch options (launch.ts): derived from the args, never stored.
+  const chips = tab.command === CLAUDE ? launchChips(tab.args) : [];
 
   return (
     <div
@@ -160,7 +172,7 @@ function TabItem({ tab, active, right, onMenu }: { tab: Tab; active: boolean; ri
       data-tab-key={tab.key}
       data-tab-accent={accentsOn ? accent.accent : undefined}
       style={accentsOn ? { boxShadow: `inset 3px 0 0 ${accentVar(accent.accent)}` } : undefined}
-      title={`${tab.cwd}\n${[tab.command, ...tab.args].join(" ")}`}
+      title={`${tab.cwd}\n${[tab.command, ...tab.args].join(" ")}${chips.length ? `\n${chips.join(", ")}` : ""}`}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault(); // no autoscroll on middle click
       }}
@@ -210,7 +222,17 @@ function TabItem({ tab, active, right, onMenu }: { tab: Tab; active: boolean; ri
             className="h-5 w-full min-w-0 rounded-sm border border-accent bg-bg-raised px-1 text-[12.5px] text-fg outline-none"
           />
         ) : (
-          <span className={`min-w-0 truncate ${dead ? "opacity-70" : ""}`}>{tab.title}</span>
+          <span className="flex min-w-0 items-center gap-1">
+            <span className={`min-w-0 truncate ${dead ? "opacity-70" : ""}`}>{tab.title}</span>
+            {chips.length > 0 && (
+              <span
+                data-tab-chips={chips.join(",")}
+                className="max-w-[90px] shrink-0 truncate rounded border border-border px-1 text-[10px] leading-[14px] font-medium text-fg-muted"
+              >
+                {chips.join(" ")}
+              </span>
+            )}
+          </span>
         )}
         {gauge && !editing && (
           <div data-tab-gauge className="mt-[3px] h-[2px] w-full overflow-hidden rounded-full bg-border" title={gauge.title}>

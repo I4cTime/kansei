@@ -37,6 +37,8 @@ export type PaletteActions = {
   activateTab: (key: string) => void;
   /** Folder picker, then prefs.newTabCommand (as Ctrl+Shift+T). */
   newTab: () => void | Promise<void>;
+  /** The New tab with options sheet (as Ctrl+Shift+N), for the active tab's folder. */
+  newTabWithOptions: () => void | Promise<unknown>;
   /** A login shell in `cwd`. */
   newShellTab: (cwd: string) => void;
   closeTab: (key: string) => void;
@@ -84,6 +86,14 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
   const shellCwd = active?.cwd ?? home ?? "/";
   out.push(
     { id: "tab:new", group: "Tabs", title: "New tab", hint: "Ctrl+Shift+T", run: () => act.newTab() },
+    {
+      id: "tab:new-options",
+      group: "Tabs",
+      title: "New tab with options",
+      hint: "Ctrl+Shift+N",
+      keywords: ["model", "permission", "plan", "worktree", "effort", "opus", "sonnet", "haiku"],
+      run: () => void act.newTabWithOptions(),
+    },
     { id: "tab:new-shell", group: "Tabs", title: "New shell tab", hint: tildify(shellCwd, home), keywords: ["terminal", "bash"], run: () => act.newShellTab(shellCwd) },
     {
       id: "tab:close",
