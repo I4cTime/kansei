@@ -42,6 +42,28 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
   JSON) opens a large sheet over the terminal area via the overlay host
   (`src/lib/overlay.ts`). Esc closes, Ctrl+S saves. Terminals keep running
   underneath.
+  Save conflicts (since 2026-12-15): the sheet keeps a disk baseline, the text
+  it last read from or wrote to disk (absent for a file it opened as new).
+  Before writing, Save reads the file again (`files.exists` + `files.readText`)
+  and compares (`checkSave` in `src/panels/shared/saveConflict.ts`, exact
+  strings, no line ending normalisation). Disk equal to the text being saved:
+  treated as saved, nothing written. Disk equal to the baseline: written, and
+  the written text becomes the baseline. Otherwise (content changed, the file
+  appeared where it was absent, or it was deleted) nothing is written and a bar
+  in the sheet says "This file changed on disk since you opened it." (deleted:
+  "This file was deleted on disk since you opened it.") with Cancel (close the
+  bar, keep editing), Reload from disk (editor text and baseline become the disk
+  content, edits dropped without a second confirmation; for a deleted file
+  Keep editing instead, which keeps the text and treats the file as new) and
+  Overwrite (write anyway). While the bar is open Ctrl+S and Save write
+  nothing, and Esc closes the bar before the unsaved-changes logic. "Save
+  anyway" on the invalid JSON bar skips only the JSON check; only Overwrite
+  skips the conflict check. Something can still write the file between the
+  check and the write: that race is accepted (no lock, no new IPC). Read-only
+  sheets and sheets with a custom `load` never write, so they are unaffected.
+  Live check hooks: `data-save-conflict="changed" | "gone"` on the bar,
+  `data-conflict-action="cancel" | "reload" | "keep" | "overwrite"` on its
+  buttons.
 
 ## Keyboard (handled at window level, xterm must not swallow them)
 
