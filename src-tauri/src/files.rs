@@ -34,14 +34,26 @@ pub fn home_dir() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "home directory not found".to_string())
 }
 
+/// `KANSEI_DATA_DIR` when it is a non-empty absolute path (anything else is
+/// ignored and the normal data dir is used).
+fn data_dir_override_from(var: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var.filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+}
+
+/// True when the data dir comes from `KANSEI_DATA_DIR`: a scratch or test
+/// instance. Such an instance gets no default workspace root (see
+/// `board::workspace_roots`), so it never writes into the real workspace.
+pub fn data_dir_overridden() -> bool {
+    data_dir_override_from(std::env::var_os("KANSEI_DATA_DIR")).is_some()
+}
+
 pub fn app_data_dir() -> Result<PathBuf, String> {
     // KANSEI_DATA_DIR lets a test instance keep its tabs and prefs apart from
     // the real ones without touching XDG_DATA_HOME (which would also move mise).
-    if let Some(dir) = std::env::var_os("KANSEI_DATA_DIR").filter(|v| !v.is_empty()) {
-        let dir = PathBuf::from(dir);
-        if dir.is_absolute() {
-            return Ok(dir);
-        }
+    if let Some(dir) = data_dir_override_from(std::env::var_os("KANSEI_DATA_DIR")) {
+        return Ok(dir);
     }
     dirs::data_dir()
         .map(|d| d.join("kansei"))
@@ -562,6 +574,8 @@ pub struct Paths {
     workflows_dir: String,
     projects_dir: String,
     app_data: String,
+    /// `app_data` comes from `KANSEI_DATA_DIR` (no default workspace root).
+    app_data_override: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -584,6 +598,7 @@ pub async fn claude_paths() -> Result<Paths, String> {
         let home = home_dir()?;
         let claude = home.join(".claude");
         let app_data = app_data_dir()?;
+        // Best effort: a data dir that cannot be created fails each write with its own message.
         let _ = fs::create_dir_all(&app_data);
         Ok(Paths {
             home: s(&home),
@@ -596,6 +611,7 @@ pub async fn claude_paths() -> Result<Paths, String> {
             projects_dir: s(&claude.join("projects")),
             claude_dir: s(&claude),
             app_data: s(&app_data),
+            app_data_override: data_dir_overridden(),
         })
     })
     .await
@@ -819,6 +835,15 @@ pub async fn fs_mkdir(path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_dir_override_needs_an_absolute_path() {
+        let o = |v: &str| data_dir_override_from(Some(v.into()));
+        assert_eq!(data_dir_override_from(None), None);
+        assert_eq!(o(""), None);
+        assert_eq!(o("relative/dir"), None);
+        assert_eq!(o("/tmp/scratch"), Some(PathBuf::from("/tmp/scratch")));
+    }
 
     struct Fixture {
         _tmp: tempfile::TempDir,

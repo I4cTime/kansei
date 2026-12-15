@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 use tauri::Manager;
@@ -13,9 +13,17 @@ use tauri::Manager;
 #[derive(Default)]
 pub struct DriverState(Mutex<HashMap<u64, mpsc::Sender<String>>>);
 
+impl DriverState {
+    /// The pending replies; a lock poisoned by a panicked thread is taken over
+    /// (the map stays usable), as in `PtyState::lock`.
+    fn pending(&self) -> MutexGuard<'_, HashMap<u64, mpsc::Sender<String>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 #[tauri::command]
 pub fn driver_result(state: tauri::State<'_, DriverState>, id: u64, result: String) {
-    if let Some(tx) = state.0.lock().unwrap().remove(&id) {
+    if let Some(tx) = state.pending().remove(&id) {
         let _ = tx.send(result);
     }
 }
@@ -50,8 +58,10 @@ pub fn start(app: &tauri::AppHandle) {
             while reader.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
                 seq += 1;
                 let (tx, rx) = mpsc::channel();
-                app.state::<DriverState>().0.lock().unwrap().insert(seq, tx);
-                let code = serde_json::to_string(line.trim_end_matches(['\n', '\r'])).unwrap();
+                app.state::<DriverState>().pending().insert(seq, tx);
+                // Serialising a &str to a JSON string cannot fail.
+                let code =
+                    serde_json::to_string(line.trim_end_matches(['\n', '\r'])).unwrap_or_default();
                 let js = format!("window.__kanseiDriverRun({seq}, {code})");
                 match app.get_webview_window("main") {
                     Some(w) => {

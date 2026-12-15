@@ -4,17 +4,23 @@
 // today's usage fresh for the Today strip when the Calendar is not loading it.
 import { schedule as scheduleIpc, type Schedule } from "../../lib/ipc";
 import { store, toastError } from "../../app/store";
+import { streaks } from "../../app/streaks";
 import { sanitizeSchedule, scheduleAtom, todayAtom, todayYmd } from "./model";
 import { loadUsage, usageIsStale } from "./usage";
 
 /** Wait after boot before the first usage refresh, so it does not compete with the first paint. */
 const USAGE_BOOT_DELAY_MS = 3_000;
 
-/** Load today's usage when no load covered it within the usage interval (errors stay quiet here). */
+/** Load today's usage when no load covered it within the usage interval (one toast per failure streak). */
 function refreshTodayUsage(): void {
   const today = store.get(todayAtom);
   if (document.hidden || !usageIsStale(today)) return;
-  loadUsage(today, today).catch(() => {});
+  loadUsage(today, today).then(
+    () => streaks.ok("usage:today"),
+    (e) => {
+      if (streaks.fail("usage:today")) toastError(e, "Could not refresh today's usage");
+    },
+  );
 }
 
 export async function loadSchedule(): Promise<void> {
@@ -54,6 +60,11 @@ export function startCalendar(): void {
     if (store.get(todayAtom) === now) return;
     store.set(todayAtom, now);
     // A new day: Today in SCHEDULE.md moves on too.
-    scheduleIpc.render().catch(() => {});
+    scheduleIpc.render().then(
+      () => streaks.ok("schedule:render"),
+      (e) => {
+        if (streaks.fail("schedule:render")) toastError(e, "Could not update SCHEDULE.md");
+      },
+    );
   }, 60_000);
 }

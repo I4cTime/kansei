@@ -130,6 +130,7 @@ function Drawer() {
         if (live) unlisten = u;
         else u();
       })
+      // No OS drag and drop (the listener could not attach): the drawer still works, "@" adds files.
       .catch(() => {});
     return () => {
       live = false;

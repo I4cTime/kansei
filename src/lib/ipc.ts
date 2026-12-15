@@ -13,6 +13,8 @@ export type Paths = {
   workflowsDir: string;
   projectsDir: string;
   appData: string;
+  /** appData comes from KANSEI_DATA_DIR: no default workspace root. */
+  appDataOverride: boolean;
 };
 
 export type Entry = {

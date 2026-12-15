@@ -23,6 +23,7 @@ import { prefsAtom, spawnCommand } from "./prefs";
 import { resumeCandidate, spawnArgs } from "./resume";
 import { matchShortcut } from "./shortcuts";
 import { store, toastError } from "./store";
+import { streaks } from "./streaks";
 import { getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { readTerminalTheme, themeTickAtom } from "./terminalTheme";
 
@@ -177,6 +178,7 @@ function ensureEntry(key: string): Entry {
     if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && !ev.altKey) {
       if (ev.code === "KeyC") {
         const sel = term.getSelection();
+        // Clipboard refused: nothing was copied and the selection stays, retry is one key away.
         if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
         ev.preventDefault();
         return false;
@@ -185,6 +187,7 @@ function ensureEntry(key: string): Entry {
         navigator.clipboard
           ?.readText()
           .then((text) => text && term.paste(text))
+          // Clipboard refused or empty: nothing to paste.
           .catch(() => {});
         ev.preventDefault();
         return false;
@@ -197,7 +200,15 @@ function ensureEntry(key: string): Entry {
     if (isTypedInput(data)) leaveLink(key);
     const tab = getTab(key);
     if (tab?.id && tab.status === "alive") {
-      pty.write(tab.id, data).catch(() => {});
+      // Input to a pty that died without an exit event would vanish: say so
+      // once per failure streak (not per key), again after a write succeeds.
+      const streak = `pty:${key}`;
+      pty.write(tab.id, data).then(
+        () => streaks.ok(streak),
+        (err) => {
+          if (streaks.fail(streak)) toastError(err, `Could not send input to ${tab.title}`);
+        },
+      );
       noteTabInput(key, data);
     }
   };
@@ -302,6 +313,7 @@ export function disposeTerminal(key: string) {
   e.staging?.remove();
   entries.delete(key);
   lastArgs.delete(key);
+  streaks.drop(`pty:${key}`);
   for (const [id, k] of idToKey) if (k === key) idToKey.delete(id);
 }
 
@@ -324,6 +336,7 @@ export function fitTerminal(key: string): Dims | null {
   const tab = getTab(key);
   if (tab?.id && (!e.lastSent || e.lastSent.cols !== dims.cols || e.lastSent.rows !== dims.rows)) {
     e.lastSent = dims;
+    // A pty that just exited cannot resize; a live one gets the size on the next fit.
     pty.resize(tab.id, dims.cols, dims.rows).catch(() => {});
   }
   return dims;
@@ -389,7 +402,7 @@ export async function spawnTab(key: string): Promise<void> {
       hookEvents: hooked.hookEvents,
     });
     if (!getTab(key) || !entries.has(key)) {
-      // Closed while spawning.
+      // Closed while spawning (a pty that is already gone needs no kill).
       pending.delete(id);
       pty.kill(id).catch(() => {});
       return;

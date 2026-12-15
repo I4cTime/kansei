@@ -264,6 +264,15 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Fixed
 
+- A scratch instance (`KANSEI_DATA_DIR` set, no `workspaceRoots` in its
+  prefs.json) no longer defaults to `~/Develop` as its workspace root, so it
+  cannot rewrite the real `SCHEDULE.md` from an empty board cache, regenerate
+  `PROJECTS.md` from an empty registry or append imports to `CLAUDE.md`. The
+  normal data dir keeps the `~/Develop` default (2026-12-14).
+- Background failures that used to vanish now show one toast when they start
+  (again only after the action worked in between): keystrokes to a tab whose
+  pty no longer accepts input, the waiting notification, the minute refresh
+  of today's usage and the midnight SCHEDULE.md render (2026-12-14).
 - Links that claude prints as hyperlinks (OSC 8) open again. They used to show
   a "Do you want to navigate" popup and then do nothing, because xterm's
   built-in handler ends in `window.open()`, which the webview ignores. Web and

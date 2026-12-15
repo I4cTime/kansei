@@ -9,3 +9,6 @@ packaging/arch/pkg/
 packaging/arch/kansei/
 packaging/arch/tsukue/
 __pycache__/
+
+# Agent worktrees (other checkouts of this repo)
+.claude/worktrees/
