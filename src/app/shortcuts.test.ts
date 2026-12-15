@@ -39,6 +39,12 @@ describe("shortcuts", () => {
     expect(matchShortcut(key("KeyT"))).toEqual({ type: "newTab" });
   });
 
+  it("maps Ctrl+Shift+F to find in terminal and leaves Ctrl+F to the terminal", () => {
+    expect(matchShortcut(key("KeyF"))).toEqual({ type: "find" });
+    expect(matchShortcut(key("KeyF", { ctrlKey: true, key: "f" }))).toBeNull();
+    expect(matchShortcut(key("KeyF", { ctrlKey: true, shiftKey: true, altKey: true }))).toBeNull();
+  });
+
   it("labels the nav hints", () => {
     expect(panelShortcut("board", 1)).toBe("Ctrl+Shift+2");
     expect(panelShortcut("workflows", 9)).toBe("Ctrl+Shift+0");

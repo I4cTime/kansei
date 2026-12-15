@@ -48,6 +48,8 @@ import { fileFor as permissionsFileFor, loadFile as permissionsLoadFile, loadSou
 import { context as contextIpc } from "../lib/ipc";
 import { openContextSheet } from "../panels/context/ContextSheet";
 import * as contextModel from "../panels/context/model";
+import { closeFind, findAtom, findSnapshot, findStep, findTargetKey, openFind, setFindFlag, setFindQuery } from "./findState";
+import { counterText as findCounterText, matchColors as findMatchColors, queryError as findQueryError } from "./find";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -332,6 +334,58 @@ export function installDriver() {
      * aboutTokens, barPercent, maxLoaded, kindLabel, sectionOf.
      */
     context: { stack: contextIpc.stack, read: contextIpc.read, open: openContextSheet, ...contextModel },
+    /**
+     * Find in terminal: open(key?) (the bar on the focused pane's tab by default; false with a toast without a tab),
+     * close(key?), query(q, key?) (type into the bar: sets the query and searches as typing does), flag("caseSensitive" |
+     * "regex", on, key?), next(key?), prev(key?), state(key?) ({ key, open, query, caseSensitive, regex, results,
+     * counter, tone }: the model, with the counter text the bar renders), counter(key?) (the counter as rendered in the
+     * DOM, null without a bar), run(q, flags?, key?) (open, set the flags and query, wait for the 200 ms addon refresh,
+     * return state()), targetKey(), findAtom, and the pure counterText, queryError, matchColors.
+     */
+    find: {
+      findAtom,
+      targetKey: findTargetKey,
+      open: (key?: string) => openFind(key ?? findTargetKey()),
+      close: (key?: string) => closeFind(key ?? findTargetKey()),
+      query: (q: string, key?: string) => {
+        const k = key ?? findTargetKey();
+        if (k) setFindQuery(k, q);
+        return findSnapshot(k);
+      },
+      flag: (name: "caseSensitive" | "regex", on: boolean, key?: string) => {
+        const k = key ?? findTargetKey();
+        if (k) setFindFlag(k, name, on);
+        return findSnapshot(k);
+      },
+      next: (key?: string) => {
+        const k = key ?? findTargetKey();
+        if (k) findStep(k, 1);
+        return findSnapshot(k);
+      },
+      prev: (key?: string) => {
+        const k = key ?? findTargetKey();
+        if (k) findStep(k, -1);
+        return findSnapshot(k);
+      },
+      state: (key?: string) => findSnapshot(key ?? findTargetKey()),
+      counter: (key?: string) => {
+        const k = key ?? findTargetKey();
+        if (!k) return null;
+        return document.querySelector(`[data-find-bar="${CSS.escape(k)}"] [data-find-counter]`)?.textContent ?? null;
+      },
+      run: async (q: string, flags: { caseSensitive?: boolean; regex?: boolean } = {}, key?: string) => {
+        const k = key ?? findTargetKey();
+        if (!k || !openFind(k)) return null;
+        if (flags.caseSensitive !== undefined) setFindFlag(k, "caseSensitive", flags.caseSensitive);
+        if (flags.regex !== undefined) setFindFlag(k, "regex", flags.regex);
+        setFindQuery(k, q);
+        await new Promise((r) => setTimeout(r, 250));
+        return findSnapshot(k);
+      },
+      counterText: findCounterText,
+      queryError: findQueryError,
+      matchColors: findMatchColors,
+    },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {
       const el = document.querySelector<HTMLElement>(sel);

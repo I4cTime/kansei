@@ -17,6 +17,7 @@ import { activateTab, activeKeyAtom, closeTab, newTabWithPicker, openTab, reques
 import { rightKey, splitWith, unsplit } from "../split";
 import { toggleScratch } from "../scratchState";
 import { openLaunchSheet } from "../LaunchSheet";
+import { openFind } from "../findState";
 import { PRESETS } from "../theme/presets";
 import { buildCommands, type Command, type PaletteActions, type PaletteInput } from "./commands";
 import { pushRecent } from "./fuzzy";
@@ -68,6 +69,7 @@ export const actions: PaletteActions = {
   showContext: (cwd) => void openContextSheet(cwd),
   splitWith,
   unsplit,
+  findInTerminal: () => void openFind(),
   openPanel: (id) => setPrefs({ sidebarSection: id, sidebarCollapsed: false }),
   toggleSidebar: () => setPrefs({ sidebarCollapsed: !store.get(prefsAtom).sidebarCollapsed }),
   toggleScratch,

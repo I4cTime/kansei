@@ -15,6 +15,7 @@ const act = (): PaletteActions => ({
   showContext: vi.fn(),
   splitWith: vi.fn(),
   unsplit: vi.fn(),
+  findInTerminal: vi.fn(),
   openPanel: vi.fn(),
   toggleSidebar: vi.fn(),
   toggleScratch: vi.fn(),
@@ -49,7 +50,7 @@ describe("tabCommands", () => {
 
   it("lists Switch to per tab with the active one last, then the tab actions", () => {
     const list = tabCommands(tabs, "b", HOME, act());
-    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-options", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "tab:context", "split:a", "split:c"]);
+    expect(list.map((c) => c.id)).toEqual(["tab:a", "tab:c", "tab:b", "tab:new", "tab:new-options", "tab:new-shell", "tab:close", "tab:restart", "tab:rename", "tab:context", "find:open", "split:a", "split:c"]);
     expect(list[0]).toMatchObject({ group: "Tabs", title: "Switch to q-ring", hint: "~/Develop/products/q-ring" });
     expect(list[1].hint).toBe("~");
     expect(list.find((c) => c.id === "tab:new-shell")!.hint).toBe("~/Develop/lab/kansei");
@@ -69,6 +70,9 @@ describe("tabCommands", () => {
     void byId("tab:context").run();
     expect(a.showContext).toHaveBeenCalledWith("/home/me/Develop/lab/kansei");
     expect(byId("tab:context")).toMatchObject({ title: "Show session context", hint: "~/Develop/lab/kansei" });
+    void byId("find:open").run();
+    expect(byId("find:open")).toMatchObject({ title: "Find in terminal", hint: "Ctrl+Shift+F" });
+    expect(a.findInTerminal).toHaveBeenCalled();
     expect(a.activateTab).toHaveBeenCalledWith("a");
     expect(a.closeTab).toHaveBeenCalledWith("b");
     expect(a.renameTab).toHaveBeenCalledWith("b");
@@ -105,6 +109,7 @@ describe("tabCommands", () => {
       ["tab:restart", "No tab open"],
       ["tab:rename", "No tab open"],
       ["tab:context", "No tab open"],
+      ["find:open", "No tab open"],
     ]);
   });
 });

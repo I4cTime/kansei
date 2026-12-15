@@ -51,6 +51,8 @@ export type PaletteActions = {
   splitWith: (key: string) => void;
   /** Close the split's right pane. */
   unsplit: () => void;
+  /** Open the find bar on the focused pane's terminal. */
+  findInTerminal: () => void;
   openPanel: (id: string) => void;
   toggleSidebar: () => void;
   /** Open or close the prompt scratchpad drawer. */
@@ -71,7 +73,7 @@ const NO_TAB = "No tab open";
 
 /**
  * "Switch to <title>" per tab (the active one last), then the tab actions on the
- * active tab, then "Split with <title>" per tab except the active one and
+ * active tab and Find in terminal, then "Split with <title>" per tab except the active one and
  * "Close the right pane" while split (`right` = the right pane's tab key).
  */
 export function tabCommands(tabs: Tab[], activeKey: string | null, home: string | undefined, act: PaletteActions, right: string | null = null): Command[] {
@@ -137,6 +139,15 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
       run: () => {
         if (active) act.showContext(active.cwd);
       },
+    },
+    {
+      id: "find:open",
+      group: "Tabs",
+      title: "Find in terminal",
+      hint: "Ctrl+Shift+F",
+      keywords: ["search", "scrollback"],
+      disabled: active ? undefined : NO_TAB,
+      run: () => act.findInTerminal(),
     },
   );
   for (const t of tabs) {

@@ -8,6 +8,7 @@
 import "@xterm/xterm/css/xterm.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { b64ToBytes, hookEvents, pty, sessions } from "../lib/ipc";
@@ -16,6 +17,7 @@ import { worktreeOf } from "./launch";
 import { noteTabInput } from "./activity";
 import { isTypedInput } from "./links";
 import { hoverLink, leaveLink, openLink, rangeText, startLinkTracking } from "./terminalLinks";
+import { HIGHLIGHT_LIMIT } from "./find";
 import { overlayAtom } from "../lib/overlay";
 import { prefsAtom, spawnCommand } from "./prefs";
 import { resumeCandidate, spawnArgs } from "./resume";
@@ -30,6 +32,8 @@ type Entry = {
   key: string;
   term: Terminal;
   fit: FitAddon;
+  /** Find in scrollback (findState.ts drives it). */
+  search: SearchAddon;
   /** Element xterm is opened into; moved between containers if needed. */
   host: HTMLDivElement;
   opened: boolean;
@@ -151,6 +155,8 @@ function ensureEntry(key: string): Entry {
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT });
+  term.loadAddon(search);
   term.loadAddon(
     new WebLinksAddon((ev, uri) => void openLink(uri, ev), {
       hover: (ev, uri) => hoverLink(key, term, uri, null, ev),
@@ -162,7 +168,7 @@ function ensureEntry(key: string): Entry {
   const host = document.createElement("div");
   host.style.width = "100%";
   host.style.height = "100%";
-  e = { key, term, fit, host, opened: false, container: null, staging: null, lastSent: null, fitFrame: null };
+  e = { key, term, fit, search, host, opened: false, container: null, staging: null, lastSent: null, fitFrame: null };
   entries.set(key, e);
 
   term.attachCustomKeyEventHandler((ev) => {

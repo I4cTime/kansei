@@ -53,6 +53,7 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 - Ctrl+Shift+P opens the command palette (see "Command palette")
 - Ctrl+Shift+\ toggles the split terminal (see "Split terminal")
 - Ctrl+Shift+Space toggles the prompt scratchpad (see "Prompt scratchpad")
+- Ctrl+Shift+F finds in the focused terminal's scrollback (see "Find in terminal"); Ctrl+F stays with the terminal
 - Esc closes the editor sheet, Ctrl+S saves inside it
 
 ## Rust commands (all `#[tauri::command]`, args are camelCase JSON objects)
@@ -2948,3 +2949,98 @@ context_read(cwd: string, path: string): Promise<string>
 
 README (Projects line, the Session context paragraph under Projects and
 workspaces, the palette paragraph), CHANGELOG under Unreleased.
+
+## Find in terminal (added 2026-12-14)
+
+Search a terminal's scrollback with a small find bar, as in an editor. Uses
+`@xterm/addon-search` 0.16 (released with `@xterm/xterm` 6.0.0, as the fit,
+web-links and webgl addons in use).
+
+### Model (`src/app/find.ts`, pure, tested in `find.test.ts`)
+
+```ts
+type FindState = { open: boolean; query: string; caseSensitive: boolean; regex: boolean;
+                   results: { index: number; count: number } | null };   // index -1: none selected
+```
+
+- One `FindState` per tab key in `findAtom` (`src/app/findState.ts`); a tab
+  without one has `EMPTY_FIND`. Closing the bar keeps the query and the
+  toggles, so reopening on the same tab restores them; closing the tab drops
+  its state.
+- `queryError(query, regex)`: "Invalid pattern" when the regex does not
+  compile with the addon's flags, "Matches empty text" when it matches ""
+  (the addon skips empty matches, so such a pattern finds nothing useful);
+  null for plain text. An erroring query is not searched.
+- `counterText(state)`: "" without a query or before a search, the pattern
+  error, "No results" (danger tone), "3 of 17", "17 matches" / "1 match"
+  while none is selected, and "1000+" as the total from the highlight limit
+  (`HIGHLIGHT_LIMIT`, the addon's default).
+- `matchColors({ bg, accent, warn })` from the CSS tokens: every match is the
+  accent mixed 30 % into the background with an accent outline, the selected
+  match the warn colour at 45 % with a warn outline. All `#rrggbb` (the addon
+  requires it for backgrounds; `toHex6` reads `#rgb`, `#rrggbb`,
+  `#rrggbbaa` and `rgb()`, else the default dark tokens), so every theme and
+  preset works without a hard-coded colour. `searchOptions(flags, colors,
+  incremental)` builds the addon options with decorations on, which the
+  results event needs.
+
+### Terminal
+
+`ensureEntry` in `src/app/terminals.ts` loads one `SearchAddon` per terminal
+when it is created (`Entry.search`). The addon re-runs the search 200 ms after
+new output while a query is active, so the counter follows a streaming tab.
+
+### Behaviour (`src/app/findState.ts`, `src/app/FindBar.tsx`)
+
+- Ctrl+Shift+F (shortcut action `find`, code KeyF; not swallowed by xterm, as
+  every shortcut) or the palette's "Find in terminal" (Tabs group, id
+  `find:open`, hint Ctrl+Shift+F, disabled "No tab open") opens the bar on the
+  focused pane's tab: the right pane's tab while split and the right pane has
+  focus, else the active tab. With a sheet open it toasts "Close the open sheet
+  first"; without a tab "No tab open". When the bar is already open the
+  shortcut focuses its input again with the query selected.
+- The bar sits in the tab's pane (`TerminalView`), top right, above the
+  terminal; each pane of the split has its own. Input (label "Find in
+  terminal", placeholder "Find"), the counter, "Match case" and "Use regular
+  expression" toggles (`aria-pressed`), Previous (Shift+Enter) and Next
+  (Enter) buttons (disabled without matches) and Close (Esc).
+- Typing searches as you type (`findNext` with `incremental`, which keeps the
+  current match while it still matches); Enter = next, Shift+Enter =
+  previous, both wrap. Toggling a flag searches again with the same query.
+  Esc in the input closes the bar, clears the highlights and the selection and
+  focuses the terminal.
+- Window shortcuts keep working while the input has focus (they are handled
+  in the window's capture phase, as for the scratchpad editor).
+- Accessibility: a visually hidden `<label>` for the input, `aria-label` and
+  `title` on every button, the counter in a `role="status"` `aria-live="polite"`
+  region, `aria-invalid` on the input for a pattern error.
+- A theme change (`themeTickAtom`) re-highlights open searches in the new
+  colours.
+- Dev driver: `t.find.{open, close, query, flag, next, prev, state, counter,
+  run, targetKey, findAtom, counterText, queryError, matchColors}`;
+  `t.find.run(q, flags?)` opens the bar, sets flags and query, waits 250 ms and
+  returns `state()` (with the counter text); `t.find.counter()` reads the
+  rendered counter.
+
+### Module ownership
+
+`src/app/find.ts` (pure rules), `src/app/findState.ts` (atoms and actions),
+`src/app/FindBar.tsx` (the bar), the addon in `src/app/terminals.ts`, the
+shortcut in `shortcuts.ts` / `keyboard.ts`, the command in
+`src/app/palette/commands.ts`. No Rust.
+
+### Tests
+
+`find.test.ts`: pattern errors, counter texts and tones, colour normalising
+and mixing with fallbacks, option mapping. `shortcuts.test.ts`: Ctrl+Shift+F
+maps to `find`, Ctrl+F does not. `commands.test.ts`: the command, its hint and
+its disabled reason.
+
+### As implemented (2026-12-14)
+
+- Addon 0.16 stores the new options before comparing them with the last
+  ones, so a flag change with the same query never re-highlighted (the counter
+  kept the old total). `setFindFlag` clears the decorations first, which drops
+  the addon's cached term and forces a fresh highlight.
+- The match nearest the top right corner can sit under the bar; Enter moves
+  on as usual.

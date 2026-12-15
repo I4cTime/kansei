@@ -11,7 +11,8 @@ export type ShortcutAction =
   | { type: "panel"; id: string }
   | { type: "palette" }
   | { type: "toggleSplit" }
-  | { type: "toggleScratch" };
+  | { type: "toggleScratch" }
+  | { type: "find" };
 
 /**
  * Panels past the tenth have their own letter (Ctrl+Shift+1..9,0 cover the
@@ -52,6 +53,8 @@ export function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
       return { type: "toggleSplit" };
     case "Space":
       return { type: "toggleScratch" };
+    case "KeyF":
+      return { type: "find" };
   }
   for (const [id, k] of Object.entries(PANEL_KEYS)) if (e.code === k.code) return { type: "panel", id };
   // Digit1..9 are sections 1..9, Digit0 is section 10.
