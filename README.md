@@ -65,7 +65,7 @@ before you install it:
   [Board](#board). Until then the Board shows a setup card and the Calendar
   plans days without tasks.
 - **Everything else is generic Claude Code tooling**: Projects, Sessions,
-  Memory, Rules, MCPs, Agents, Skills, Workflows, Hooks, Settings, Themes and
+  Memory, Rules, MCPs, Agents, Skills, Plugins, Workflows, Hooks, Settings, Themes and
   the terminal tabs work on any machine with Claude Code, and they edit the
   real files under `~/.claude` and `~/.claude.json`. Kansei never touches
   `~/.claude/.credentials.json`.
@@ -136,7 +136,7 @@ pnpm tauri dev   # or ./run-dev.sh, see Run below
 
 ## Panels
 
-The sidebar has twelve panels. The first ten have Ctrl+Shift+1..9 and 0
+The sidebar has thirteen panels. Ten of them have Ctrl+Shift+1..9 and 0
 shortcuts (see [Keyboard](#keyboard)).
 
 - **Projects**: every project under your workspace roots as a tree; open one
@@ -151,6 +151,9 @@ shortcuts (see [Keyboard](#keyboard)).
   text of every transcript (your prompts and Claude's replies, subagents
   included) through a small index in the app data dir, with highlighted
   snippets; the command palette shows those hits too when few commands match.
+  The chevron on a row opens which models did the work in that session: the
+  main thread and each subagent run (agent type, description, model, tokens,
+  tool uses) and the share of output tokens each side wrote.
 - **Memory**: the `CLAUDE.md` files and the per-project memory folders under
   `~/.claude/projects`. The List / Graph switch in the header shows every
   memory note of every folder as a node graph of the `[[links]]` between
@@ -171,6 +174,16 @@ shortcuts (see [Keyboard](#keyboard)).
 - **Agents**: subagent definitions in `~/.claude/agents` and the project's
   `.claude/agents`.
 - **Skills**: skills in `~/.claude/skills` and the project's `.claude/skills`.
+- **Plugins**: the installed Claude Code plugins, grouped by marketplace, with
+  a search box. Each shows what it adds to a session (skills, commands,
+  agents, hook events, MCP and LSP servers, output styles and more; its
+  files open read only) and an enabled switch that writes `enabledPlugins` in
+  `~/.claude/settings.json`, or in the project's `.claude/settings.json` or
+  `.claude/settings.local.json`, with a warning when another settings file
+  overrides it. Kansei never installs, updates or removes a plugin: it shows
+  the `claude plugin` command to copy. A read-only Marketplaces list shows
+  where they come from. A running session picks up a change after
+  `/reload-plugins` or at its next start.
 - **Workflows**: the workflow scripts in `~/.claude/workflows`.
 - **Hooks**: the hooks in the user `settings.json` or the project's
   `.claude/settings.json`.
@@ -183,8 +196,24 @@ shortcuts (see [Keyboard](#keyboard)).
   where each comes from: the place to look when Claude asks more, or less,
   than expected.
 
-Rules, Agents, Skills, MCPs, Hooks and Settings have a User / Project scope
+Rules, Agents, Skills, Plugins, MCPs, Hooks and Settings have a User / Project scope
 switch; Project means the folder of the active tab.
+
+**Live reload**: the panels follow the files they show. One inotify watcher
+in the Rust core looks at `~/.claude` (settings, agents, skills, rules,
+workflows, the plugin lists, transcripts, live sessions, memory),
+`~/.claude.json`, the active tab's project files and the top two levels of
+each workspace root, and tells the open panel which kind of file changed;
+the panel reloads quietly, keeping your search, selection, open rows and
+scroll position. It never reloads an editor or a form with unsaved changes
+(that waits until you save or revert), and never watches Kansei's own data
+dir, project source trees or `node_modules`. Projects and Sessions still
+refresh once a minute for what a watch cannot see (a crashed session, deeper
+project folders, the "5 min ago" times). Turn it off in Settings, This app,
+"Watch files for changes": then Projects and Sessions refresh every 15 s and
+the rest on their Refresh button, as before. If the system's inotify limit
+refuses a folder, one toast says so and the panels that read it go back to
+their timers.
 
 **Command palette**: Ctrl+Shift+P opens a fuzzy palette over the terminal
 column: switch, open, close, restart or rename tabs, open any panel, open a
@@ -440,9 +469,13 @@ for the last 14 days (today in the accent colour, hover a bar for its numbers,
 click it to pick that day), and a Usage block shows the picked day (today
 unless you opened or picked another): tokens in (fresh input plus cache writes
 and reads), tokens out, the cache hit share and the turn count, the five
-projects with the most tokens in, and the turns per model. Tokens only, no
-prices. The numbers come from the transcripts under `~/.claude/projects`
-(subagents count towards their session), indexed incrementally into
+projects with the most tokens in. A Models block below shows, for that day,
+the visible week or month or the last 14 days, each model's input, cache
+write, cache read and output tokens with its share of the total, and the
+headline "main N % / subagents M % of output": how much of the writing the
+main session did and how much its subagents did. Tokens only, no prices. The numbers come from the transcripts under `~/.claude/projects`
+(subagents count towards their session, and are kept apart for the split),
+indexed incrementally into
 `<appData>/usage/` with the activity dots' five-minute refresh or the block's
 Refresh button. The Today strip adds today's total (`· 31M tok`).
 
@@ -511,10 +544,10 @@ other way round. Spec: `CONTRACT.md`, "Themes".
 ## Keyboard
 
 Ctrl+Shift+T new tab, Ctrl+Shift+N new tab with options, Ctrl+Shift+W close, Ctrl+PageUp/PageDown switch,
-Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 jump to the first ten
-sections in nav order (Projects, Board, Calendar, Sessions, Memory, Rules,
-MCPs, Agents, Skills, Workflows), Ctrl+Shift+H opens Hooks and Ctrl+Shift+,
-Settings, Ctrl+Shift+P toggles the command palette (see
+Ctrl+Shift+B toggle sidebar, Ctrl+Shift+1..9 and 0 open Projects, Board,
+Calendar, Sessions, Memory, Rules, MCPs, Agents, Skills and Workflows,
+Ctrl+Shift+H opens Hooks and Ctrl+Shift+, Settings (Plugins has no key; use
+the palette), Ctrl+Shift+P toggles the command palette (see
 [Panels](#panels)), Ctrl+Shift+\\ toggles the split terminal and Ctrl+Shift+Space the
 prompt scratchpad (see [Run](#run); inside it Ctrl+Enter sends, Ctrl+Shift+Enter
 pastes, Ctrl+L clears, Esc returns to the terminal), Ctrl+Shift+F finds in the terminal (see [Run](#run); Enter and Shift+Enter step, Esc closes), Esc closes the editor sheet, the palette and the

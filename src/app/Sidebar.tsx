@@ -122,10 +122,10 @@ export function Sidebar() {
 
       {PANELS.length > 0 && (
         <nav className={`flex shrink-0 flex-col gap-px py-1.5 ${collapsed ? "items-center" : "px-1.5"} ${collapsed ? "" : "border-b border-border"}`}>
-          {PANELS.map((p, i) => {
+          {PANELS.map((p) => {
             const isActive = p.id === active?.id;
             const Icon = p.icon;
-            const keys = panelShortcut(p.id, i);
+            const keys = panelShortcut(p.id);
             const hint = keys ? ` (${keys})` : "";
             const failed = p.id === "mcps" && mcpFailed > 0 ? `${mcpFailed} MCP ${mcpFailed === 1 ? "server" : "servers"} failed to start` : null;
             return (

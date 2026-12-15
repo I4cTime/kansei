@@ -4,7 +4,7 @@
 // helpers below and the JSON result is handed back through driver_result.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { activity as activityIpc, hookEvents as hookEventsIpc, pty, files, memory, mcp, projects as projectsIpc, sessions as sessionsIpc, project as projectIpc, workspace as workspaceIpc, board as boardIpc, schedule as scheduleIpc } from "../lib/ipc";
+import { activity as activityIpc, hookEvents as hookEventsIpc, pty, files, memory, mcp, plugins as pluginsIpc, projects as projectsIpc, sessions as sessionsIpc, project as projectIpc, workspace as workspaceIpc, board as boardIpc, schedule as scheduleIpc } from "../lib/ipc";
 import { projectAtom, refreshProject } from "./project";
 import * as terminals from "./terminals";
 import * as tabs from "./tabs";
@@ -28,6 +28,8 @@ import { rank, score } from "./palette/fuzzy";
 import { search as searchIpc } from "../lib/ipc";
 import { indexStatusAtom, indexingAtom, refreshIndex } from "../panels/sessions/search";
 import { formatTokens, loadUsage, usageDaysAtom, usageStatusAtom } from "../panels/calendar/usage";
+import { breakdownLoadingAtom, breakdownsAtom, loadBreakdown } from "../panels/sessions/breakdown";
+import { modelRows, outputSplit, sessionSplit, shortModel, sumModels } from "../panels/shared/models";
 import { ACCENT_NAMES, accentFor, accentVar, tabAccent, tabProject } from "./accents";
 import { accentOfAtom, activeAccentAtom } from "./accentState";
 import { checkAll as mcpCheckAll, checkServers as mcpCheckServers, checkingAtom as mcpCheckingAtom, failedCountAtom as mcpFailedCountAtom, healthAtom as mcpHealthAtom } from "../panels/mcps/health";
@@ -50,6 +52,10 @@ import { openContextSheet } from "../panels/context/ContextSheet";
 import * as contextModel from "../panels/context/model";
 import { closeFind, findAtom, findSnapshot, findStep, findTargetKey, openFind, setFindFlag, setFindQuery } from "./findState";
 import { counterText as findCounterText, matchColors as findMatchColors, queryError as findQueryError } from "./find";
+import * as pluginsModel from "../panels/plugins/model";
+import { areaVersionsAtom, lastAreaChange, nextAreaChange, reconfigure as watchReconfigure, refreshWatchStatus, reloadsRun, watchStatusAtom } from "./watch";
+import { watch as watchIpc, type WatchArea } from "../lib/ipc";
+import { focusAtom as pluginsFocusAtom, loadPlugins, reportAtom as pluginsReportAtom, setEnabled as pluginsSetEnabled, showPlugin } from "../panels/plugins/state";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -74,7 +80,7 @@ export function installDriver() {
     dismissOverlay,
     invoke,
     listen,
-    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
+    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, plugins: pluginsIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
     /**
      * Board atoms and pure helpers (boardConfigAtom, snapshotAtom, ghStatusAtom, laneGroups, areaProject...) and its
      * actions (configureBoard, disconnectBoard, refreshBoard, setItemField: writes to GitHub).
@@ -107,6 +113,12 @@ export function installDriver() {
      * (debounced 250 ms); usageDaysAtom (Map by date), usageStatusAtom, formatTokens.
      */
     usage: { usageDaysAtom, usageStatusAtom, loadUsage, formatTokens },
+    /**
+     * Model breakdown: load(sessionId, transcriptBytes, force?) -> SessionBreakdown (session_breakdown, cached by id),
+     * breakdownsAtom (id -> { bytes, at, data }), loadingAtom (ids being read), and the pure helpers shortModel(id),
+     * modelRows(models, subagentModels), sumModels(days), outputSplit(total, subagents), sessionSplit(breakdown).
+     */
+    breakdown: { load: loadBreakdown, breakdownsAtom, loadingAtom: breakdownLoadingAtom, shortModel, modelRows, sumModels, outputSplit, sessionSplit },
     /**
      * Split terminal: splitAtom ({ right: tab key | null, ratio }), splitWith(key), unsplit(), toggleSplit(),
      * setRatio(r) (clamped 0.3..0.7), rightKey() (the valid right tab or null), focusedPaneAtom.
@@ -287,6 +299,23 @@ export function installDriver() {
      * live pty; hooked = the last spawn's args carry --settings); status() and info() are the raw commands
      * (hook_events_status, hook_events_info); hookArgs and hasSettingsFlag are the pure arg rules.
      */
+    /**
+     * File watching (CONTRACT.md "File watching"): status() runs watch_status (and updates statusAtom); counts() is the
+     * events per area since start; next(area, timeoutMs = 5000) resolves { area, at } with the next event for the area,
+     * or null after the timeout; last(area) the epoch ms of its last event; reconfigure() sends watch_configure again;
+     * reloads() the reloads actually run (not events received) by area and by panel ("sessions:sessions",
+     * "projects:sessions", "calendar:sessions"), counted where the gate ran the reload.
+     */
+    watch: {
+      status: async () => (await refreshWatchStatus()) ?? watchIpc.status(),
+      statusAtom: watchStatusAtom,
+      versionsAtom: areaVersionsAtom,
+      counts: () => ({ ...store.get(areaVersionsAtom) }),
+      next: (area: WatchArea, timeoutMs = 5000) => nextAreaChange(area, timeoutMs),
+      last: (area: WatchArea) => lastAreaChange(area),
+      reconfigure: () => watchReconfigure(true).then(() => store.get(watchStatusAtom)),
+      reloads: () => reloadsRun(),
+    },
     hooks: {
       sources: async () => {
         const live = await hookEventsIpc.status();
@@ -386,6 +415,13 @@ export function installDriver() {
       queryError: findQueryError,
       matchColors: findMatchColors,
     },
+    /**
+     * Plugins: load(project?) runs plugins_list and stores it in reportAtom; show(id) opens the panel on a plugin
+     * (focusAtom); setEnabled(path, id, true | false | null) writes enabledPlugins in that settings file (null
+     * removes the entry), so point it at a throwaway project's settings in live checks; model is the pure helpers
+     * (groupByMarketplace, searchPlugins, switchState, applyEnabled, cliCommand, contentSummary, sourceLabel).
+     */
+    plugins: { load: loadPlugins, show: showPlugin, setEnabled: pluginsSetEnabled, reportAtom: pluginsReportAtom, focusAtom: pluginsFocusAtom, model: pluginsModel },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {
       const el = document.querySelector<HTMLElement>(sel);

@@ -8,6 +8,33 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Changed
 
+- **Panels follow the files on disk** (2026-12-15). A file watcher in the
+  Rust core (`notify` 9, inotify) watches what the panels read: `~/.claude`
+  settings, `CLAUDE.md`, agents, skills, rules, workflows and the plugin
+  lists, `~/.claude.json`, transcripts and live sessions, memory folders, the
+  active tab's project files (`CLAUDE.md`, `.mcp.json`, `.claude/`) and the
+  top two levels of each workspace root. It reports only which area changed
+  (`watch:changed { areas }`, at most every 500 ms per area, every 2 s for
+  sessions and `~/.claude.json`), and the open panel reloads quietly: the old
+  list stays until the new one is in, search, selection, open rows and scroll
+  stay, a failed reload keeps the old data with one toast. Forms with unsaved
+  changes (Hooks, Settings, Permissions, an MCP server being edited) and the
+  editor sheet are never reloaded. Kansei's data dir is never watched, so its
+  own writes cannot start a reload loop. Projects and Sessions keep a 60 s
+  timer (was 15 s) for what a watch cannot see. While a claude is busy its
+  transcript changes all the time: the Sessions list then reloads up to every
+  5 s (was every 15 s), Projects rescans for session changes at most every
+  15 s and Calendar and Today usage at most every 5 minutes, as before; an
+  idle machine does less work than before. A folder deleted and recreated,
+  or renamed away and recreated, is watched again. New commands
+  `watch_configure` (only registered project and scanned workspace roots)
+  and `watch_status`, events `watch:changed` and `watch:status`; Settings,
+  This app: "Watch files for changes" (`watchFiles`, default on; off is the
+  old timers). A refused watch (inotify limit) is one toast, sent the moment
+  it happens, and the affected panels go back to their timers.
+
+- Internal: the 3,500-line `src-tauri/src/board.rs` is split into
+  `src-tauri/src/board/`, one file per section; no behaviour change (2026-12-15).
 - **Tab status from Claude Code hooks** (2026-12-14). The Claude tabs Kansei
   spawns now report busy, waiting and done through Claude Code hooks instead
   of Kansei polling Claude Code's session files every second and running
@@ -27,6 +54,36 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Plugins panel** (2026-12-14). A new sidebar panel after Skills lists the
+  installed Claude Code plugins (`~/.claude/plugins/installed_plugins.json`)
+  grouped by marketplace, with a search box over names, descriptions and
+  everything a plugin adds. Each row shows its version, what it contributes
+  (skills, commands, agents, hook events, MCP and LSP servers, output styles,
+  workflows, themes, monitors, executables) and an enabled switch; the detail
+  lists every item with its `/plugin:name` form, opens skills, commands and
+  agents read only in the editor, and says which settings file decides the
+  state. The switch writes `enabledPlugins` in `~/.claude/settings.json`, or
+  in the project's `.claude/settings.json` or `.claude/settings.local.json`,
+  keeping every other key, and warns when a higher-precedence file overrides
+  it. Install, update and uninstall stay with the CLI: the panel shows the
+  exact `claude plugin` command with a copy button and never runs it. A
+  read-only Marketplaces list shows each marketplace's source, and ids enabled
+  in a settings file but not installed get their install command. Missing or
+  malformed manifests are listed with a note. The MCPs panel's plugin servers
+  get "Show in Plugins". Ctrl+Shift+1..9,0 are now bound to their panels by
+  id, so Workflows keeps Ctrl+Shift+0; Plugins has no key of its own.
+- **Model breakdown** (2026-12-14). See which model did the work. The
+  Calendar's Usage block gets a Models block for the day, the visible week or
+  month, or the last 14 days: per model the input, cache write, cache read
+  and output tokens and the share of the total, under the headline
+  "main N % / subagents M % of output". In Sessions a row's chevron opens the
+  session as a tree: the main thread with its models and tokens, then each
+  subagent run in start order with its agent type, description, model,
+  tokens and tool uses. Model ids are shortened by rule (`claude-` prefix and
+  date suffix dropped). The usage index moves to version 2 and is rebuilt
+  once; the tree is read on demand (the new `session_breakdown` command) from
+  both transcript layouts, subagent files with their meta and the older
+  sidechain lines inside the main transcript.
 - **Find in terminal** (2026-12-14). Ctrl+Shift+F or "Find in terminal" in
   the palette opens a find bar at the top right of the focused terminal pane
   (each pane of the split has its own). It searches the scrollback as you
@@ -264,6 +321,18 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Fixed
 
+- The memory graph test "lays out 300 nodes in under 100 ms" no longer fails at
+  random in CI. It measured wall-clock time on GitHub's hosted runners, which
+  are slower than a desktop, and missed by 12 and 18 ms in two of about fifteen
+  runs. It now takes the best of five runs and allows 300 ms when `CI` is set;
+  the 100 ms budget holds everywhere else (2026-12-15).
+- Saving in the editor no longer silently overwrites a file that changed on
+  disk after the editor read it (Claude edits memory notes, CLAUDE.md and
+  settings while the editor is open), nor a new file that something else
+  created meanwhile. Save checks the file first and, if it changed or was
+  deleted, writes nothing and shows a bar with Overwrite, Reload from disk (or
+  Keep editing for a deleted file) and Cancel. If the file already holds the
+  text being saved, it counts as saved (2026-12-15).
 - A scratch instance (`KANSEI_DATA_DIR` set, no `workspaceRoots` in its
   prefs.json) no longer defaults to `~/Develop` as its workspace root, so it
   cannot rewrite the real `SCHEDULE.md` from an empty board cache, regenerate

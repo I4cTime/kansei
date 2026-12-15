@@ -1,18 +1,22 @@
 // Calendar panel (CONTRACT.md "Board and Calendar", "Usage"): week (default)
 // or month view of the plan layer (weekly rhythm + per-day overrides in
 // schedule.json), the board tasks scheduled on each day, the Claude prompts
-// per project that day, and the tokens used: a 14-day strip under the grid
-// and the selected day's Usage block. Tasks drag onto a day to get its date.
+// per project that day, and the tokens used: a 14-day strip under the grid,
+// the selected day's Usage block and the Models block (which model did the
+// work, main thread vs subagents, for the day, the visible week or month, or
+// the strip's 14 days). Tasks drag onto a day to get its date.
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useAtomValue } from "jotai";
 import { ChevronLeft, ChevronRight, RefreshCw, Repeat } from "lucide-react";
 import { schedule as scheduleIpc, type BoardItem, type UsageDay } from "../../lib/ipc";
+import { useAreaReload, useWatching } from "../../app/watch";
 import { Badge, Button, IconButton, cx } from "../ui";
 import { EmptyState, Panel, SectionHeader } from "../shared/list";
 import { openSheet } from "../shared/Sheet";
 import { usePaths, useToast } from "../shared/hooks";
 import { basename } from "../shared/paths";
 import { plural } from "../shared/format";
+import { allTokens, modelRows, outputSplit, percent, splitLine, sumModels } from "../shared/models";
 import { AsOf, BoardNotice, useNow } from "../board/BoardPanel";
 import { refreshBoard, setItemField } from "../board/actions";
 import { areaOptions, boardConfigAtom, boardLoadingAtom, itemChip, projectNames, snapshotAtom } from "../board/model";
@@ -47,10 +51,10 @@ import {
   USAGE_REFRESH_MS,
   USAGE_STRIP_DAYS,
   USAGE_TOP_PROJECTS,
+  daysIn,
   formatTokens,
   inputTokens,
   loadUsage,
-  modelTurns,
   stripDays,
   topProjects,
   usageDaysAtom,
@@ -61,8 +65,15 @@ import {
 
 type View = "week" | "month";
 const MAX_CELL_TASKS = 4;
-/** Activity and usage reload together on this interval. */
+/** Activity and usage reload together on this interval while the watcher does not cover `sessions`. */
 const ACTIVITY_REFRESH_MS = USAGE_REFRESH_MS;
+/**
+ * While it does, a sessions change reloads them, at most as often as the timer
+ * did (usage re-reads grown transcripts): a busy claude costs no more than
+ * before, an idle machine costs nothing.
+ */
+const ACTIVITY_WATCH_MIN_MS = USAGE_REFRESH_MS;
+const ACTIVITY_AREAS = ["sessions"] as const;
 const DRAG_SLOP = 4;
 
 type Drag = { item: BoardItem; pointerId: number; x0: number; y0: number; x: number; y: number; active: boolean; over: Ymd | null };
@@ -179,13 +190,11 @@ function UsageStrip({ days, usage, today, selected, onPick }: { days: Ymd[]; usa
   );
 }
 
-/** The selected day's tokens: totals, the top projects with share bars, the models. Nothing without usage. */
+/** The selected day's tokens: totals and the top projects with share bars. Nothing without usage. */
 function UsageBlock({ date, today, day, home, loading, onRefresh }: { date: Ymd; today: Ymd; day: UsageDay | undefined; home?: string; loading: boolean; onRefresh: () => void }) {
   if (!day || day.total.turns === 0) return null;
   const projects = topProjects(day, USAGE_TOP_PROJECTS);
   const max = projects.length > 0 ? inputTokens(projects[0].usage) : 0;
-  const models = modelTurns(day);
-  const modelsText = models.map((m) => `${m.model} ${m.turns}`).join(", ");
   return (
     <div data-usage-day={date}>
       <SectionHeader
@@ -211,11 +220,80 @@ function UsageBlock({ date, today, day, home, loading, onRefresh }: { date: Ymd;
           );
         })}
       </div>
-      {models.length > 0 && (
-        <div className="truncate px-3 pt-1.5 text-[11px] text-fg-muted" title={`Turns per model: ${modelsText}`} data-usage-models="">
-          models: {modelsText}
+    </div>
+  );
+}
+
+type ModelScope = "day" | "range" | "strip";
+
+/**
+ * Which model did the work over a scope: the main / subagents split of output
+ * tokens, then one row per model (short id, share of all tokens with a bar,
+ * input, cache write, cache read, output and turns). Nothing without usage.
+ */
+function ModelsBlock({ days, scope, scopes, onScope }: { days: UsageDay[]; scope: ModelScope; scopes: { key: ModelScope; label: string }[]; onScope: (s: ModelScope) => void }) {
+  const sum = sumModels(days);
+  if (sum.total.turns === 0) return null;
+  const rows = modelRows(sum.models, sum.subagentModels);
+  const split = outputSplit(sum.total, sum.subagents);
+  const all = allTokens(sum.total);
+  return (
+    <div data-usage-models={scope}>
+      <SectionHeader
+        title="Models"
+        actions={
+          <div className="flex overflow-hidden rounded-ui border border-border" role="group" aria-label="Models over">
+            {scopes.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                aria-pressed={scope === s.key}
+                onClick={() => onScope(s.key)}
+                data-models-scope={s.key}
+                className={cx("cursor-pointer px-1.5 py-px text-[10px] font-medium", scope === s.key ? "bg-accent/15 text-accent" : "text-fg-muted hover:text-fg")}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        }
+      />
+      {split && (
+        <div
+          className="px-3 text-xs text-fg tabular-nums"
+          title={`Output tokens: ${formatTokens(sum.total.output - sum.subagents.output)} main thread, ${formatTokens(sum.subagents.output)} subagents`}
+          data-models-split=""
+        >
+          {splitLine(split)} <span className="text-fg-muted">of output</span>
         </div>
       )}
+      <div className="flex flex-col gap-1 px-3 pt-1.5">
+        {rows.map((r) => {
+          const u = r.usage;
+          const subOut = percent(r.subagents.output, u.output);
+          const tip = [
+            r.model,
+            `input ${u.input.toLocaleString()}, cache write ${u.cacheCreate.toLocaleString()}, cache read ${u.cacheRead.toLocaleString()}, output ${u.output.toLocaleString()}`,
+            `${plural(u.turns, "turn")}, ${plural(r.subagents.turns, "subagent turn")}`,
+            ...(subOut === null ? [] : [`subagents wrote ${subOut} % of its output`]),
+          ].join("\n");
+          return (
+            <div key={r.model} className="min-w-0" title={tip} data-usage-model={r.model}>
+              <div className="flex min-w-0 items-baseline gap-2 text-[11px]">
+                <span className="min-w-0 flex-1 truncate text-fg">{r.short}</span>
+                <span className="shrink-0 text-fg-muted tabular-nums">{percent(allTokens(u), all) ?? "0"} %</span>
+              </div>
+              <div className="mt-0.5 h-0.5 w-full rounded-full bg-border/60">
+                <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(2, r.share * 100)}%` }} />
+              </div>
+              <div className="truncate pt-px text-[10px] text-fg-muted tabular-nums">
+                in {formatTokens(u.input)} · write {formatTokens(u.cacheCreate)} · read {formatTokens(u.cacheRead)} · out {formatTokens(u.output)}
+                {r.subagents.turns > 0 && subOut !== null ? ` · sub ${subOut} %` : ""}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -242,6 +320,7 @@ export function CalendarPanel() {
   /** The day whose Usage block shows: the last day opened or picked, else today. */
   const [picked, setPicked] = useState<Ymd | null>(null);
   const selected = picked ?? today;
+  const [modelScope, setModelScope] = useState<ModelScope>("day");
 
   const items = useMemo(() => snap?.items ?? [], [snap]);
   const areas = useMemo(
@@ -259,6 +338,18 @@ export function CalendarPanel() {
   const to = weeks[weeks.length - 1][6];
 
   const strip = useMemo(() => stripDays(from, to, today), [from, to, today]);
+  /** The Models block's days: the selected day, the visible week or month (its own days only), or the strip. */
+  const modelDays = useMemo(() => {
+    if (modelScope === "day") return daysIn(usage, [selected]);
+    if (modelScope === "strip") return daysIn(usage, strip);
+    const visible = weeks.flat().filter((d) => view === "week" || inMonth(d, monthOf(anchor)));
+    return daysIn(usage, visible);
+  }, [modelScope, usage, selected, strip, weeks, view, anchor]);
+  const modelScopes: { key: ModelScope; label: string }[] = [
+    { key: "day", label: selected === today ? "Today" : shortDayLabel(selected) },
+    { key: "range", label: view === "week" ? "Week" : "Month" },
+    { key: "strip", label: `${USAGE_STRIP_DAYS} days` },
+  ];
 
   const loadUsageNow = useCallback(
     (silent: boolean, debounceMs?: number) => {
@@ -293,9 +384,14 @@ export function CalendarPanel() {
   );
   useEffect(() => {
     loadActivity(false);
+  }, [loadActivity]);
+  const watchingSessions = useWatching(ACTIVITY_AREAS);
+  useEffect(() => {
+    if (watchingSessions) return;
     const t = window.setInterval(() => !document.hidden && loadActivity(true), ACTIVITY_REFRESH_MS);
     return () => window.clearInterval(t);
-  }, [loadActivity]);
+  }, [loadActivity, watchingSessions]);
+  useAreaReload(ACTIVITY_AREAS, () => loadActivity(true), { minIntervalMs: ACTIVITY_WATCH_MIN_MS, name: "calendar" });
 
   const { drag, handlers, justDragged } = useTaskDrag((item, day) => void setItemField(item.itemId, "scheduled", day));
 
@@ -414,6 +510,7 @@ export function CalendarPanel() {
 
       <UsageStrip days={strip} usage={usage} today={today} selected={selected} onPick={(d) => setPicked(d === today ? null : d)} />
       <UsageBlock date={selected} today={today} day={usage.get(selected)} home={home} loading={usageLoading} onRefresh={() => loadUsageNow(false, 0)} />
+      <ModelsBlock days={modelDays} scope={modelScope} scopes={modelScopes} onScope={setModelScope} />
 
       {!config ? (
         <NoBoardLine className="px-3 pt-2" />

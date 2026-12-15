@@ -1,20 +1,36 @@
 // Calendar side effects: read schedule.json at boot, save every change
 // through schedule_write (which also renders SCHEDULE.md), keep the date
 // current so the Today strip and SCHEDULE.md roll over at midnight, and keep
-// today's usage fresh for the Today strip when the Calendar is not loading it.
+// today's usage fresh for the Today strip when the Calendar is not loading it
+// (while the watcher covers `sessions`: only after a change, at most once a
+// minute; otherwise every 5 minutes, CONTRACT.md "File watching").
 import { schedule as scheduleIpc, type Schedule } from "../../lib/ipc";
 import { store, toastError } from "../../app/store";
 import { streaks } from "../../app/streaks";
 import { sanitizeSchedule, scheduleAtom, todayAtom, todayYmd } from "./model";
-import { loadUsage, usageIsStale } from "./usage";
+import { USAGE_REFRESH_MS, loadUsage, usageIsStale, usageLoadedAt } from "./usage";
+import { lastAreaChange, watchingNow } from "../../app/watch";
 
 /** Wait after boot before the first usage refresh, so it does not compete with the first paint. */
 const USAGE_BOOT_DELAY_MS = 3_000;
+/**
+ * While watching: a sessions change newer than the last load is needed, and
+ * that load must be as old as the timer interval was (no more work than before).
+ */
+const USAGE_WATCH_MIN_MS = USAGE_REFRESH_MS;
 
-/** Load today's usage when no load covered it within the usage interval (one toast per failure streak). */
+/** True when today's usage should be read again now. */
+function todayUsageDue(today: string): boolean {
+  if (!watchingNow(["sessions"])) return usageIsStale(today);
+  const at = usageLoadedAt();
+  if (at === null || usageIsStale(today, Date.now(), Number.POSITIVE_INFINITY)) return true;
+  return lastAreaChange("sessions") > at && usageIsStale(today, Date.now(), USAGE_WATCH_MIN_MS);
+}
+
+/** Load today's usage when it is due (one toast per failure streak). */
 function refreshTodayUsage(): void {
   const today = store.get(todayAtom);
-  if (document.hidden || !usageIsStale(today)) return;
+  if (document.hidden || !todayUsageDue(today)) return;
   loadUsage(today, today).then(
     () => streaks.ok("usage:today"),
     (e) => {

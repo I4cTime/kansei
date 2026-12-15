@@ -48,6 +48,7 @@ export function AgentsPanel() {
       return { dir, exists, docs: exists ? await loadDocs(dir, [".md"]) : [] };
     }, [projectRoot]),
     [projectRoot],
+    { watch: projectRoot ? ["project"] : ["user"] },
   );
   const dirShown = agents.data ? tildify(agents.data.dir, paths?.home) : projectRoot ? "<project>/.claude/agents" : "~/.claude/agents";
 

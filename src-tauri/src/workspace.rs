@@ -335,7 +335,7 @@ fn register(nodes: &[WorkspaceNode]) {
     *LAST_PROJECTS.lock().unwrap_or_else(|p| p.into_inner()) = with_canonical(project_paths(nodes));
 }
 
-fn is_workspace_root(p: &Path) -> bool {
+pub fn is_workspace_root(p: &Path) -> bool {
     let roots = WORKSPACE_ROOTS.lock().unwrap_or_else(|p| p.into_inner());
     roots.contains(p) || p.canonicalize().is_ok_and(|c| roots.contains(&c))
 }

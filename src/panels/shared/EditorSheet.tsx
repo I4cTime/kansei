@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import { CodeEditor, langForPath, type Lang } from "./CodeEditor";
 import { errText, getPaths } from "./hooks";
 import { basename, tildify } from "./paths";
+import { checkSave, conflictText, type DiskText } from "./saveConflict";
 
 export type OpenEditorOptions = {
   path: string;
@@ -112,14 +113,21 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
   const [initial, setInitial] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isNew, setIsNew] = useState(false);
+  // The text last read from or written to disk; with isNew the file was absent.
   const [baseline, setBaseline] = useState("");
   const [text, setText] = useState("");
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [jsonError, setJsonError] = useState<string | null>(null);
+  // Set when a save found the file changed or deleted on disk; nothing was written.
+  const [conflict, setConflict] = useState<{ kind: "changed" | "gone"; skipJsonCheck: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
+  // Bumped by "Reload from disk" to remount the editor on the new text.
+  const [editorKey, setEditorKey] = useState(0);
 
   const lang = opts.lang ?? langForPath(opts.path);
   const dirty = !opts.readOnly && initial !== null && (isNew || text !== baseline);
+  /** The disk baseline: what the sheet last read or wrote, null for a file that was absent. */
+  const disk: DiskText = isNew ? null : baseline;
 
   useEffect(() => {
     getPaths().then((p) => setHome(p.home), () => {});
@@ -149,10 +157,16 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
     };
   }, [opts.path, opts.create, opts.load]);
 
+  /**
+   * `skipJsonCheck` ("Save anyway") skips only the JSON validity check.
+   * `overwrite` (the conflict bar's Overwrite) skips only the disk conflict check.
+   * While the conflict bar is open a plain save (Ctrl+S, Save) does nothing.
+   */
   const doSave = useCallback(
-    async (force = false) => {
+    async ({ skipJsonCheck = false, overwrite = false }: { skipJsonCheck?: boolean; overwrite?: boolean } = {}) => {
       if (saving || opts.readOnly) return;
-      if (lang === "json" && !force) {
+      if (conflict && !overwrite) return;
+      if (lang === "json" && !skipJsonCheck) {
         try {
           JSON.parse(text);
         } catch (e) {
@@ -163,9 +177,22 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
       setJsonError(null);
       setSaving(true);
       try {
-        await files.writeText(opts.path, text);
+        if (!overwrite) {
+          // Something can still write the file between this read and the write
+          // below. That race is accepted: no lock and no compare-and-write IPC.
+          const current: DiskText = (await files.exists(opts.path)) ? await files.readText(opts.path) : null;
+          const check = checkSave(disk, current, text);
+          if (check === "changed" || check === "gone") {
+            setConflict({ kind: check, skipJsonCheck });
+            return;
+          }
+          if (check === "write") await files.writeText(opts.path, text);
+        } else {
+          await files.writeText(opts.path, text);
+        }
         setBaseline(text);
         setIsNew(false);
+        setConflict(null);
         setConfirmDiscard(false);
         push({ kind: "info", text: `Saved ${basename(opts.path)}` });
         opts.onSaved?.(text);
@@ -175,16 +202,51 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
         setSaving(false);
       }
     },
-    [saving, lang, text, opts, push],
+    [saving, conflict, lang, text, disk, opts, push],
   );
+
+  /** Conflict bar: drop my edits and take the file as it is on disk now. */
+  const reloadFromDisk = useCallback(async () => {
+    try {
+      if (!(await files.exists(opts.path))) {
+        setConflict((c) => (c ? { ...c, kind: "gone" } : c));
+        return;
+      }
+      const content = await files.readText(opts.path);
+      setBaseline(content);
+      setIsNew(false);
+      setText(content);
+      setInitial(content);
+      setEditorKey((k) => k + 1);
+      setConflict(null);
+      setConfirmDiscard(false);
+      setJsonError(null);
+    } catch (e) {
+      push({ kind: "error", text: `Reload failed: ${errText(e)}` });
+    }
+  }, [opts.path, push]);
+
+  /** Conflict bar, deleted case: keep my text and treat the file as new (absent on disk). */
+  const keepEditingAsNew = () => {
+    setBaseline("");
+    setIsNew(true);
+    setConflict(null);
+  };
 
   // Keep the controller in sync with the latest state for the shell's Esc handling.
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const confirmRef = useRef(confirmDiscard);
   confirmRef.current = confirmDiscard;
+  const conflictRef = useRef(conflict);
+  conflictRef.current = conflict;
   ctl.dirty = () => dirtyRef.current;
   ctl.escape = () => {
+    // The conflict bar closes first (like its Cancel), before the discard logic.
+    if (conflictRef.current) {
+      setConflict(null);
+      return false;
+    }
     if (confirmRef.current) {
       setConfirmDiscard(false);
       return false;
@@ -202,6 +264,7 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
   };
 
   // Ctrl+S at window level (capture) so the terminal underneath cannot swallow it.
+  // While the conflict bar is open doSave returns without writing.
   const saveRef = useRef(doSave);
   saveRef.current = doSave;
   useEffect(() => {
@@ -233,7 +296,7 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
           </div>
         </div>
         {!opts.readOnly && (
-          <Button variant="primary" icon={Save} onClick={() => void doSave()} disabled={!dirty || saving || initial === null} title="Save (Ctrl+S)">
+          <Button variant="primary" icon={Save} onClick={() => void doSave()} disabled={!dirty || saving || initial === null || conflict !== null} title="Save (Ctrl+S)">
             Save
           </Button>
         )}
@@ -262,8 +325,34 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
           <Button variant="ghost" onClick={() => setJsonError(null)}>
             Fix it
           </Button>
-          <Button variant="danger" onClick={() => void doSave(true)}>
+          <Button variant="danger" onClick={() => void doSave({ skipJsonCheck: true })}>
             Save anyway
+          </Button>
+        </div>
+      )}
+
+      {conflict && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-danger bg-bg-raised px-3 py-1.5" data-save-conflict={conflict.kind}>
+          <span className="min-w-0 flex-1 text-xs text-fg">{conflictText(conflict.kind)}</span>
+          <Button variant="ghost" onClick={() => setConflict(null)} data-conflict-action="cancel">
+            Cancel
+          </Button>
+          {conflict.kind === "gone" ? (
+            <Button variant="ghost" onClick={keepEditingAsNew} data-conflict-action="keep">
+              Keep editing
+            </Button>
+          ) : (
+            <Button variant="ghost" onClick={() => void reloadFromDisk()} disabled={saving} data-conflict-action="reload">
+              Reload from disk
+            </Button>
+          )}
+          <Button
+            variant="danger"
+            onClick={() => void doSave({ skipJsonCheck: conflict.skipJsonCheck, overwrite: true })}
+            disabled={saving}
+            data-conflict-action="overwrite"
+          >
+            Overwrite
           </Button>
         </div>
       )}
@@ -275,13 +364,14 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
           <div className="p-4 text-xs text-fg-muted">Loading...</div>
         ) : (
           <CodeEditor
+            key={editorKey}
             value={initial}
             lang={lang}
             wrap={lang === "markdown"}
             onChange={setText}
             readOnly={opts.readOnly}
             autoFocus
-            onView={opts.line ? (view) => view && goToLine(view, opts.line!) : undefined}
+            onView={opts.line && editorKey === 0 ? (view) => view && goToLine(view, opts.line!) : undefined}
           />
         )}
       </div>

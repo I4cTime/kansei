@@ -18,6 +18,7 @@ import { startWorkspaces } from "../panels/projects/workspaceStore";
 import { startBoard } from "../panels/board/actions";
 import { startCalendar } from "../panels/calendar/actions";
 import { startMcpHealth } from "../panels/mcps/health";
+import { startWatch } from "./watch";
 
 let booted = false;
 async function boot() {
@@ -35,6 +36,7 @@ async function boot() {
   startBoard();
   startCalendar();
   startMcpHealth().catch((e) => toastError(e, "Could not listen for MCP health results"));
+  startWatch().catch((e) => toastError(e, "Could not start file watching"));
   await restoreTabs();
   startScratch();
 }

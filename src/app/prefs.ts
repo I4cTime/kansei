@@ -58,6 +58,9 @@
 //                                          permission mode, effort, worktree on or off, extra arguments; never
 //                                          the worktree name), newest first, at most 30 folders; a folder last
 //                                          started with all defaults is dropped (see src/app/launch.ts)
+//   watchFiles:       boolean              panels reload when the files they show change on disk (one inotify watcher in
+//                                          the Rust core, see src/app/watch.ts); off, Projects and Sessions refresh every
+//                                          15 s and the rest on Refresh (default true)
 //
 // Usage from a panel:
 //   const prefs = useAtomValue(prefsAtom);
@@ -105,6 +108,7 @@ export type Prefs = {
   resumeOnRestart: boolean;
   hookEvents: boolean;
   launchMemory: LaunchMemoryEntry[];
+  watchFiles: boolean;
 };
 
 export type MemoryView = "list" | "graph";
@@ -148,6 +152,7 @@ export const DEFAULT_PREFS: Prefs = {
   resumeOnRestart: true,
   hookEvents: true,
   launchMemory: [],
+  watchFiles: true,
 };
 
 export const prefsAtom = atom<Prefs>(DEFAULT_PREFS);
@@ -246,6 +251,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     resumeOnRestart: typeof r.resumeOnRestart === "boolean" ? r.resumeOnRestart : d.resumeOnRestart,
     hookEvents: typeof r.hookEvents === "boolean" ? r.hookEvents : d.hookEvents,
     launchMemory: sanitizeLaunchMemory(r.launchMemory),
+    watchFiles: typeof r.watchFiles === "boolean" ? r.watchFiles : d.watchFiles,
   };
 }
 

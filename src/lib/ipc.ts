@@ -282,11 +282,44 @@ export const scratch = {
   list: () => invoke<ScratchDraft[]>("scratch_list"),
 };
 
+/** The main thread or one subagent run of a session (CONTRACT.md "Model breakdown"). */
+export type SessionThread = {
+  kind: "main" | "subagent";
+  /** The run's id; null for the main thread and older runs without one. */
+  agentId: string | null;
+  /** subagent_type, e.g. "general-purpose" or a custom agent's name; null when unknown. */
+  agentType: string | null;
+  description: string | null;
+  /** The run that started this one (a nested run). */
+  parentAgentId: string | null;
+  /** 0 main, 1 a run the main thread started, 2 a run started by a run. */
+  depth: number;
+  /** Full model id -> tokens. */
+  models: Record<string, UsageBucket>;
+  total: UsageBucket;
+  toolUses: number;
+  /** Epoch ms of the thread's first line; null when none has a timestamp. */
+  startTs: number | null;
+};
+
+export type SessionBreakdown = {
+  sessionId: string;
+  main: SessionThread;
+  /** In start order. */
+  subagents: SessionThread[];
+  total: UsageBucket;
+  /** Transcript files read and their size in bytes. */
+  files: number;
+  bytes: number;
+};
+
 export const sessions = {
   list: () => invoke<Session[]>("sessions_list"),
   /** True when `<projects>/<encoded cwd>/<sessionId>.jsonl` exists and is not empty (CONTRACT.md "Resume on restart"). */
   /** `worktree`: the tab's `--worktree <name>`, so a worktree session's transcript counts too (CONTRACT.md "Launch options"). */
   resumable: (a: { sessionId: string; cwd: string; worktree?: string | null }) => invoke<boolean>("session_resumable", a),
+  /** One session's main thread and subagent runs with their models and tokens; read on demand, off the main thread. */
+  breakdown: (sessionId: string) => invoke<SessionBreakdown>("session_breakdown", { sessionId }),
 };
 
 /** search_index_refresh and usage_refresh result (CONTRACT.md "Session search", "Usage"). `bytes` is the index size on disk. */
@@ -321,6 +354,10 @@ export type UsageDay = {
   /** Project path ("" when unknown) as sessions_list resolves it. */
   projects: Record<string, UsageBucket>;
   models: Record<string, UsageBucket>;
+  /** The part of `total` that subagents did. */
+  subagents: UsageBucket;
+  /** The part of `models` that subagents did; models without subagent turns are absent. */
+  subagentModels: Record<string, UsageBucket>;
 };
 
 export const usage = {
@@ -360,6 +397,90 @@ export const mcp = {
   remove: (s: { scope: McpScope; project?: string; name: string }) => invoke<null>("mcp_remove", s),
   /** Plugin servers, claude.ai connectors and built-ins. Read only. */
   extras: () => invoke<McpExtras>("mcp_extras"),
+};
+
+/** A settings source of `enabledPlugins`, lowest precedence first: user < project < local < managed. */
+export type PluginSettingScope = "user" | "project" | "local" | "managed";
+/** `enabledPlugins[id]` per source; null when that source does not mention the id. */
+export type PluginStates = Record<PluginSettingScope, boolean | null>;
+export type PluginInstall = {
+  scope: string | null;
+  projectPath: string | null;
+  version: string | null;
+  installPath: string | null;
+  installedAt: string | null;
+  lastUpdated: string | null;
+};
+/** One contributed item; `path` is null for an inline definition. */
+export type PluginItem = { name: string; description: string | null; path: string | null };
+export type PluginContents = {
+  skills: PluginItem[];
+  commands: PluginItem[];
+  agents: PluginItem[];
+  /** Hook event names. */
+  hooks: string[];
+  mcpServers: string[];
+  lspServers: string[];
+  outputStyles: PluginItem[];
+  workflows: PluginItem[];
+  themes: PluginItem[];
+  monitors: string[];
+  bin: string[];
+};
+/** One installed plugin (CONTRACT.md "Plugins"). */
+export type Plugin = {
+  /** "<name>@<marketplace>", the key in installed_plugins.json and enabledPlugins. */
+  id: string;
+  name: string;
+  marketplace: string | null;
+  /** Components run as /<namespace>:<item>. */
+  namespace: string;
+  displayName: string | null;
+  version: string | null;
+  installPath: string | null;
+  /** Install scope of the install shown ("user", "project", "local"). */
+  scope: string | null;
+  projectPath: string | null;
+  installs: PluginInstall[];
+  description: string | null;
+  author: string | null;
+  homepage: string | null;
+  license: string | null;
+  manifestPath: string | null;
+  manifestSource: "plugin" | "marketplace" | "none";
+  defaultEnabled: boolean;
+  enabled: boolean;
+  /** The source that decides `enabled`; null when the default applies. */
+  enabledBy: PluginSettingScope | null;
+  states: PluginStates;
+  contents: PluginContents;
+  notes: string[];
+};
+export type MissingPlugin = { id: string; name: string; marketplace: string | null; states: PluginStates };
+export type PluginMarketplace = {
+  name: string;
+  sourceType: string | null;
+  source: string | null;
+  installLocation: string | null;
+  lastUpdated: string | null;
+  autoUpdate: boolean | null;
+  declaredIn: PluginSettingScope[];
+  /** False when only declared in settings (not fetched yet). */
+  known: boolean;
+  installed: number;
+};
+export type PluginsReport = {
+  plugins: Plugin[];
+  missing: MissingPlugin[];
+  marketplaces: PluginMarketplace[];
+  installedFile: string;
+  settings: { user: string; project: string | null; local: string | null; managed: string };
+  notes: string[];
+};
+
+export const plugins = {
+  /** Installed plugins, what they add and their enabled state. `project` adds its settings files. Read only. */
+  list: (project?: string) => invoke<PluginsReport>("plugins_list", project ? { project } : {}),
 };
 
 /** One probe result (CONTRACT.md "MCP health"). */
@@ -471,6 +592,24 @@ export type HookTabSource = {
   sessionId: string | null;
   status: "busy" | "waiting" | "idle" | null;
   waitingFor: string | null;
+};
+
+/** A file-watching area (CONTRACT.md "File watching"). */
+export type WatchArea = "user" | "mcp" | "sessions" | "memory" | "project" | "projects";
+export const WATCH_AREAS: readonly WatchArea[] = ["user", "mcp", "sessions", "memory", "project", "projects"];
+
+export type WatchFailure = { path: string; reason: string; areas: WatchArea[] };
+export type WatchStatus = { running: boolean; watched: number; failures: WatchFailure[] };
+
+export const watch = {
+  /** Apply the watch set (enabled false switches watching off); resolves to the status after it. */
+  configure: (a: { enabled: boolean; project: string | null; roots: string[] }) => invoke<WatchStatus>("watch_configure", a),
+  status: () => invoke<WatchStatus>("watch_status"),
+  /** `watch:changed`: the areas whose files changed (names only, at most one report per area per 500 ms, sessions and mcp 2 s). */
+  onChanged: (cb: (areas: string[]) => void): Promise<UnlistenFn> =>
+    listen<{ areas: string[] }>("watch:changed", (ev) => cb(Array.isArray(ev.payload?.areas) ? ev.payload.areas : [])),
+  /** `watch:status`: the status whenever it changes (a failure at runtime, a resync clearing one). */
+  onStatus: (cb: (s: WatchStatus) => void): Promise<UnlistenFn> => listen<WatchStatus>("watch:status", (ev) => ev.payload && cb(ev.payload)),
 };
 
 export const hookEvents = {

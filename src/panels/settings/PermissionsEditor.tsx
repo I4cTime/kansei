@@ -1,11 +1,13 @@
 // Settings, Permissions tab (CONTRACT.md "Permissions editor"): the allow /
 // ask / deny rules and defaultMode of one settings file, and an Effective view
 // of every scope merged in the order Claude Code evaluates them.
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, FileText, Plus, Trash, Undo2 } from "lucide-react";
 import { refreshProject } from "../../app/project";
+import { useAreaReload } from "../../app/watch";
 import { Badge, Button, IconButton, Select, TextInput, cx } from "../ui";
 import { useOpenEditor } from "../shared/EditorSheet";
+import { useDraft } from "../shared/draft";
 import { useLoad, usePaths, useToast } from "../shared/hooks";
 import { ConfirmBar, Note, SearchInput, SectionHeader } from "../shared/list";
 import { tildify } from "../shared/paths";
@@ -116,36 +118,30 @@ function FileEditor({ scope, root, onDirty }: { scope: FileScope; root: string |
   const toast = useToast();
   const openEditor = useOpenEditor();
   const home = usePaths()?.home;
-  const [draft, setDraftState] = useState<PermDraft | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const fileKey = `${scope}|${root ?? ""}`;
 
+  // The load only returns data (a failure throws: a failed refresh keeps the
+  // old data and draft); the draft seeds from the accepted result (useDraft).
   const loaded = useLoad(
-    useCallback(async () => {
-      try {
-        const l = await loadFile(scope, root);
-        setDraftState(structuredClone(l.draft));
-        setLoadError(null);
-        setConflict(false);
-        onDirty(false);
-        return l;
-      } catch (e) {
-        setDraftState(null);
-        onDirty(false);
-        setLoadError(e instanceof Error ? e.message : String(e));
-        return null;
-      }
-    }, [scope, root]),
+    useCallback(async () => ({ key: `${scope}|${root ?? ""}`, ...(await loadFile(scope, root)) }), [scope, root]),
     [scope, root],
+    { showsErrors: true },
   );
-  const base = loaded.data ?? null;
-  const dirty = !!draft && !!base && !sameDraft(draft, base.draft);
-  const setDraft = (d: PermDraft) => {
-    setDraftState(d);
-    onDirty(!!base && !sameDraft(d, base.draft));
-  };
+  const form = useDraft(loaded.data, fileKey, { keyOf: (d) => d.key, draftOf: (d) => structuredClone(d.draft), same: sameDraft });
+  const base = form.base;
+  const draft = form.draft;
+  const dirty = form.dirty;
+  // Only a failed first load shows the error; a failed refresh toasts and keeps the rules.
+  const loadError = base ? null : loaded.error;
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  useEffect(() => () => onDirty(false), [onDirty]);
+  useEffect(() => setConflict(false), [base]);
+  // A change on disk while rules are edited waits until they are saved or reverted.
+  useAreaReload(scope === "user" ? ["user"] : ["project"], () => void loaded.refresh(), { paused: dirty });
+  const setDraft = (d: PermDraft) => form.setDraft(() => d);
 
   const save = async (force = false) => {
     if (!draft || !base) return;
@@ -157,7 +153,7 @@ function FileEditor({ scope, root, onDirty }: { scope: FileScope; root: string |
         return;
       }
       toast.info(`Saved permissions to ${tildify(base.path, home)}`);
-      onDirty(false);
+      form.reseedNext();
       await loaded.reload();
       if (scope !== "user") void refreshProject();
     } catch (e) {
@@ -167,11 +163,7 @@ function FileEditor({ scope, root, onDirty }: { scope: FileScope; root: string |
     }
   };
 
-  const revert = () => {
-    if (!base) return;
-    setDraftState(structuredClone(base.draft));
-    onDirty(false);
-  };
+  const revert = form.revert;
 
   const openRaw = () => {
     const path = base?.path;
@@ -391,6 +383,7 @@ function EffectiveView({ root }: { root: string | null }) {
   const loaded = useLoad(
     useCallback(() => loadSources(root), [root]),
     [root],
+    { watch: ["user", "project"] },
   );
   const data = loaded.data;
   const rules = useMemo(() => (data ? mergeEffective(data.sources) : []), [data]);
