@@ -142,7 +142,9 @@ function ensureEntry(key: string): Entry {
     // OSC 8 hyperlinks (what claude prints for links and file paths). Without
     // this xterm falls back to confirm() + window.open(), and window.open()
     // does nothing in the Tauri webview.
-    linkHandler: { activate: (_ev, uri) => openLink(uri) },
+    // allowNonHttpProtocols: xterm otherwise drops every OSC 8 link that is
+    // not http(s) before it reaches us; openLink decides what may open.
+    linkHandler: { activate: (_ev, uri) => openLink(uri), allowNonHttpProtocols: true },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
