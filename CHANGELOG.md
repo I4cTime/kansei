@@ -168,6 +168,12 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Fixed
 
+- Links that claude prints as hyperlinks (OSC 8) open again. They used to show
+  a "Do you want to navigate" popup and then do nothing, because xterm's
+  built-in handler ends in `window.open()`, which the webview ignores. Web and
+  mail links now go straight to the system handler, a `file://` link is shown
+  in the file manager, and anything that cannot be opened says so in a toast
+  (2026-12-14).
 - A hidden tab's terminal (and its pty) no longer shrinks to 11x5 when it is
   hidden: WebKitGTK measured the display:none container as a small box
   instead of nothing, so the fit now skips a host with no size (2026-11-04).

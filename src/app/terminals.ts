@@ -10,7 +10,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { b64ToBytes, pty } from "../lib/ipc";
 import { noteTabInput } from "./activity";
 import { overlayAtom } from "../lib/overlay";
@@ -105,6 +105,28 @@ function handleExit(key: string, id: string, code: number | null) {
 // ---------------------------------------------------------------------------
 // terminal lifecycle
 
+/**
+ * Open a link clicked in a terminal. Web and mail links go to the system
+ * handler; file links are shown in the file manager rather than launched,
+ * since an OSC 8 link can hide its target behind any text.
+ */
+function openLink(uri: string) {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    toastError(uri, "Not a link Kansei can open");
+    return;
+  }
+  if (url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:") {
+    openUrl(uri).catch((e) => toastError(e, "Could not open the browser"));
+  } else if (url.protocol === "file:") {
+    revealItemInDir(decodeURIComponent(url.pathname)).catch((e) => toastError(e, "Could not show the file"));
+  } else {
+    toastError(uri, "Not a link Kansei can open");
+  }
+}
+
 function ensureEntry(key: string): Entry {
   let e = entries.get(key);
   if (e) return e;
@@ -117,13 +139,15 @@ function ensureEntry(key: string): Entry {
     scrollback: 10000,
     allowProposedApi: true,
     macOptionIsMeta: true,
+    // OSC 8 hyperlinks (what claude prints for links and file paths). Without
+    // this xterm falls back to confirm() + window.open(), and window.open()
+    // does nothing in the Tauri webview.
+    linkHandler: { activate: (_ev, uri) => openLink(uri) },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(
-    new WebLinksAddon((_ev, uri) => {
-      openUrl(uri).catch(() => window.open(uri, "_blank"));
-    }),
+    new WebLinksAddon((_ev, uri) => openLink(uri)),
   );
   const host = document.createElement("div");
   host.style.width = "100%";
