@@ -216,7 +216,8 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
 - `search/`: the transcript text index, `<sessionId>.txt` record files and
   `index.json` (see "Session search"). A cache: deleting it only costs a rebuild.
 - `usage/`: the token usage index, `<sessionId>.json` per-day and per-model
-  buckets and `index.json` (see "Usage"). A cache like `search/`.
+  buckets (with the subagents' part since version 2) and `index.json` (see
+  "Usage" and "Model breakdown"). A cache like `search/`.
 - `mcp-health.json`: `{ results: Record<key, McpHealth> }`, the last probe
   result per MCP server key, merged on every check (see "MCP health").
 - `hooks/`: `relay.sh` (0700), `settings.json` (0600) and the spool
@@ -318,6 +319,9 @@ badge when running (plus "in tab X" when it is one of ours). Actions: Resume
 (opens a tab in `project` running `claude --resume <id>`; disabled while live),
 Delete transcript (inline confirm, `fs_delete` of the jsonl; refused while live).
 Tabs opened by Resume are titled "<basename> (resumed)".
+
+A row with a transcript can be expanded to show which models did the work in
+that session: the main thread and each subagent run (see "Model breakdown").
 
 ## Project scope (added 2026-10-31)
 
@@ -1802,6 +1806,9 @@ Persistence list in CONTRACT gets `<appData>/usage/`.
   turns): first refresh 0.87 s in a release build, 2.4 s in a debug test
   build and 1.6 s in the debug app (warm page cache); index 164 KB; an
   incremental refresh 1 to 75 ms; `usage_days` over 14 days 3 ms.
+- Since 2026-12-14 the index also keeps the subagents' part of every day and
+  model and the Models block replaces the day's "models:" line; see "Model
+  breakdown".
 
 ## Split terminal (added 2026-11-04)
 
@@ -3050,3 +3057,158 @@ its disabled reason.
   the addon's cached term and forces a fresh highlight.
 - The match nearest the top right corner can sit under the bar; Enter moves
   on as usual.
+
+## Model breakdown (added 2026-12-14)
+
+See which model did the work. The routing rule is that the main session runs
+on the top model and plans while subagents on cheaper models do the legwork;
+this shows whether that is what happens: per model and as one number, the
+share of output tokens written by the main thread and by subagents. Tokens
+only, no prices.
+
+### Transcript layouts (both are read)
+
+- Current Claude Code: each subagent run is its own file,
+  `<project>/<sessionId>/subagents/agent-<agentId>.jsonl`. Every line has
+  `isSidechain: true` and `agentId`; assistant lines carry `message.model`
+  and `message.usage` like the main thread's, one line per content block with
+  the same `message.id`. Beside it, `agent-<agentId>.meta.json`:
+  `{ agentType, description, toolUseId, spawnDepth, parentAgentId?, model?,
+  ... }` (`model` is what was asked for, often an alias such as `sonnet`, so
+  models always come from the messages). Other files in `subagents/` (a
+  `model-calls/` folder of `.record` files) are not transcripts.
+- Older Claude Code: the runs' lines sit inside the main transcript with
+  `isSidechain: true`, chained by `parentUuid` from a root user line whose
+  `parentUuid` is null and whose content is the run's prompt, with or without
+  `agentId`. None on the author's machine any more; covered by fixtures.
+- The main thread starts a run with a `tool_use` block named `Agent` (`Task`
+  in older versions), input `{ subagent_type, description, prompt, model?,
+  ... }`.
+
+### Usage index (`src-tauri/src/usage.rs`, index version 2)
+
+- `<sessionId>.json` gains `subagents`, the same `Ymd -> model -> UsageBucket`
+  shape as `days` holding the part of it that subagents did: turns read from a
+  subagent transcript or from a sidechain line (`isSidechain: true`) of the
+  main transcript. Absent when empty. Turn counting is unchanged.
+- `INDEX_VERSION` is 2: a version 1 manifest loads as empty, so the first
+  refresh after the upgrade rebuilds every session file instead of reading
+  one without the split. A version 1 session file still parses (`subagents`
+  defaults to empty) if it is read before that refresh.
+- `UsageDay` gains:
+
+  ```ts
+  subagents: UsageBucket;                       // the part of total that subagents did
+  subagentModels: Record<string, UsageBucket>;  // the part of models; models without subagent turns are absent
+  ```
+
+### Session breakdown (`src-tauri/src/breakdown.rs`)
+
+- `session_breakdown(sessionId) -> SessionBreakdown`, on a blocking thread;
+  `sessionId` must look like a UUID ("not a session id" otherwise), "this
+  session has no transcript" when no `<projects>/*/<sessionId>.jsonl` exists.
+
+  ```ts
+  type SessionThread = {
+    kind: "main" | "subagent";
+    agentId: string | null;        // agent-<id>.jsonl or the lines' agentId; null for main and older runs without one
+    agentType: string | null;      // subagent_type
+    description: string | null;
+    parentAgentId: string | null;  // the run that started a nested run
+    depth: number;                 // 0 main, 1 started by main, 2 started by a run
+    models: Record<string, UsageBucket>;  // full model id -> tokens
+    total: UsageBucket;
+    toolUses: number;
+    startTs: number | null;        // epoch ms of the thread's first timestamp
+  };
+  type SessionBreakdown = {
+    sessionId: string;
+    main: SessionThread;
+    subagents: SessionThread[];    // start order, runs without a timestamp last
+    total: UsageBucket;            // main plus every run
+    files: number;                 // transcripts read
+    bytes: number;                 // their size
+  };
+  ```
+
+- Files: every `<projects>/<encoded>/<sessionId>.jsonl` (a renamed project's
+  second dir is the same session) and the `*.jsonl` up to two levels below
+  `<projects>/<encoded>/<sessionId>/`, symlinks not followed (as in the
+  indexes). Main transcripts first, then run files in path order.
+- Turns as in the usage index: one per `message.id`, the last streamed line
+  of an id wins, `<synthetic>` is not counted, no `message.model` counts as
+  `unknown`; a line without `message.usage` is no turn but its tool uses
+  count. A message id belongs to the first thread that has it (main first).
+  Tool uses: `tool_use` blocks of the thread's assistant lines, one per block
+  id.
+- A run file's type, description, depth (`spawnDepth`, default 1) and parent
+  come from its `meta.json`; a missing type or description is taken from the
+  main thread's Agent call named by `toolUseId`. Older sidechain runs inside
+  the main transcript: a sidechain line joins the run of its `agentId`, else
+  the run of its `parentUuid`, else starts a run; such a run takes the type
+  and description of the main thread's Agent / Task call whose `prompt`
+  equals its first user prompt, else of the next unused call in order.
+- No cap on size, as for search and usage: transcripts are streamed line by
+  line (`transcripts::for_each_line`), lines starting with `{"type":"` that
+  are not user or assistant are dropped unparsed, and serde skips every field
+  it does not need (text, thinking, tool results, tool inputs other than an
+  Agent call's) without keeping it. Malformed lines and content of unknown
+  shape are skipped. Measured on the author's largest session (134
+  transcripts, 2.9 GB, 133 runs): 2.6 s in a release build; a 15 MB session
+  with 7 runs 16 ms.
+- Tests (fixture JSONL in temp dirs): main only, separate-file runs with
+  meta (start order, nested run, type from the call, a `model-calls` file
+  ignored), sidechain runs inside the main transcript (parentUuid chains,
+  prompt matching, agentId grouping), a message without usage, an unknown
+  model, malformed lines and odd content, id ownership and a session found
+  under two project dirs. usage.rs: the subagent split per day and model, a
+  sidechain line in the main transcript, the version 1 rebuild.
+
+### Front end
+
+- `src/panels/shared/models.ts` (pure, `models.test.ts`): `shortModel(id)`
+  strips a `claude-` prefix and a `-YYYYMMDD` or `@YYYYMMDD` suffix by rule,
+  never from a list of names (`claude-sonnet-4-5-20250929` -> `sonnet-4-5`,
+  `claude-fable-5-2` -> `fable-5-2`, `unknown` unchanged); `allTokens(b)`
+  (input + cache write + cache read + output); `percent(part, whole)` (whole
+  percent, `"<1"` for a tiny part, null without a whole); `outputSplit(total,
+  subagents)` -> `{ main, subagents }` whole percentages of output tokens that
+  add up to 100 (null without output); `splitLine` -> "main 78 % / subagents
+  22 %"; `modelRows(models, subagentModels)` (rows with turns, most tokens
+  first, ties by id, each with its subagent part and share of all tokens);
+  `sumModels(days)`; `subagentTotal`, `sessionSplit`, `threadModels`,
+  `threadLabel` for a breakdown.
+- Calendar: a Models block under the Usage block, with a Today (or the picked
+  day) / Week or Month / 14 days switch (local state, default the day; Month
+  counts the month's own days, not the grid's padding). It shows the split
+  line "main N % / subagents M % of output" (title: the output tokens of
+  each), then one row per model: short id, share of all tokens with a thin
+  accent bar, and "in · write · read · out" plus "sub N %" (the subagents'
+  share of that model's output) when subagents used it; the title has the
+  full id, exact numbers and turns. It replaces the day's "models:" line; the
+  day line, project rows and strip are unchanged. `daysIn(usage, dates)` in
+  `calendar/usage.ts` picks the loaded days (tested). Nothing renders when the
+  scope has no usage.
+- Sessions panel: rows with a transcript get a chevron before the time;
+  expanding a row reads `session_breakdown` (on expand only) and shows, in an
+  indented block: the split line (or "Reading 14 MB..." while it runs, or the
+  error), a refresh button that reads again, the main thread, then each run in
+  start order indented by depth: label (agent type, "subagent" when unknown,
+  "main"), the short models in the accent colour, the description, and "in ·
+  out · turns · tools"; the title has the full ids, exact numbers, agent id
+  and start time. "N subagent runs" closes the block; a session without runs
+  shows only the main line (and "main 100 % / subagents 0 %").
+- `src/panels/sessions/breakdown.ts` (`breakdown.test.ts`): `breakdownsAtom`
+  (id -> `{ bytes, at, data }`), `breakdownLoadingAtom`, `loadBreakdown(id,
+  transcriptBytes, force?)` (concurrent calls share one read) and
+  `isFresh`: a result is reused while the main transcript keeps its size, and
+  for at least 60 s while it grows, so an expanded live row does not reread a
+  large session on every 15 s list refresh. Collapsing keeps the cache.
+- `src/lib/ipc.ts`: `sessions.breakdown(sessionId)`, `SessionThread`,
+  `SessionBreakdown`, and the two new `UsageDay` fields.
+- Dev driver: `t.breakdown.{load, breakdownsAtom, loadingAtom, shortModel,
+  modelRows, sumModels, outputSplit, sessionSplit}`.
+
+### Docs
+
+README Sessions and Calendar usage paragraphs, CHANGELOG under Unreleased.

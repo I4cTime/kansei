@@ -1,5 +1,6 @@
 mod activity;
 mod board;
+mod breakdown;
 mod context;
 mod files;
 mod hook_events;
@@ -73,6 +74,7 @@ pub fn run() {
             search::search_sessions,
             usage::usage_refresh,
             usage::usage_days,
+            breakdown::session_breakdown,
             projects::projects_info,
             projects::file_executable,
             workspace::workspace_scan,

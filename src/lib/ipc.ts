@@ -282,11 +282,44 @@ export const scratch = {
   list: () => invoke<ScratchDraft[]>("scratch_list"),
 };
 
+/** The main thread or one subagent run of a session (CONTRACT.md "Model breakdown"). */
+export type SessionThread = {
+  kind: "main" | "subagent";
+  /** The run's id; null for the main thread and older runs without one. */
+  agentId: string | null;
+  /** subagent_type, e.g. "general-purpose" or a custom agent's name; null when unknown. */
+  agentType: string | null;
+  description: string | null;
+  /** The run that started this one (a nested run). */
+  parentAgentId: string | null;
+  /** 0 main, 1 a run the main thread started, 2 a run started by a run. */
+  depth: number;
+  /** Full model id -> tokens. */
+  models: Record<string, UsageBucket>;
+  total: UsageBucket;
+  toolUses: number;
+  /** Epoch ms of the thread's first line; null when none has a timestamp. */
+  startTs: number | null;
+};
+
+export type SessionBreakdown = {
+  sessionId: string;
+  main: SessionThread;
+  /** In start order. */
+  subagents: SessionThread[];
+  total: UsageBucket;
+  /** Transcript files read and their size in bytes. */
+  files: number;
+  bytes: number;
+};
+
 export const sessions = {
   list: () => invoke<Session[]>("sessions_list"),
   /** True when `<projects>/<encoded cwd>/<sessionId>.jsonl` exists and is not empty (CONTRACT.md "Resume on restart"). */
   /** `worktree`: the tab's `--worktree <name>`, so a worktree session's transcript counts too (CONTRACT.md "Launch options"). */
   resumable: (a: { sessionId: string; cwd: string; worktree?: string | null }) => invoke<boolean>("session_resumable", a),
+  /** One session's main thread and subagent runs with their models and tokens; read on demand, off the main thread. */
+  breakdown: (sessionId: string) => invoke<SessionBreakdown>("session_breakdown", { sessionId }),
 };
 
 /** search_index_refresh and usage_refresh result (CONTRACT.md "Session search", "Usage"). `bytes` is the index size on disk. */
@@ -321,6 +354,10 @@ export type UsageDay = {
   /** Project path ("" when unknown) as sessions_list resolves it. */
   projects: Record<string, UsageBucket>;
   models: Record<string, UsageBucket>;
+  /** The part of `total` that subagents did. */
+  subagents: UsageBucket;
+  /** The part of `models` that subagents did; models without subagent turns are absent. */
+  subagentModels: Record<string, UsageBucket>;
 };
 
 export const usage = {

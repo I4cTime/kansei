@@ -5,8 +5,10 @@
 //!   (`transcripts.rs`), so a refresh only reads sessions whose transcripts
 //!   are new, changed or gone.
 //! - `<appData>/usage/<sessionId>.json`: `{ project, days: { <Ymd>: { <model>:
-//!   UsageBucket } } }`, the session's turns (main and subagent transcripts)
-//!   aggregated per local day and model.
+//!   UsageBucket } }, subagents: <same shape> }`, the session's turns (main and
+//!   subagent transcripts) aggregated per local day and model; `subagents` is
+//!   the part of `days` that subagents did (a subagent transcript, or a
+//!   sidechain line inside the main transcript).
 //!
 //! A turn is one `message.id` of a `type: "assistant"` line that carries
 //! `message.usage`; streamed copies of the same id overwrite each other, so
@@ -33,7 +35,9 @@ use crate::transcripts::{
     session_files,
 };
 
-const INDEX_VERSION: u32 = 1;
+/// 2: session files gained `subagents` (added 2026-12-14); a version 1 index
+/// is rebuilt in full on the first refresh, never read as version 2.
+const INDEX_VERSION: u32 = 2;
 /// Model of a turn whose line names none.
 pub const UNKNOWN_MODEL: &str = "unknown";
 /// Claude Code's placeholder messages (errors, interrupts): no API call, all zeros.
@@ -63,7 +67,7 @@ pub struct UsageBucket {
 }
 
 impl UsageBucket {
-    fn add(&mut self, o: &UsageBucket) {
+    pub fn add(&mut self, o: &UsageBucket) {
         self.turns += o.turns;
         self.input += o.input;
         self.cache_create += o.cache_create;
@@ -78,15 +82,24 @@ pub struct SessionUsage {
     pub project: Option<String>,
     /// Local date -> model -> tokens.
     pub days: BTreeMap<String, BTreeMap<String, UsageBucket>>,
+    /// The subagents' part of `days`, same shape (dates and models without
+    /// subagent turns are absent).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subagents: BTreeMap<String, BTreeMap<String, UsageBucket>>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageDay {
     pub date: String,
     pub total: UsageBucket,
     /// Project path, "" when unknown.
     pub projects: BTreeMap<String, UsageBucket>,
     pub models: BTreeMap<String, UsageBucket>,
+    /// The part of `total` that subagents did.
+    pub subagents: UsageBucket,
+    /// The part of `models` that subagents did; models without subagent turns are absent.
+    pub subagent_models: BTreeMap<String, UsageBucket>,
 }
 
 /// One assistant line's turn.
@@ -95,6 +108,8 @@ pub struct Turn {
     pub id: Option<String>,
     pub model: Option<String>,
     pub ts: Option<i64>,
+    /// The line has `isSidechain: true` (a subagent's line).
+    pub sidechain: bool,
     /// `turns` is 1.
     pub usage: UsageBucket,
 }
@@ -112,6 +127,7 @@ enum Field {
     Type,
     Timestamp,
     Message,
+    IsSidechain,
     #[serde(other)]
     Other,
 }
@@ -153,6 +169,7 @@ impl<'de> Visitor<'de> for LineSeed {
         let mut assistant = false;
         let mut ts: Option<i64> = None;
         let mut message: Option<Message> = None;
+        let mut sidechain = false;
         while let Some(key) = map.next_key::<Field>()? {
             match key {
                 Field::Type => {
@@ -173,6 +190,9 @@ impl<'de> Visitor<'de> for LineSeed {
                         _ => return Err(skip()),
                     }
                 }
+                Field::IsSidechain => {
+                    sidechain = map.next_value::<Option<bool>>()?.unwrap_or(false);
+                }
                 Field::Other => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -186,6 +206,7 @@ impl<'de> Visitor<'de> for LineSeed {
             id: m.id.filter(|s| !s.is_empty()),
             model: m.model.filter(|s| !s.is_empty()),
             ts,
+            sidechain,
             usage: UsageBucket {
                 turns: 1,
                 input: u.input_tokens.unwrap_or(0),
@@ -212,22 +233,28 @@ pub fn extract_line(line: &[u8]) -> Option<Turn> {
     LineSeed.deserialize(&mut de).ok()
 }
 
+/// Local date -> model -> tokens.
+pub type DayModels = BTreeMap<String, BTreeMap<String, UsageBucket>>;
+
 /// A session's turns from its transcripts, one per `message.id` (the last
 /// line of an id wins), aggregated per local day (`to_day` maps epoch ms to a
 /// day number) and model. A turn without a timestamp takes the previous
-/// line's; one before any timestamp is dropped.
+/// line's; one before any timestamp is dropped. Each path comes with whether
+/// it is a subagent transcript; the second map is the subagents' part of the
+/// first (turns of subagent transcripts and sidechain lines).
 pub fn session_days(
-    paths: &[&Path],
+    paths: &[(&Path, bool)],
     to_day: &dyn Fn(i64) -> i64,
-) -> BTreeMap<String, BTreeMap<String, UsageBucket>> {
+) -> (DayModels, DayModels) {
     let mut by_id: HashMap<String, Turn> = HashMap::new();
     let mut anonymous: Vec<Turn> = Vec::new();
-    for path in paths {
+    for &(path, subagent) in paths {
         let mut last_ts: Option<i64> = None;
         for_each_line(path, |line| {
             let Some(mut t) = extract_line(line) else {
                 return;
             };
+            t.sidechain |= subagent;
             if t.ts.is_none() {
                 t.ts = last_ts;
             }
@@ -241,6 +268,7 @@ pub fn session_days(
         });
     }
     let mut days: BTreeMap<i64, BTreeMap<String, UsageBucket>> = BTreeMap::new();
+    let mut subs: BTreeMap<i64, BTreeMap<String, UsageBucket>> = BTreeMap::new();
     for t in by_id.into_values().chain(anonymous) {
         let Some(ts) = t.ts else {
             continue;
@@ -249,13 +277,24 @@ pub fn session_days(
         if model == SYNTHETIC_MODEL {
             continue;
         }
-        days.entry(to_day(ts))
+        let day = to_day(ts);
+        days.entry(day)
             .or_default()
             .entry(model.to_owned())
             .or_default()
             .add(&t.usage);
+        if t.sidechain {
+            subs.entry(day)
+                .or_default()
+                .entry(model.to_owned())
+                .or_default()
+                .add(&t.usage);
+        }
     }
-    days.into_iter().map(|(d, m)| (format_date(d), m)).collect()
+    let dated = |m: BTreeMap<i64, BTreeMap<String, UsageBucket>>| -> DayModels {
+        m.into_iter().map(|(d, m)| (format_date(d), m)).collect()
+    };
+    (dated(days), dated(subs))
 }
 
 // ---------------------------------------------------------------------------
@@ -278,14 +317,21 @@ pub fn refresh(
         index_dir,
         decode,
         &|id, files: &[&Found]| {
-            let paths: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-            let days = session_days(&paths, to_day);
+            let paths: Vec<(&Path, bool)> = files
+                .iter()
+                .map(|f| (f.path.as_path(), f.subagent))
+                .collect();
+            let (days, subagents) = session_days(&paths, to_day);
             if days.is_empty() {
                 return Ok(None);
             }
             let project = project_of(id).or_else(|| files.first().and_then(|f| decode(&f.encoded)));
-            let json =
-                serde_json::to_vec(&SessionUsage { project, days }).map_err(|e| e.to_string())?;
+            let json = serde_json::to_vec(&SessionUsage {
+                project,
+                days,
+                subagents,
+            })
+            .map_err(|e| e.to_string())?;
             Ok(Some(json))
         },
     )
@@ -324,6 +370,18 @@ pub fn days_between(index_dir: &Path, from: &str, to: &str) -> Result<Vec<UsageD
                 day.total.add(b);
                 day.projects.entry(project.clone()).or_default().add(b);
                 day.models.entry(model.clone()).or_default().add(b);
+            }
+        }
+        for (date, models) in s.subagents.range(from.clone()..=to.clone()) {
+            let Some(day) = out.get_mut(date) else {
+                continue;
+            };
+            for (model, b) in models {
+                if b.turns == 0 {
+                    continue;
+                }
+                day.subagents.add(b);
+                day.subagent_models.entry(model.clone()).or_default().add(b);
             }
         }
     }
@@ -438,6 +496,7 @@ mod tests {
                 id: Some("msg_1".into()),
                 model: Some("claude-fable-5-1".into()),
                 ts: parse_iso_ms(ts),
+                sidechain: false,
                 usage: bucket(1, 2, 66, 351_216, 1219),
             }
         );
@@ -495,13 +554,53 @@ mod tests {
                 &full(3, 4, 5, 6),
             )],
         );
-        let days = session_days(&[main.as_path(), sub.as_path()], &plus_two);
+        let (days, subs) =
+            session_days(&[(main.as_path(), false), (sub.as_path(), true)], &plus_two);
         let day = &days["2026-11-03"];
         assert_eq!(days.len(), 1);
         assert_eq!(day["claude-fable-5-1"], bucket(1, 2, 10, 100, 40));
         assert_eq!(day[UNKNOWN_MODEL], bucket(1, 1, 0, 50, 2));
         assert_eq!(day["claude-sonnet-5-5"], bucket(1, 3, 4, 5, 6));
         assert!(!day.contains_key("<synthetic>"));
+        // Only the subagent transcript's turn is the subagents' part.
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs["2026-11-03"].len(), 1);
+        assert_eq!(
+            subs["2026-11-03"]["claude-sonnet-5-5"],
+            bucket(1, 3, 4, 5, 6)
+        );
+    }
+
+    #[test]
+    fn sidechain_lines_in_the_main_transcript_count_as_subagents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main.jsonl");
+        let side = turn(
+            "s1",
+            Some("claude-haiku-9"),
+            "2026-11-03T10:01:00Z",
+            &full(1, 2, 3, 4),
+        )
+        .replace(r#""isSidechain":false"#, r#""isSidechain":true"#);
+        write(
+            &main,
+            &[
+                turn(
+                    "m1",
+                    Some("claude-fable-5-1"),
+                    "2026-11-03T10:00:00Z",
+                    &full(1, 0, 0, 10),
+                ),
+                side,
+            ],
+        );
+        let (days, subs) = session_days(&[(main.as_path(), false)], &plus_two);
+        assert_eq!(days["2026-11-03"].len(), 2);
+        assert_eq!(
+            subs["2026-11-03"].keys().collect::<Vec<_>>(),
+            vec!["claude-haiku-9"]
+        );
+        assert_eq!(subs["2026-11-03"]["claude-haiku-9"], bucket(1, 1, 2, 3, 4));
     }
 
     #[test]
@@ -520,7 +619,8 @@ mod tests {
                 no_ts,
             ],
         );
-        let days = session_days(&[p.as_path()], &plus_two);
+        let (days, subs) = session_days(&[(p.as_path(), false)], &plus_two);
+        assert!(subs.is_empty());
         assert_eq!(
             days.keys().collect::<Vec<_>>(),
             vec!["2026-11-03", "2026-11-04"]
@@ -634,6 +734,12 @@ mod tests {
         assert_eq!(d.projects["/decoded-q"], bucket(1, 10, 0, 100, 3));
         assert_eq!(d.models["fable"], bucket(2, 11, 1, 101, 4));
         assert_eq!(d.models["sonnet"], bucket(1, 5, 5, 5, 5));
+        // The subagent transcript's turn is the day's subagent part.
+        assert_eq!(d.subagents, bucket(1, 5, 5, 5, 5));
+        assert_eq!(d.subagent_models.len(), 1);
+        assert_eq!(d.subagent_models["sonnet"], bucket(1, 5, 5, 5, 5));
+        assert_eq!(days[0].subagents, UsageBucket::default());
+        assert!(days[0].subagent_models.is_empty());
         // The range is inclusive and only days with turns come back.
         assert_eq!(
             days_between(&f.index, "2026-11-02", "2026-11-02").unwrap(),
@@ -650,7 +756,14 @@ mod tests {
         assert!(days_between(&f.index, "2025-01-01", "2026-11-04").is_err());
 
         let json = serde_json::to_value(d).unwrap();
-        for key in ["date", "total", "projects", "models"] {
+        for key in [
+            "date",
+            "total",
+            "projects",
+            "models",
+            "subagents",
+            "subagentModels",
+        ] {
             assert!(json.get(key).is_some(), "missing {key}");
         }
         for key in ["turns", "input", "cacheCreate", "cacheRead", "output"] {
@@ -661,6 +774,56 @@ mod tests {
             days_between(&f.index.join("none"), "2026-11-01", "2026-11-07").unwrap(),
             vec![]
         );
+    }
+
+    #[test]
+    fn a_version_1_index_is_rebuilt() {
+        let f = fixture();
+        let a = f.projects.join("-p").join(format!("{A}.jsonl"));
+        let sub = f
+            .projects
+            .join("-p")
+            .join(A)
+            .join("subagents")
+            .join("agent-x.jsonl");
+        write(
+            &a,
+            &[turn(
+                "a1",
+                Some("m"),
+                "2026-11-03T10:00:00Z",
+                &full(1, 0, 0, 0),
+            )],
+        );
+        write(
+            &sub,
+            &[turn(
+                "s1",
+                Some("n"),
+                "2026-11-03T10:00:00Z",
+                &full(2, 0, 0, 0),
+            )],
+        );
+        for p in [&a, &sub] {
+            set_mtime(p, 1000);
+        }
+        run(&f);
+        // Pretend the index was written by version 1: same files, no `subagents`.
+        let manifest = f.index.join("index.json");
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        m["version"] = 1.into();
+        fs::write(&manifest, serde_json::to_vec(&m).unwrap()).unwrap();
+        let session = f.index.join(format!("{A}.json"));
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(&session).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("subagents");
+        fs::write(&session, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        let s = run(&f);
+        assert_eq!((s.indexed, s.skipped), (2, 0));
+        let day = &days_between(&f.index, "2026-11-03", "2026-11-03").unwrap()[0];
+        assert_eq!(day.subagents, bucket(1, 2, 0, 0, 0));
     }
 
     #[test]

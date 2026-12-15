@@ -12,6 +12,7 @@ import {
   EMPTY_BUCKET,
   USAGE_STRIP_DAYS,
   cacheShare,
+  daysIn,
   formatTokens,
   inputTokens,
   loadUsage,
@@ -33,6 +34,8 @@ const day = (date: string, projects: Record<string, UsageBucket>, models: Record
   total: sumBuckets(Object.values(projects)),
   projects,
   models,
+  subagents: b(0, 0, 0, 0, 0),
+  subagentModels: {},
 });
 const STATUS: IndexStatus = { files: 3, indexed: 1, skipped: 2, bytes: 100, tookMs: 5, sessions: 2 };
 
@@ -138,5 +141,18 @@ describe("loadUsage", () => {
     expect(store.get(usageDaysAtom).size).toBe(1);
     // The next load still runs.
     await expect(loadUsage("2026-11-01", "2026-11-07", 0)).resolves.toMatchObject({ status: STATUS });
+  });
+});
+
+describe("daysIn", () => {
+  it("keeps the loaded days with turns, in the order asked", () => {
+    const day = (date: string, turns: number): UsageDay => ({ date, total: b(turns, 1, 0, 0, 1), projects: {}, models: {}, subagents: b(0, 0, 0, 0, 0), subagentModels: {} });
+    const m = new Map([
+      ["2026-12-12", day("2026-12-12", 2)],
+      ["2026-12-13", day("2026-12-13", 0)],
+      ["2026-12-14", day("2026-12-14", 1)],
+    ]);
+    expect(daysIn(m, ["2026-12-14", "2026-12-13", "2026-12-11", "2026-12-12"]).map((d) => d.date)).toEqual(["2026-12-14", "2026-12-12"]);
+    expect(daysIn(m, [])).toEqual([]);
   });
 });

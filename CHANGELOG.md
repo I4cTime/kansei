@@ -27,6 +27,18 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Model breakdown** (2026-12-14). See which model did the work. The
+  Calendar's Usage block gets a Models block for the day, the visible week or
+  month, or the last 14 days: per model the input, cache write, cache read
+  and output tokens and the share of the total, under the headline
+  "main N % / subagents M % of output". In Sessions a row's chevron opens the
+  session as a tree: the main thread with its models and tokens, then each
+  subagent run in start order with its agent type, description, model,
+  tokens and tool uses. Model ids are shortened by rule (`claude-` prefix and
+  date suffix dropped). The usage index moves to version 2 and is rebuilt
+  once; the tree is read on demand (the new `session_breakdown` command) from
+  both transcript layouts, subagent files with their meta and the older
+  sidechain lines inside the main transcript.
 - **Find in terminal** (2026-12-14). Ctrl+Shift+F or "Find in terminal" in
   the palette opens a find bar at the top right of the focused terminal pane
   (each pane of the split has its own). It searches the scrollback as you

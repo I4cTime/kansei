@@ -151,6 +151,9 @@ shortcuts (see [Keyboard](#keyboard)).
   text of every transcript (your prompts and Claude's replies, subagents
   included) through a small index in the app data dir, with highlighted
   snippets; the command palette shows those hits too when few commands match.
+  The chevron on a row opens which models did the work in that session: the
+  main thread and each subagent run (agent type, description, model, tokens,
+  tool uses) and the share of output tokens each side wrote.
 - **Memory**: the `CLAUDE.md` files and the per-project memory folders under
   `~/.claude/projects`. The List / Graph switch in the header shows every
   memory note of every folder as a node graph of the `[[links]]` between
@@ -440,9 +443,13 @@ for the last 14 days (today in the accent colour, hover a bar for its numbers,
 click it to pick that day), and a Usage block shows the picked day (today
 unless you opened or picked another): tokens in (fresh input plus cache writes
 and reads), tokens out, the cache hit share and the turn count, the five
-projects with the most tokens in, and the turns per model. Tokens only, no
-prices. The numbers come from the transcripts under `~/.claude/projects`
-(subagents count towards their session), indexed incrementally into
+projects with the most tokens in. A Models block below shows, for that day,
+the visible week or month or the last 14 days, each model's input, cache
+write, cache read and output tokens with its share of the total, and the
+headline "main N % / subagents M % of output": how much of the writing the
+main session did and how much its subagents did. Tokens only, no prices. The numbers come from the transcripts under `~/.claude/projects`
+(subagents count towards their session, and are kept apart for the split),
+indexed incrementally into
 `<appData>/usage/` with the activity dots' five-minute refresh or the block's
 Refresh button. The Today strip adds today's total (`· 31M tok`).
 
