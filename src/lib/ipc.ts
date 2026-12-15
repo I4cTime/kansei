@@ -251,6 +251,8 @@ export const scratch = {
 
 export const sessions = {
   list: () => invoke<Session[]>("sessions_list"),
+  /** True when `<projects>/<encoded cwd>/<sessionId>.jsonl` exists and is not empty (CONTRACT.md "Resume on restart"). */
+  resumable: (a: { sessionId: string; cwd: string }) => invoke<boolean>("session_resumable", a),
 };
 
 /** search_index_refresh and usage_refresh result (CONTRACT.md "Session search", "Usage"). `bytes` is the index size on disk. */

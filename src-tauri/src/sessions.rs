@@ -344,6 +344,39 @@ pub async fn sessions_list() -> Result<Vec<Session>, String> {
     blocking(list_all).await
 }
 
+/// True when `<projects>/<encoded cwd>/<id>.jsonl` is a non-empty file, for
+/// the cwd as given or its canonical form. Only the tab folder's project dir
+/// counts: that is where `claude --resume <id>` started in that folder looks.
+/// A malformed id or a relative cwd is never resumable.
+pub fn transcript_resumable(projects: &Path, cwd: &str, id: &str) -> bool {
+    if !looks_like_uuid(id) || !Path::new(cwd).is_absolute() {
+        return false;
+    }
+    let mut dirs = vec![crate::memory::encode(cwd.trim_end_matches('/'))];
+    if let Ok(real) = fs::canonicalize(cwd) {
+        let real = crate::memory::encode(&real.to_string_lossy());
+        if !dirs.contains(&real) {
+            dirs.push(real);
+        }
+    }
+    let name = format!("{id}.jsonl");
+    dirs.iter().any(|d| {
+        fs::metadata(projects.join(d).join(&name)).is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
+}
+
+/// Whether a tab restored in `cwd` can resume `session_id` (CONTRACT.md
+/// "Resume on restart"): its transcript exists in the folder's project dir and
+/// is not empty.
+#[tauri::command]
+pub async fn session_resumable(session_id: String, cwd: String) -> Result<bool, String> {
+    blocking(move || {
+        let projects = claude_dir()?.join("projects");
+        Ok(transcript_resumable(&projects, &cwd, &session_id))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +570,46 @@ mod tests {
             assert!(json.get(key).is_some(), "missing {key}");
         }
         assert!(json["live"].is_null());
+    }
+
+    #[test]
+    fn resumable_needs_a_non_empty_transcript_in_the_cwd_project_dir() {
+        let r = roots();
+        transcript(&r, "-work-proj", A, 10);
+        transcript(&r, "-work-proj", B, 0);
+        transcript(&r, "-elsewhere", C, 10);
+        assert!(transcript_resumable(&r.projects, "/work/proj", A));
+        assert!(transcript_resumable(&r.projects, "/work/proj/", A));
+        // Empty file: a session that never got a prompt.
+        assert!(!transcript_resumable(&r.projects, "/work/proj", B));
+        // Missing, or only under another folder's project dir.
+        assert!(!transcript_resumable(&r.projects, "/work/proj", D));
+        assert!(!transcript_resumable(&r.projects, "/work/proj", C));
+        // Malformed id or relative cwd.
+        assert!(!transcript_resumable(&r.projects, "/work/proj", "../x"));
+        assert!(!transcript_resumable(&r.projects, "work/proj", A));
+    }
+
+    #[test]
+    fn resumable_follows_a_symlinked_cwd() {
+        let r = roots();
+        let base = r.projects.parent().unwrap().to_path_buf();
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real_canon = fs::canonicalize(&real).unwrap();
+        transcript(
+            &r,
+            &crate::memory::encode(&real_canon.to_string_lossy()),
+            E,
+            5,
+        );
+        assert!(transcript_resumable(
+            &r.projects,
+            &link.to_string_lossy(),
+            E
+        ));
     }
 
     #[test]

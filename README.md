@@ -223,6 +223,15 @@ Claude tabs run `~/.local/bin/claude` when that file is executable (a launcher
 that can load MCP credentials before starting claude), otherwise `claude` from
 PATH; set Settings, This app, "Claude command" to use something else.
 
+**Resume on restart**: tabs come back when Kansei starts (tabs.json), and a
+Claude tab comes back in its conversation: each tab remembers the newest
+session its Claude reported (it changes after `/clear`) and the restored tab
+runs `claude --resume <id>`, replacing the `--resume` of a tab opened from
+Sessions. A session with no transcript yet (no prompt was sent) starts fresh
+instead. Restarting a dead tab still runs a fresh Claude. Turn it off in
+Settings, This app, Tabs, "Resume conversations on restart"
+(`resumeOnRestart` in prefs.json).
+
 **Split**: two tabs side by side, to watch one agent while prompting another.
 Ctrl+Shift+\\ splits with the next tab in the rail (and unsplits), right click
 on a tab offers "Open on the right", and dragging a tab from the rail onto the

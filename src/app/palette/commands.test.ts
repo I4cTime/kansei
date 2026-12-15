@@ -38,6 +38,8 @@ const tab = (key: string, title: string, cwd: string, status: Tab["status"] = "a
   exitCode: null,
   error: null,
   pid: null,
+  sessionId: null,
+  resumeSession: null,
 });
 
 describe("tabCommands", () => {

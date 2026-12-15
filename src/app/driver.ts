@@ -38,7 +38,8 @@ import { clampScratchHeight, draftPath as scratchDraftPath, encodeKey as scratch
 import { scratch as scratchIpc } from "../lib/ipc";
 import { clearLinkHover, hoverLink, linkHoverAtom, openLink } from "./terminalLinks";
 import { describeLink, fileTarget, stripLine } from "./links";
-import { activeKeyAtom } from "./tabState";
+import { activeKeyAtom, tabsAtom } from "./tabState";
+import { parseTabEntry, sessionUpdates, spawnArgs, tabEntry, withResume } from "./resume";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -190,6 +191,23 @@ export function installDriver() {
       check: files.linkCheck,
       describe: describeLink,
       fileTarget,
+    },
+    /**
+     * Resume on restart: tabSessions() ({ key, title, command, args, sessionId, resumeSession, pid } per tab),
+     * resumable({ sessionId, cwd }) (session_resumable), the pure withResume(args, id), spawnArgs(args, id, ok),
+     * parseTabEntry, tabEntry, sessionUpdates(tabs, list), and spawnedArgs(key) (the args the tab's last pty spawn
+     * used, so a restored tab shows whether it got --resume; undefined before its first spawn).
+     */
+    resume: {
+      tabSessions: () =>
+        store.get(tabsAtom).map((x) => ({ key: x.key, title: x.title, command: x.command, args: x.args, sessionId: x.sessionId, resumeSession: x.resumeSession, pid: x.pid })),
+      resumable: sessionsIpc.resumable,
+      spawnedArgs: terminals.spawnedArgs,
+      withResume,
+      spawnArgs,
+      parseTabEntry,
+      tabEntry,
+      sessionUpdates,
     },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {
