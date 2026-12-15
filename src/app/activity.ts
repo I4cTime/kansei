@@ -16,6 +16,7 @@ import { prefsAtom } from "./prefs";
 import { store } from "./store";
 import { activeKeyAtom, getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { effectiveRight, focusedPaneAtom, splitAtom } from "./split";
+import { sessionUpdates } from "./resume";
 
 export type { TabActivity } from "../lib/ipc";
 
@@ -193,6 +194,8 @@ function publish() {
 
 function onList(list: TabActivity[]) {
   raw = list;
+  // Each tab remembers its newest session id (tabs.json, resume on restart).
+  for (const [key, sessionId] of sessionUpdates(store.get(tabsAtom), list)) updateTab(key, { sessionId });
   for (const a of list) if (a.context && a.context.tokens > STANDARD_WINDOW) extendedSessions.add(a.sessionId);
   stepTracks(tracks, list, inView);
   publish();

@@ -75,6 +75,15 @@ describe("sanitizePrefs tab status keys", () => {
   });
 });
 
+describe("sanitizePrefs resumeOnRestart", () => {
+  it("defaults to on and keeps only booleans", () => {
+    expect(DEFAULT_PREFS.resumeOnRestart).toBe(true);
+    expect(sanitizePrefs({}).resumeOnRestart).toBe(true);
+    expect(sanitizePrefs({ resumeOnRestart: false }).resumeOnRestart).toBe(false);
+    expect(sanitizePrefs({ resumeOnRestart: "no" }).resumeOnRestart).toBe(true);
+  });
+});
+
 describe("sanitizePrefs paletteRecent", () => {
   it("defaults to empty, keeps strings in order without duplicates, caps at 8", () => {
     expect(DEFAULT_PREFS.paletteRecent).toEqual([]);

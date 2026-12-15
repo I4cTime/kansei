@@ -8,6 +8,16 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Resume on restart** (2026-12-14). Each tab remembers the newest Claude
+  session seen on its terminal (it follows `/clear` and resumes inside
+  Claude) and tabs.json keeps it as an optional `sessionId` per tab, so files
+  from older versions still load. When Kansei starts, a restored Claude tab
+  runs `claude --resume <id>` (an older `--resume` from the Sessions panel is
+  replaced, not doubled) when the session's transcript exists in the tab
+  folder's project dir and is not empty; otherwise it starts fresh, silently.
+  Restarting a dead tab keeps running a fresh Claude. New Rust command
+  `session_resumable`; Settings, This app, Tabs: "Resume conversations on
+  restart" (`resumeOnRestart`, default on).
 - **Link targets and file links** (2026-12-14). Hovering a link in a
   terminal shows its real target in a one-line strip at the bottom left of
   that pane, as a browser does: long URLs shortened in the middle with the

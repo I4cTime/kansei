@@ -10,15 +10,16 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { b64ToBytes, pty } from "../lib/ipc";
+import { b64ToBytes, pty, sessions } from "../lib/ipc";
 import { noteTabInput } from "./activity";
 import { isTypedInput } from "./links";
 import { hoverLink, leaveLink, openLink, rangeText, startLinkTracking } from "./terminalLinks";
 import { overlayAtom } from "../lib/overlay";
 import { prefsAtom, spawnCommand } from "./prefs";
+import { resumeCandidate, spawnArgs } from "./resume";
 import { matchShortcut } from "./shortcuts";
 import { store, toastError } from "./store";
-import { getTab, tabsAtom, updateTab } from "./tabState";
+import { getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { readTerminalTheme, themeTickAtom } from "./terminalTheme";
 
 type Dims = { cols: number; rows: number };
@@ -43,6 +44,8 @@ const idToKey = new Map<string, string>();
 type Pending = { chunks: Uint8Array[]; exited: boolean; code: number | null; at: number };
 const pending = new Map<string, Pending>();
 const spawning = new Set<string>();
+/** The args each tab's last pty spawn used (dev driver: whether a restored tab got --resume). */
+const lastArgs = new Map<string, string[]>();
 
 /** Last good fitted size; used when a terminal is hidden at spawn time. */
 let lastGood: Dims = { cols: 100, rows: 30 };
@@ -278,6 +281,7 @@ export function disposeTerminal(key: string) {
   e.host.remove();
   e.staging?.remove();
   entries.delete(key);
+  lastArgs.delete(key);
   for (const [id, k] of idToKey) if (k === key) idToKey.delete(id);
 }
 
@@ -343,12 +347,14 @@ export async function spawnTab(key: string): Promise<void> {
   try {
     await startPtyRouting();
     command = await spawnCommand(tab.command);
+    const args = await argsForSpawn(key, tab);
     let dims = fitTerminal(key);
     if (!dims) {
       dims = lastGood;
       e.term.resize(dims.cols, dims.rows);
     }
-    const { id, pid } = await pty.spawn({ cwd: tab.cwd, command, args: tab.args, cols: dims.cols, rows: dims.rows });
+    lastArgs.set(key, args);
+    const { id, pid } = await pty.spawn({ cwd: tab.cwd, command, args, cols: dims.cols, rows: dims.rows });
     if (!getTab(key) || !entries.has(key)) {
       // Closed while spawning.
       pending.delete(id);
@@ -373,6 +379,27 @@ export async function spawnTab(key: string): Promise<void> {
   } finally {
     spawning.delete(key);
   }
+}
+
+/**
+ * The args for this spawn. A restored Claude tab with a remembered session
+ * (Tab.resumeSession) gets `--resume <id>` when prefs.resumeOnRestart is on
+ * and session_resumable finds a non-empty transcript; otherwise, and on every
+ * later spawn (restart), the tab's own args. resumeSession is cleared here, so
+ * only the first spawn after a restore resumes. tab.args never changes.
+ */
+async function argsForSpawn(key: string, tab: Tab): Promise<string[]> {
+  if (!tab.resumeSession) return tab.args;
+  updateTab(key, { resumeSession: null });
+  const candidate = resumeCandidate(tab, store.get(prefsAtom).resumeOnRestart);
+  if (!candidate) return tab.args;
+  const ok = await sessions.resumable({ sessionId: candidate, cwd: tab.cwd }).catch(() => false);
+  return spawnArgs(tab.args, candidate, ok);
+}
+
+/** The args the tab's last pty spawn used, or undefined before its first spawn. */
+export function spawnedArgs(key: string): string[] | undefined {
+  return lastArgs.get(key);
 }
 
 /** Re-spawn a dead tab in the same cwd, keeping the scrollback. */

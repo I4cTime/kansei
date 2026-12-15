@@ -62,6 +62,7 @@ pub fn run() {
             mcp_health::mcp_health_check,
             mcp_health::mcp_health_cached,
             sessions::sessions_list,
+            sessions::session_resumable,
             scratch::scratch_list,
             search::search_index_refresh,
             search::search_sessions,

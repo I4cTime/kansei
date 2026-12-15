@@ -305,6 +305,13 @@ function AppSettings() {
             data-claude-command
           />
         </Field>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Resume conversations on restart</span>
+            <Toggle label="Resume conversations on restart" checked={prefs.resumeOnRestart} onChange={(v) => save({ resumeOnRestart: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">When Kansei starts, each Claude tab picks up its last conversation with claude --resume. A tab whose conversation has no transcript yet starts fresh.</span>
+        </div>
       </div>
       <WorkspaceRoots />
       <BoardSettings />

@@ -175,17 +175,20 @@ The files allowlist needed no change: `~/.claude/**` was already readable.
 
 ## Persistence (app data dir, `~/.local/share/kansei/`)
 
-- `tabs.json`: `{ version: 1, active: number, tabs: { title, cwd, command, args }[], split: { right: number | null, ratio } }`
+- `tabs.json`: `{ version: 1, active: number, tabs: { title, cwd, command, args, sessionId? }[], split: { right: number | null, ratio } }`
   (`split.right` is an index into `tabs`, see "Split terminal"; files without
-  `split` restore unsplit) saved on every change, restored at launch (each restored tab re-spawns its
-  pty). Dead tabs (pty exited) show a "restart" affordance in the terminal area.
+  `split` restore unsplit; `sessionId` is the tab's newest Claude session,
+  absent until one is seen and in older files, see "Resume on restart") saved on every change, restored at launch (each restored tab re-spawns its
+  pty; a Claude tab with a resumable `sessionId` resumes it). Dead tabs (pty exited) show a "restart" affordance in the terminal area.
   A Claude tab stores `command: "claude"` (the logical command, never the
   resolved path); `spawnTab` maps it through the resolved Claude command at
   every spawn and restart, so a pref change applies to restored tabs too.
 - `prefs.json`: `{ newTabCommand: "claude" | "shell", claudeCommand: string, fontSize: number, fontFamily: string, theme: "system" | "dark" | "light",
   sidebarWidth, sidebarCollapsed, sidebarSection, pinnedProjects: string[], hiddenProjects: string[],
-  workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number }` (see `src/app/prefs.ts`;
-  `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad").
+  workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number,
+  resumeOnRestart: boolean }` (see `src/app/prefs.ts`;
+  `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad";
+  `resumeOnRestart` see "Resume on restart").
 - `claudeCommand` (default `""`, trimmed): the executable a Claude tab runs.
   `claudeCommand(prefs, local, home)` in `src/app/prefs.ts` returns the pref
   when non-empty (a leading `~/` expanded), else `<home>/.local/bin/claude`
@@ -2334,3 +2337,72 @@ Dev driver `t.links`: `strip(pane?)`, `hover(uri, visible?, pane?)`,
 not the pty), `open(uri, { ctrl })` (resolves to what happened: "browser",
 "editor", "manager", "missing", "refused", "busy" or "error"), `check(path)`,
 `describe`, `fileTarget`, `hoverAtom`.
+
+## Resume on restart (added 2026-12-14)
+
+Restarting Kansei brings each Claude tab back in its conversation instead of a
+fresh `claude`. Before this, `tabs.json` kept only `{ title, cwd, command, args }`,
+so every restored tab started a new session in the right folder.
+
+### Model (`src/app/resume.ts`, pure, tested in `resume.test.ts`)
+
+- `Tab.sessionId: string | null`: the newest Claude session id seen on the
+  tab's pty. `activity.ts` takes it from every `tabs:activity` list
+  (`sessionUpdates(tabs, list)`: the entry whose `pid` is the tab's pid, when
+  its `sessionId` differs). The newest wins: after `/clear` or a resume inside
+  Claude the pid reports the new id. A tab whose pid is gone keeps the last id.
+  Only ids shaped 8-4-4-4-12 hex are taken (`sessionIdOf`).
+- Persistence: `tabs.json` entries gain an optional `sessionId`, written only
+  when the tab has one (`tabEntry`); `version` stays 1. `parseTabEntry` reads
+  files without it and drops a malformed value. The persisted `args` never
+  change.
+- `Tab.resumeSession: string | null` (not persisted): set from the restored
+  `sessionId` for tabs built by `restoreTabs`, null for every other tab.
+- At spawn (`terminals.ts`, `argsForSpawn`): when `resumeSession` is set it is
+  cleared first; then, when `prefs.resumeOnRestart` is on and the tab's command
+  is the logical `claude` (`resumeCandidate`), `session_resumable` is asked.
+  `true`: the pty runs `withResume(tab.args, id)`, which puts `--resume <id>`
+  first and removes any `--resume <old>`, `-r <old>`, `--resume=<old>`, bare
+  `--resume` / `-r`, `--continue`, `-c` and `--fork-session` (a tab opened from
+  Sessions gets the new id, not a second flag). `false` or an error: the tab's
+  own args, silently (a tab that never got a prompt has an id but nothing to
+  resume, and `claude --resume <missing>` exits at once, leaving a dead tab).
+  Shell tabs and other commands are never touched.
+- Restart (the dead tab's "restart" affordance, `restartTab`): unchanged, it
+  re-spawns with the tab's own args and does not resume. `resumeSession` is
+  already cleared by the first spawn. Restart means "run this tab's command
+  again" (after `/exit`, a fresh Claude is what the user asked for); resuming
+  stays the Sessions panel's job.
+
+### Rust (`src-tauri/src/sessions.rs`)
+
+`session_resumable { sessionId, cwd }` -> `bool`: true when
+`~/.claude/projects/<encode(cwd)>/<sessionId>.jsonl` (or the same for the
+canonical cwd, when it differs) is a file with at least one byte. A session id
+that is not 8-4-4-4-12 hex or a relative cwd is `false`. Only the tab folder's
+project dir counts, not a search of every project dir as `sessions_list` does:
+`claude --resume <id>` run in that folder looks there, so a hit elsewhere would
+still leave a dead tab. Pure `transcript_resumable(projects, cwd, id)` tested
+on a temp tree (present, empty, missing, other project dir, malformed id,
+relative cwd, symlinked cwd). Runs on the blocking pool.
+
+### Prefs and UI
+
+`prefs.resumeOnRestart: boolean` (default true, non-booleans read as the
+default). Settings, This app, Tabs: a "Resume conversations on restart" switch
+under "Claude command", with the hint "When Kansei starts, each Claude tab
+picks up its last conversation with claude --resume. A tab whose conversation
+has no transcript yet starts fresh." Read at spawn time, so turning it off
+applies at the next start.
+
+### Dev driver
+
+`t.resume.{tabSessions, resumable, spawnedArgs, withResume, spawnArgs,
+parseTabEntry, tabEntry, sessionUpdates}`: `tabSessions()` lists each tab's
+`key, title, command, args, sessionId, resumeSession, pid`; `spawnedArgs(key)`
+is the args the tab's last pty spawn used (from `terminals.ts`).
+
+### Docs
+
+README (Tabs paragraph and prefs), CHANGELOG under Unreleased, prefs.ts doc
+comment.

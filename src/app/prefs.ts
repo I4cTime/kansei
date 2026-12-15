@@ -47,6 +47,9 @@
 //                                          false; Ctrl+Shift+Space, see src/app/scratchState.ts)
 //   scratchHeight:    number               the drawer's height in px (default 220; at least 120, at most 4000
 //                                          here; drawn at most 60 % of the terminal column, see src/app/scratch.ts)
+//   resumeOnRestart:  boolean              a restored Claude tab resumes its last conversation with
+//                                          `claude --resume <id>` when that session's transcript exists and is
+//                                          not empty (default true, see src/app/resume.ts)
 //
 // Usage from a panel:
 //   const prefs = useAtomValue(prefsAtom);
@@ -90,6 +93,7 @@ export type Prefs = {
   memoryView: MemoryView;
   scratchOpen: boolean;
   scratchHeight: number;
+  resumeOnRestart: boolean;
 };
 
 export type MemoryView = "list" | "graph";
@@ -130,6 +134,7 @@ export const DEFAULT_PREFS: Prefs = {
   memoryView: "list",
   scratchOpen: false,
   scratchHeight: SCRATCH_DEFAULT,
+  resumeOnRestart: true,
 };
 
 export const prefsAtom = atom<Prefs>(DEFAULT_PREFS);
@@ -225,6 +230,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
       typeof r.scratchHeight === "number" && Number.isFinite(r.scratchHeight)
         ? Math.round(Math.min(SCRATCH_PREF_MAX, Math.max(SCRATCH_MIN, r.scratchHeight)))
         : d.scratchHeight,
+    resumeOnRestart: typeof r.resumeOnRestart === "boolean" ? r.resumeOnRestart : d.resumeOnRestart,
   };
 }
 
