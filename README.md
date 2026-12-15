@@ -140,8 +140,8 @@ The sidebar has twelve panels. The first ten have Ctrl+Shift+1..9 and 0
 shortcuts (see [Keyboard](#keyboard)).
 
 - **Projects**: every project under your workspace roots as a tree; open one
-  as a Claude tab, open it with related projects, describe and link them. See
-  [Projects and workspaces](#projects-and-workspaces).
+  as a Claude tab, open it with related projects, describe and link them, or
+  see its session context. See [Projects and workspaces](#projects-and-workspaces).
 - **Board**: a GitHub Project you connect (epics, tasks, lanes, dates), read
   and edited through `gh`. See [Board](#board).
 - **Calendar**: a weekly rhythm, per-day notes and the board's scheduled
@@ -189,7 +189,8 @@ switch; Project means the folder of the active tab.
 **Command palette**: Ctrl+Shift+P opens a fuzzy palette over the terminal
 column: switch, open, close, restart or rename tabs, open any panel, open a
 project (or open it with its related projects), resume one of the 40 most
-recent sessions, start, review or finish board tasks, and switch themes. Type
+recent sessions, start, review or finish board tasks, show the active tab's
+session context, and switch themes. Type
 to filter, Up/Down to move, Enter to run, Esc to close; the commands you ran
 last come first. Ctrl+K stays with the shell.
 
@@ -315,6 +316,23 @@ importing `@PROJECTS.md` (or appends the import once to an existing one), so
 every Claude session under the root knows the sibling projects. Related...
 also writes `permissions.additionalDirectories` in the project's
 `.claude/settings.json`, keeping entries added by hand.
+
+**Session context**: the scroll icon on a project row (or "Show session
+context" in the palette, for the active tab's folder) lists what a Claude
+session started there loads before your first message: the managed policy
+`CLAUDE.md`, `~/.claude/CLAUDE.md` and `~/.claude/rules`, every `CLAUDE.md`,
+`.claude/CLAUDE.md`, `.claude/rules` and `CLAUDE.local.md` from the top of the
+tree down to the folder, the files they `@import` (four hops deep), and the
+first 200 lines or 25 KB of the project's auto memory `MEMORY.md`. Largest
+first, each with a size bar, its kind, about how many tokens (characters / 4,
+an estimate) and lines, and which file imported it; the total at the top reads
+"about N tokens before your first message". Rules with a `paths:` frontmatter
+load on demand and are listed apart, outside the total; missing imports,
+repeats and cycles are listed as not loaded. Tool and MCP definitions, the
+skills list and the system prompt are not counted (Kansei cannot measure them
+from files). Click a file to open it in the editor (view only when it is
+outside the files Kansei edits); closing the editor comes back to the list.
+Read only.
 
 Git worktrees (a `.git` file pointing elsewhere) show a "worktree" chip, are
 marked "git worktree" in PROJECTS.md and do not list their monorepo apps.

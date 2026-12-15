@@ -45,6 +45,8 @@ export type PaletteActions = {
   restartTab: (key: string) => void;
   /** Put the tab's rail item into edit mode. */
   renameTab: (key: string) => void;
+  /** The Session context sheet for a session started in `cwd`. */
+  showContext: (cwd: string) => void;
   /** Show the tab on the split's right pane. */
   splitWith: (key: string) => void;
   /** Close the split's right pane. */
@@ -123,6 +125,17 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
       disabled: active ? undefined : NO_TAB,
       run: () => {
         if (active) act.renameTab(active.key);
+      },
+    },
+    {
+      id: "tab:context",
+      group: "Tabs",
+      title: "Show session context",
+      hint: active ? tildify(active.cwd, home) : undefined,
+      keywords: ["claude.md", "memory", "rules", "imports", "tokens"],
+      disabled: active ? undefined : NO_TAB,
+      run: () => {
+        if (active) act.showContext(active.cwd);
       },
     },
   );

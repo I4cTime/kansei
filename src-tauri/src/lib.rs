@@ -1,5 +1,6 @@
 mod activity;
 mod board;
+mod context;
 mod files;
 mod hook_events;
 mod mcp;
@@ -57,6 +58,8 @@ pub fn run() {
             files::project_root,
             memory::memory_projects,
             memory::memory_graph,
+            context::context_stack,
+            context::context_read,
             mcp::mcp_list,
             mcp::mcp_upsert,
             mcp::mcp_remove,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { ChevronDown, ChevronRight, Eye, EyeOff, FolderPlus, History, Layers, Link2, Pencil, Pin, PinOff, Play, RotateCcw, SlidersHorizontal, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, FolderPlus, History, Layers, Link2, Pencil, Pin, PinOff, Play, RotateCcw, ScrollText, SlidersHorizontal, Terminal } from "lucide-react";
 import { memory, projects, sessions, type MemoryProject, type ProjectsInfo, type Session, type WorkspaceNode } from "../../lib/ipc";
 import { prefsAtom, setPrefs } from "../../app/prefs";
 import { projectAtom } from "../../app/project";
@@ -18,6 +18,7 @@ import { collectPaths, filterRows, groupRows, mergeProjects, normPath, NO_FLAGS,
 import { EditSheet, PickerSheet } from "./sheets";
 import { openWithSheet } from "./openWith";
 import { openLaunchSheet } from "../../app/LaunchSheet";
+import { openContextSheet } from "../context/ContextSheet";
 import {
   EMPTY_ENTRY,
   countProjects,
@@ -145,7 +146,7 @@ type RowMeta = {
   related: { path: string; name: string }[];
 };
 
-type ActionName = "open" | "options" | "shell" | "openWith" | "resume" | "sessions" | "related" | "edit" | "pin" | "hide";
+type ActionName = "open" | "options" | "shell" | "openWith" | "resume" | "sessions" | "context" | "related" | "edit" | "pin" | "hide";
 type Actions = Record<ActionName, (r: ProjectRow, m: RowMeta) => unknown>;
 
 export function ProjectsPanel() {
@@ -275,6 +276,7 @@ export function ProjectsPanel() {
       setSessionsFilter(r.sessionsKey);
       setPrefs({ sidebarSection: "sessions", sidebarCollapsed: false });
     },
+    context: (r) => r.exists && openContextSheet(r.path),
     related: (_r, m) => {
       const ref = m.ref;
       if (!ref) return;
@@ -577,6 +579,7 @@ function ProjectRowView({
       : r.live > 0
         ? "Only running sessions here"
         : "No session to resume";
+  const contextTip = r.exists ? "Session context: what a session here loads before your first message" : gone;
   const sessionsTip = r.sessionsKey ? `Show ${plural(r.sessions, "session")} in Sessions` : "No sessions here";
   const relatedTip = meta.ref ? "Related projects..." : NOT_IN_WORKSPACE;
   const editTip = meta.ref ? "Edit description, status and accent" : NOT_IN_WORKSPACE;
@@ -651,6 +654,9 @@ function ProjectRowView({
         </span>
         <span title={sessionsTip}>
           <IconButton icon={History} title={sessionsTip} onClick={act("sessions")} disabled={!r.sessionsKey} />
+        </span>
+        <span title={contextTip}>
+          <IconButton icon={ScrollText} title={contextTip} onClick={act("context")} disabled={!r.exists} />
         </span>
         <span title={relatedTip}>
           <IconButton icon={Link2} title={relatedTip} onClick={act("related")} disabled={!meta.ref} />

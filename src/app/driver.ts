@@ -45,6 +45,9 @@ import { argsFromForm, formFromArgs, launchChips, recallLaunch, splitArgs, workt
 import { launchSheetHandle, openLaunchSheet } from "./LaunchSheet";
 import * as permissionsModel from "../panels/settings/permissions";
 import { fileFor as permissionsFileFor, loadFile as permissionsLoadFile, loadSources as permissionsLoadSources, saveFile as permissionsSaveFile } from "../panels/settings/permissionsFiles";
+import { context as contextIpc } from "../lib/ipc";
+import { openContextSheet } from "../panels/context/ContextSheet";
+import * as contextModel from "../panels/context/model";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -323,6 +326,12 @@ export function installDriver() {
         return { rules: permissionsModel.mergeEffective(sources), mode: permissionsModel.effectiveMode(sources), errors };
       },
     },
+    /**
+     * Session context: stack(cwd) (context_stack: ContextItem[] in load order), read(cwd, path) (context_read),
+     * open(cwd) (the sheet; false while another overlay is open), and the pure sortItems, totals, estimateTokens,
+     * aboutTokens, barPercent, maxLoaded, kindLabel, sectionOf.
+     */
+    context: { stack: contextIpc.stack, read: contextIpc.read, open: openContextSheet, ...contextModel },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {
       const el = document.querySelector<HTMLElement>(sel);
