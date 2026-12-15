@@ -301,6 +301,13 @@ releases yet; everything so far is on `main` as 0.1.x.
   are slower than a desktop, and missed by 12 and 18 ms in two of about fifteen
   runs. It now takes the best of five runs and allows 300 ms when `CI` is set;
   the 100 ms budget holds everywhere else (2026-12-15).
+- Saving in the editor no longer silently overwrites a file that changed on
+  disk after the editor read it (Claude edits memory notes, CLAUDE.md and
+  settings while the editor is open), nor a new file that something else
+  created meanwhile. Save checks the file first and, if it changed or was
+  deleted, writes nothing and shows a bar with Overwrite, Reload from disk (or
+  Keep editing for a deleted file) and Cancel. If the file already holds the
+  text being saved, it counts as saved (2026-12-15).
 - A scratch instance (`KANSEI_DATA_DIR` set, no `workspaceRoots` in its
   prefs.json) no longer defaults to `~/Develop` as its workspace root, so it
   cannot rewrite the real `SCHEDULE.md` from an empty board cache, regenerate
