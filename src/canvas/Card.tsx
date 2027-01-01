@@ -7,6 +7,7 @@ import { AppWindow, ArrowLeft, ChartColumn, Clapperboard, Copy, FileQuestionMark
 import { IconButton } from "../app/ui";
 import { absoluteTime } from "../panels/shared/format";
 import { ChartCard } from "./cards/ChartCard";
+import { DocumentCard } from "./cards/DocumentCard";
 import { ImageCard } from "./cards/ImageCard";
 import { cardAge, cardTitle, copyActions, kindLabel, type CanvasCard, type CardKind, type CopyAction } from "./model";
 import { copyCard, expandCard, removeCard } from "./state";
@@ -94,6 +95,8 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
         <ImageCard card={card} canvasId={canvasId} expanded={expanded} listHeight={listHeight} onFocusPane={onFocusPane} />
       ) : card.kind === "chart" ? (
         <ChartCard card={card} canvasId={canvasId} expanded={expanded} />
+      ) : card.kind === "document" ? (
+        <DocumentCard card={card} canvasId={canvasId} expanded={expanded} onFocusPane={onFocusPane} />
       ) : (
         <div data-card-unsupported className={`flex items-center justify-center bg-bg-sunken px-3 py-8 text-center text-xs text-fg-muted ${expanded ? "flex-1" : ""}`}>
           This card type arrives in a later build

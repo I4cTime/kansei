@@ -106,6 +106,13 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    /// Every tool there is, by its exact name.
+    const ALLOWED: [&str; 3] = [
+        "mcp__kansei_canvas__image",
+        "mcp__kansei_canvas__chart",
+        "mcp__kansei_canvas__document",
+    ];
+
     fn canvas_group(exe: &str) -> Value {
         json!({
             "matcher": "Read",
@@ -144,7 +151,7 @@ mod tests {
         assert_eq!(
             read("settings.json"),
             json!({
-                "permissions": { "allow": ["mcp__kansei_canvas__image", "mcp__kansei_canvas__chart"] },
+                "permissions": { "allow": ALLOWED },
                 "hooks": { "PostToolUse": [canvas_group("/opt/kansei")] },
             })
         );
@@ -152,10 +159,7 @@ mod tests {
         // Everything the hook events file has, and the two additions.
         let mut merged = read("settings-hooks.json");
         let events = hook_events::settings(&hooks.script);
-        assert_eq!(
-            merged["permissions"],
-            json!({ "allow": ["mcp__kansei_canvas__image", "mcp__kansei_canvas__chart"] })
-        );
+        assert_eq!(merged["permissions"], json!({ "allow": ALLOWED }));
         let post = merged["hooks"]["PostToolUse"].as_array_mut().unwrap();
         assert_eq!(post.pop(), Some(canvas_group("/opt/kansei")));
         assert_eq!(merged["hooks"], events["hooks"]);
@@ -181,11 +185,7 @@ mod tests {
         let allow = add_canvas(json!({ "permissions": { "allow": ["Read"] } }), "/k");
         assert_eq!(
             allow["permissions"]["allow"],
-            json!([
-                "Read",
-                "mcp__kansei_canvas__image",
-                "mcp__kansei_canvas__chart"
-            ])
+            json!(["Read", ALLOWED[0], ALLOWED[1], ALLOWED[2]])
         );
     }
 

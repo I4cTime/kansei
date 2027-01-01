@@ -440,10 +440,10 @@ export function installDriver() {
      * count), expandedAtom (canvas id -> card id), freshAtom (canvas id -> true while a card that arrived under an
      * expanded one has not been looked at), errorsAtom (canvas id -> why its last read failed); toggle(), open(), close(); canvasId() of the active tab; list(id?)
      * (canvas_list); expand(cardId | null); remove(cardId); clear() (no question), requestClear() (the header's question);
-     * copy(cardId, "image" | "source" | "path", for a chart "png" | "csv" | "json") (the card's first action by default; false when it failed or the card does
+     * copy(cardId, "image" | "source" | "path", for a chart "png" | "csv" | "json", for a document "text") (the card's first action by default; false when it failed or the card does
      * not offer it); render(cardId) draws a card that asks first ("Render it"), approvedAtom (card id -> true) the ones
      * drawn that way; path(cardId) (canvas_path); url(cardId, "asset" | "media") the kcanvas URL; reload() reads the cards again (as Retry); model is the pure rules.
-     * chart(cardId) the chart's parsed spec, or { error }. All act on the active tab's canvas.
+     * chart(cardId) the chart's parsed spec, or { error }; text(cardId) the stored text, or { error }. All act on the active tab's canvas.
      */
     canvas: {
       cardsAtom: canvasState.cardsAtom,
@@ -474,6 +474,12 @@ export function installDriver() {
         if (!id) return { error: "no tab open" };
         const r = await canvasState.loadChart(id, cardId);
         return r.ok ? r.spec : { error: r.error };
+      },
+      text: async (cardId: string) => {
+        const id = store.get(canvasState.canvasIdAtom);
+        if (!id) return { error: "no tab open" };
+        const r = await canvasState.loadText(id, cardId);
+        return "text" in r ? r.text : r;
       },
       path: async (cardId: string) => {
         const id = store.get(canvasState.canvasIdAtom);

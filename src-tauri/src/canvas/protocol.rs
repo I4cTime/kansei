@@ -20,7 +20,7 @@ use super::{valid_canvas_id, valid_card_id};
 pub const SCHEME: &str = "kcanvas";
 /// Assets read at a time: each may take 32 MiB of memory.
 const WORKERS: usize = 4;
-/// On every asset that is not a page. An `<img>` ignores it; an SVG opened as
+/// On every asset. An `<img>` ignores it; an SVG opened as
 /// a document runs nothing and loads nothing.
 const ASSET_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
 
@@ -84,13 +84,14 @@ fn respond(root: &Path, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     res
 }
 
-/// The stored file under the card's own type. None when there is none.
+/// The stored image under the card's own type, which is an image type and never
+/// HTML (`read_card` checks). None when there is none, and for every other kind.
 fn asset(canvas: &Path, card: &str) -> Option<Response<Vec<u8>>> {
     let (card, dir) = store::get(canvas, card).ok()?;
     match card.kind {
         Kind::Image => {}
-        // A page needs its CSP before it may be served; the others come with
-        // their own stages.
+        // The pane reads the first two as text (`canvas_text`). A page would
+        // run in this webview, next to the app's commands.
         Kind::Chart | Kind::Document | Kind::Page | Kind::Media => return None,
     }
     let mime = HeaderValue::from_str(&card.mime).ok()?;
@@ -155,7 +156,9 @@ pub fn handle<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::store::tests::{PNG, SVG, each_hostile_file, in_time, inline};
+    use super::super::store::tests::{
+        CHART, PNG, SVG, each_hostile_file, in_time, inline, of_kind,
+    };
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -266,6 +269,46 @@ mod tests {
                 res.headers()["content-security-policy"],
                 "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
             );
+        }
+    }
+
+    #[test]
+    fn only_images_are_served_and_never_html() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path().join("tab-1");
+        let refused = |id: &str, what: &str| {
+            let uri = format!("kcanvas://localhost/tab-1/{id}/asset");
+            for method in [Method::GET, Method::HEAD] {
+                let res = respond(tmp.path(), &request(method, &uri));
+                assert_eq!(res.status(), 404, "{what}");
+                let mime = res.headers().get("content-type");
+                assert!(mime.is_none_or(|m| m != "text/html"), "{what}");
+                assert!(!res.body().starts_with(b"<"), "{what}");
+            }
+        };
+        for (kind, content) in [(Kind::Chart, CHART), (Kind::Document, "<p># a</p>")] {
+            let card = store::add(&canvas, of_kind(kind, content.as_bytes())).unwrap();
+            refused(&card.id, kind.as_str());
+        }
+
+        // Written by hand, or by a build that had pages.
+        let card = store::add(&canvas, of_kind(Kind::Document, b"<p>x</p>")).unwrap();
+        let file = canvas.join("cards").join(&card.id).join("card.json");
+        let good: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for kind in Kind::ALL {
+            for mime in ["text/html", "text/html; charset=utf-8", "image/png"] {
+                for render in ["auto", "ask"] {
+                    if kind == Kind::Image && mime == "image/png" {
+                        continue;
+                    }
+                    let mut json = good.clone();
+                    json["kind"] = kind.as_str().into();
+                    json["mime"] = mime.into();
+                    json["render"] = render.into();
+                    fs::write(&file, json.to_string()).unwrap();
+                    refused(&card.id, &json.to_string());
+                }
+            }
         }
     }
 

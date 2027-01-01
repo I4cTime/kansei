@@ -335,11 +335,14 @@ kansei show shot.png
 kansei show --title "Before the fix" build/before.webp
 some-plotter | kansei show --kind image -     # stdin needs --kind
 kansei show sales.json                        # a chart, see below
+kansei show notes.md                          # a markdown document
+some-report | kansei show --kind document -
 ```
 
 The full form is `kansei show [--kind <kind>] [--title <text>] <path | ->`. It
 prints the card's id, and it works in Kansei's tabs only: the tab's
-`KANSEI_CANVAS` variable names its canvas. This build shows images and charts.
+`KANSEI_CANVAS` variable names its canvas. This build shows images, charts
+and documents.
 
 Images are PNG, JPEG, GIF, WebP, AVIF and SVG, recognised by the file's bytes,
 not its name (a name with another extension needs `--kind image`). An image can
@@ -374,14 +377,28 @@ each, and 2 MiB in all. A pie takes one series without negative values or gaps;
 past 8 slices the smallest are summed as "Other". A mistake is refused with a
 message that names the field. Hover the chart to read its values.
 
-Documents, HTML pages, audio and video, and a pop-out window are coming in
-later builds.
+A document is GitHub flavoured markdown of up to 2 MiB, with tables, task lists
+and strikethrough; `.txt` files are documents too. Raw HTML in it is shown as
+text, images are not loaded (their alt text stands in for them), and only http
+and https links are live; they open in the browser. A link with a user name in
+it, or with an address or title over 2000 characters, is shown as text. A long
+document shows its first 480 px with a "Show all" button that expands the card.
+One with more than 5000 parts (table cells count) is plain text in the list,
+and "Show all" formats it, up to 50000 parts. One that is over that, is nested
+too deeply or takes more than 5 seconds to format stays plain text.
 
-Claude tabs get a `kansei_canvas` MCP server with two tools so far, `image` and
-`chart` (`mcp__kansei_canvas__image`, `mcp__kansei_canvas__chart`), so you can
-ask Claude to show you a screenshot or to chart some numbers; neither asks for
-permission first. `image` shows files inside the tab's folder or the temp folder
-only; for any other file run `kansei show` yourself. Images Claude opens with
+HTML pages, audio and video cards and a pop-out window are coming in later
+builds.
+
+Claude tabs get a `kansei_canvas` MCP server with three tools so far, `image`,
+`chart` and `document` (`mcp__kansei_canvas__image`,
+`mcp__kansei_canvas__chart`, `mcp__kansei_canvas__document`), so you can ask
+Claude to show you a screenshot, to chart some numbers or to lay out a plan;
+none of them asks for permission first. `image` shows files inside the tab's
+folder or the temp folder only; for any other file run `kansei show` yourself.
+`document` takes the text itself or a `.md`, `.markdown` or `.txt` file inside
+those folders and not in a hidden folder; for any other file run
+`kansei show --kind document <path>` yourself. Images Claude opens with
 its Read tool appear as cards on their own (not SVGs, which Claude reads as
 text), each one once while its card is there, and Kansei keeps a copy of each
 until you delete the card. Both are toggles in Settings, This app, Canvas: "Give
@@ -409,12 +426,13 @@ palette open and close it. Drag the pane's left edge to resize it (320 px up to
 
 Cards are listed newest first. A card's buttons copy it (an image, an SVG's
 source or the path of the file; a chart as an image, its data as CSV or its spec
-as JSON), expand it to fill the pane (Esc or Back returns) and delete it; Clear
-in the header deletes all of them, after asking. Copying as an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
+as JSON; a document as its text), expand it to fill the pane (Esc or Back
+returns) and delete it; Clear in the header deletes all of them, after asking.
+Copying as an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
 copies kept in `~/.local/share/kansei/canvas/`, so they outlive the original
 file and come back with their tab after a restart. Closing a tab leaves its
-cards on disk; Kansei removes them 14 days after the first start that finds
-the canvas without a tab.
+cards on disk; Kansei removes them 14 days after the first start that finds the
+canvas without a tab.
 
 In a dev build, `kansei` on your PATH may be an installed release, which can be
 older and lack `show`: run the dev binary instead

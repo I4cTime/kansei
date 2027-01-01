@@ -184,8 +184,12 @@ describe("copyActions", () => {
     expect(copyActions(card(1, { kind: "chart", mime: "application/json" })).map((a) => `${a.id}: ${a.label}`)).toEqual(["png: Copy as image", "csv: Copy data as CSV", "json: Copy spec as JSON"]);
   });
 
+  it("offers a document's text", () => {
+    expect(copyActions(card(1, { kind: "document", mime: "text/markdown; charset=utf-8" }))).toEqual([{ id: "text", label: "Copy text" }]);
+  });
+
   it("offers nothing yet for the other kinds", () => {
-    for (const kind of ["document", "page", "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
+    for (const kind of ["page", "media", "later" as "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
   });
 });
 

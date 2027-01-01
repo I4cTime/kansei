@@ -54,6 +54,17 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Canvas document cards** (2027-01-01). The canvas shows markdown documents:
+  `kansei show notes.md` (`.txt` too), or `--kind document` with `-` for stdin.
+  Claude gets a third tool, `document` (`mcp__kansei_canvas__document`), allowed
+  by its exact name like the others; it takes the text itself or a `.md`,
+  `.markdown` or `.txt` file inside the tab's folder or the temp folder, not a
+  hidden one or one in a hidden folder. A document is GitHub flavoured markdown
+  of up to 2 MiB; raw HTML is shown as text, images are not loaded and only http
+  and https links are live. One that has too many parts, is nested too deeply or
+  takes more than 5 seconds to format is shown as plain text. Copy offers "Copy
+  text". HTML pages were held back: a page cannot be drawn safely inside the
+  app's own window, so they will come with a renderer in a process of its own.
 - **Canvas chart cards** (2027-01-01). The canvas draws charts: line, area, bar,
   scatter and pie, in the theme's colours, with a legend from two series on and
   the values under the pointer. `kansei show sales.json`, or `--kind chart` with

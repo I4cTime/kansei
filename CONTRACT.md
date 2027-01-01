@@ -4611,3 +4611,126 @@ Layout rules added after the first live look (2027-01-01):
   a corner clear of the circle. Known limits: in a narrow pane it can cover
   part of a legend, and with about ten or more series it can be taller than
   a 180 px drawing.
+
+### Stage 4: document cards (2027-01-01)
+
+Stage 4 was planned as documents and pages. It ships documents; pages are
+held back (next section). Where the design above speaks of pages, frames,
+`PAGE_CSP` or a `page` tool, it is not built.
+
+Rust (`canvas/store.rs`, `mcp.rs`, `cli.rs`):
+
+- A document is UTF-8 text (a BOM is dropped; invalid UTF-8 and any NUL byte
+  are refused: "not text: a document has to be UTF-8 without NUL bytes"), at
+  most 2 MiB, stored as given with mime `text/markdown; charset=utf-8`. No
+  `render`, `sha256: null`, no duplicate check. An empty file is a valid
+  document. The pane reads it through `canvas_text`; `kcanvas` does not
+  serve it.
+- `kansei show notes.md`, `.markdown` and `.txt`; `--kind document` with any
+  path or `-`.
+- Tool `document { markdown | path, title? }`: exactly one of the two ("give
+  either markdown or path, not both", "markdown or path is missing"),
+  unknown arguments refused, the size checked before anything is written.
+  `path` goes through `mcp::file_input` (the session's folder and the temp
+  dir) and then must name a `.md`, `.markdown` or `.txt` file, in any letter
+  case, with no part of its path below the root starting with a dot, after
+  links are followed: a tool must not be a way to put a `.env` on screen and
+  into the data dir. `kansei show` has no such rule (the user runs it).
+- Settings allow exactly three tools by name: image, chart, document.
+- `page` is not a supported kind: `store::add` refuses it before reading
+  anything ("pages are not supported in this build", exit 1), `tools/list`
+  does not offer it, and the "unknown kind" message lists supported kinds
+  only.
+- The `kcanvas` protocol serves image cards only and never answers with
+  `text/html`; a card of any other kind is 404, a hand-written one included.
+
+Front end (`src/canvas/cards/DocumentCard.tsx`, `src/canvas/document/`):
+
+- Markdown is parsed in a worker of its own per document (`format.ts`,
+  `markdown.worker.ts`), ended after 5 s: the parser is quadratic on some
+  input, and a stored document would stall the window at every start.
+- Limits are checked in the worker on the markdown tree, by the last remark
+  plugin (`parse.ts`), before anything turns it into elements: that later
+  step is where short table rows are padded to the header's width and where
+  each reference gets its own copy of a URL. Counted: nodes plus columns
+  times rows for every table, at most 5,000 for the list and 50,000
+  expanded; a link or image whose URL or title is over 2,000 characters
+  becomes its text; all URLs and titles together, counted once per
+  reference, at most 2,000,000 characters.
+- The document shows as plain text with the reason (`data-canvas-doc-plain`)
+  when a limit is passed, the worker times out or cannot start, or the tree
+  is nested over 100 levels. A document refused only for the list says so
+  and offers "Show all".
+- `react-markdown` draws from the worker's tree with `remark-gfm`: headings,
+  lists, task lists (read-only boxes), tables, strikethrough, block quotes,
+  rules, inline and fenced code (monospace, no syntax colours). Raw HTML is
+  not rendered; it shows as text. Images are never loaded: "[image: alt]",
+  or "[image]" without alt text.
+- Links: only `http:` and `https:` without a user name or password are
+  live. They are `<span role="link">`, not `<a>` (a middle click or the
+  context menu cannot take the app's window anywhere), opened with the
+  opener's `openUrl`. Any other link is plain text.
+- Tables are as wide as their content and scroll sideways in the card; a
+  cell grows to 320 px and then wraps between words, so a date or a version
+  never breaks.
+- In the list a document is at most 480 px high with a fade and "Show all"
+  (`data-canvas-show-all`), which expands the card; over 200,000 characters
+  the list shows the text cut there. Expanded it scrolls. Text can be
+  selected.
+- A document in the list is formatted and mounted only within one viewport
+  of the visible part (`useNear`); away from it the card is an empty box of
+  its last height or 480 px (`data-canvas-doc-far`).
+- `document/cache.ts` keeps the text and the result, a refusal or a time-out
+  included, for the 24 most recently used cards of the run, so a remount or
+  expanding does not parse again; expanding parses again only after the
+  list's limit or cut.
+- Copy: "Copy text" (the stored markdown). States: "Loading...", "This
+  document is empty", `data-canvas-doc-error`.
+- Driver (dev only): `t.canvas.text(cardId)`.
+- New dependencies: `react-markdown` 10.1.0, `remark-gfm` 4.0.1.
+
+Checked live (scratch dev instance): see the stage 4 pull request.
+
+### Pages: not drawn in the app's webview (2027-01-01)
+
+Page cards were built twice in stage 4 and taken out before anything was
+merged. The attempts are on the local branch `canvas-pages-attempt`.
+
+What was found:
+
+- With scripts. The first design framed a page in `<iframe
+  sandbox="allow-scripts">` from `kcanvas` under a strict CSP. The live
+  proof showed network, storage, the parent's DOM, pop-ups and navigation of
+  the app all blocked, but `window.webkit.messageHandlers.ipc` present in
+  the frame: wry registers that handler on the webview and WebKitGTK offers
+  it to every frame; neither the sandbox nor a CSP covers it. A message from
+  the page reached Tauri's dispatcher, which on Linux cannot tell a frame
+  from the window, so the per-start invoke key was the only thing between a
+  page and every command (writing to a terminal included), and Tauri prints
+  the expected key to stderr when a wrong one arrives.
+- Without scripts. The second design showed only "static" pages at once,
+  chosen by a scan (no script, handler, frame, form, heavy SVG, or `data:`
+  URL other than a small raster image) and served with `script-src 'none'`
+  in `sandbox=""`. A deny list does not hold: the review found SVG end tags
+  that the scan and the HTML parser read differently, clip paths applied
+  from a stylesheet, thousands of compositing layers, nested grids, dashed
+  strokes, and GIF and AVIF files that hide their size. Such a page stalls
+  the window with no click and again at the next start.
+- Any `kcanvas` HTML document is one top-level navigation (a link's context
+  menu, a drag) away from holding every app command, because Tauri treats a
+  registered scheme as local and this app has no command ACL.
+
+Rules that hold from now on:
+
+- No content from a tool or a file is parsed as HTML by the app's webview,
+  and the app creates no `<iframe>`. `frame-src` stays as before stage 4.
+- The `kcanvas` protocol never answers with `text/html`.
+
+Decided for the page stage (kansei#63, designed together with the pop-out,
+kansei#54): pages get a window of their own inside Kansei, a bare
+WebKitWebView in a separate process with a memory limit, no wry message
+handler and no Tauri init script, where scripts may run. Before it ships:
+the probe list of the first design plus `window.webkit.messageHandlers` and
+the frame navigating itself, run from inside a page; a page that loops or
+eats memory must not stall or end the Kansei window; and a guard that
+refuses every invoke whose webview is not the main one.

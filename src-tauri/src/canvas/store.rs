@@ -83,9 +83,8 @@ impl Kind {
         match self {
             Kind::Image => 32 * MIB,
             Kind::Chart | Kind::Document => 2 * MIB,
-            Kind::Page => 4 * MIB,
-            // No asset: the card points at its file.
-            Kind::Media => 0,
+            // No asset: a page is refused, and a media card points at its file.
+            Kind::Page | Kind::Media => 0,
         }
     }
 }
@@ -163,8 +162,10 @@ pub struct NewCard {
 /// The kinds [`add`] takes today; the MCP server offers a tool for each.
 pub fn supported_kinds() -> impl Iterator<Item = Kind> {
     Kind::ALL.into_iter().filter(|kind| match kind {
-        Kind::Image | Kind::Chart => true,
-        Kind::Document | Kind::Page | Kind::Media => false,
+        Kind::Image | Kind::Chart | Kind::Document => true,
+        // HTML from a tool or a file is never drawn in the app's own webview.
+        Kind::Page => false,
+        Kind::Media => false,
     })
 }
 
@@ -382,10 +383,26 @@ fn check_image(bytes: &[u8], source: Source) -> Result<(&'static str, Render), S
     Ok((mime, if auto { Render::Auto } else { Render::Ask }))
 }
 
+/// The content of a document as text, without a byte order mark.
+fn check_text(mut bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.starts_with(b"\xef\xbb\xbf") {
+        bytes.drain(..3);
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| "not text: a document has to be UTF-8 without NUL bytes".into())
+}
+
 /// Read the content and check it against its kind's rule.
 fn check(new: NewCard) -> Result<Checked, String> {
     let kind = new.kind;
-    let unsupported = || Err(format!("{} cards are not supported yet", kind.as_str()));
+    let unsupported = || {
+        Err(match kind {
+            Kind::Page => "pages are not supported in this build".into(),
+            _ => format!("{} cards are not supported yet", kind.as_str()),
+        })
+    };
     if !supported_kinds().any(|k| k == kind) {
         return unsupported();
     }
@@ -408,7 +425,11 @@ fn check(new: NewCard) -> Result<Checked, String> {
             }
             ("application/json", None, None)
         }
-        Kind::Document | Kind::Page | Kind::Media => return unsupported(),
+        Kind::Document => {
+            content.bytes = check_text(content.bytes)?.into_bytes();
+            ("text/markdown; charset=utf-8", None, None)
+        }
+        Kind::Page | Kind::Media => return unsupported(),
     };
     Ok(Checked {
         kind,
@@ -651,8 +672,8 @@ pub fn text(canvas: &Path, id: &str) -> Result<String, String> {
     let (card, dir) = get(canvas, id)?;
     let is_text = match card.kind {
         Kind::Image => card.mime == image::SVG_MIME,
-        Kind::Chart | Kind::Document | Kind::Page => true,
-        Kind::Media => false,
+        Kind::Chart | Kind::Document => true,
+        Kind::Page | Kind::Media => false,
     };
     if !is_text {
         return Err("this card has no text".into());
@@ -974,6 +995,67 @@ pub(super) mod tests {
         assert_eq!(list(&canvas).unwrap().0.len(), 2);
     }
 
+    pub fn of_kind(kind: Kind, content: &[u8]) -> NewCard {
+        NewCard {
+            kind,
+            ..inline(content)
+        }
+    }
+
+    fn card_json(canvas: &Path, id: &str) -> serde_json::Value {
+        let file = canvas.join("cards").join(id).join("card.json");
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_document_is_stored_as_given() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path();
+        let md = "# T\r\n\n<script>x</script> caf\u{e9} ![a](b)\n";
+        let new = of_kind(Kind::Document, format!("\u{feff}{md}").as_bytes());
+        let card = add(canvas, new).unwrap();
+        assert_eq!(text(canvas, &card.id).unwrap(), md);
+        assert_eq!(
+            card_json(canvas, &card.id),
+            serde_json::json!({
+                "v": 1, "id": card.id, "kind": "document", "title": "document",
+                "createdMs": card.created_ms, "source": "cli",
+                "mime": "text/markdown; charset=utf-8", "bytes": md.len(),
+                "sha256": null, "origin": null, "media": null,
+            })
+        );
+        // No duplicate check.
+        let again = add_once(canvas, of_kind(Kind::Document, md.as_bytes()));
+        assert!(matches!(again, Ok(Added::New(_))));
+        add(canvas, of_kind(Kind::Document, b"")).unwrap();
+    }
+
+    #[test]
+    fn a_document_has_to_be_text_within_the_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path().join("c1");
+        let err = |content: &[u8]| add(&canvas, of_kind(Kind::Document, content)).unwrap_err();
+        let utf16: Vec<u8> = "\u{feff}# a"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for bad in [&b"\xff"[..], b"a\0b", &utf16, PNG] {
+            assert_eq!(
+                err(bad),
+                "not text: a document has to be UTF-8 without NUL bytes"
+            );
+        }
+        let over = vec![b'x'; Kind::Document.cap() as usize + 1];
+        assert_eq!(
+            err(&over),
+            "could not read the content: over the 2 MiB limit"
+        );
+        assert!(!canvas.exists());
+        // At the cap it can be read again.
+        let card = add(&canvas, of_kind(Kind::Document, &over[1..])).unwrap();
+        assert!(text(&canvas, &card.id).unwrap().as_bytes() == &over[1..]);
+    }
+
     #[test]
     fn a_png_of_a_chart_is_handed_over_without_a_name() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1005,8 +1087,10 @@ pub(super) mod tests {
         let card = add(canvas, chart(CHART)).unwrap();
         let file = canvas.join("cards").join(&card.id).join("card.json");
         let json = fs::read_to_string(&file).unwrap();
-        fs::write(&file, json.replace("\"chart\"", "\"media\"")).unwrap();
-        assert_eq!(text(canvas, &card.id).unwrap_err(), "this card has no text");
+        for kind in ["media", "page"] {
+            fs::write(&file, json.replace("\"chart\"", &format!("\"{kind}\""))).unwrap();
+            assert_eq!(text(canvas, &card.id).unwrap_err(), "this card has no text");
+        }
     }
 
     #[test]
@@ -1024,15 +1108,18 @@ pub(super) mod tests {
         let f = File::create(&big).unwrap();
         f.set_len(Kind::Image.cap() + 1).unwrap();
         assert!(err(from_file(&big)).ends_with("big.png: over the 32 MiB limit"));
-        for kind in [Kind::Document, Kind::Page, Kind::Media] {
-            let new = NewCard {
+        for (kind, want) in [
+            (Kind::Media, "media cards are not supported yet"),
+            (Kind::Page, "pages are not supported in this build"),
+        ] {
+            assert!(supported_kinds().all(|k| k != kind));
+            assert_eq!(err(of_kind(kind, b"<p>x</p>")), want);
+            // Said before the file is looked at.
+            let missing = NewCard {
                 kind,
-                ..inline(PNG)
+                ..from_file(&tmp.path().join("nope.html"))
             };
-            assert_eq!(
-                err(new),
-                format!("{} cards are not supported yet", kind.as_str())
-            );
+            assert_eq!(err(missing), want);
         }
         assert!(!canvas.exists());
     }

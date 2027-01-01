@@ -46,6 +46,9 @@ const CHART_MAX_H = 440;
 /** More than the 8 px scrollbar (index.css). */
 const CHART_WIDTH_SLACK = 12;
 
+/** A document's height in the list, in px, before "Show all". */
+export const DOC_LIST_MAX = 480;
+
 /** A canvas id follows the tab key rule (Rust `valid_tab_key`). */
 const CANVAS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -138,7 +141,7 @@ export function isSvg(card: Pick<CanvasCard, "mime">): boolean {
   return card.mime.split(";")[0].trim().toLowerCase() === "image/svg+xml";
 }
 
-/** Whether the pane may draw the card by itself. Without the field an SVG asks and the other types do not. */
+/** Whether the pane may draw the card by itself. Without a known value an SVG asks and the other types do not. */
 export function cardRender(card: Pick<CanvasCard, "mime" | "render">): "auto" | "ask" {
   if (card.render === "auto" || card.render === "ask") return card.render;
   return isSvg(card) ? "ask" : "auto";
@@ -149,12 +152,13 @@ export function imageLabel(card: Pick<CanvasCard, "mime">, size: { w: number; h:
   return isSvg(card) ? "SVG" : pixelSize(size);
 }
 
-export type CopyAction = { id: "image" | "source" | "path" | "png" | "csv" | "json"; label: string };
+export type CopyAction = { id: "image" | "source" | "path" | "png" | "csv" | "json" | "text"; label: string };
 
 /**
  * What Copy offers for a card, the main action first. An image: the picture
  * (for an SVG its text) and its path (canvas_path). A chart: the drawing, the
- * data and the spec. Nothing for the kinds still to come.
+ * data and the spec. A document: its text. Nothing for the kinds this build
+ * does not draw.
  */
 export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction[] {
   if (card.kind === "chart") {
@@ -164,6 +168,7 @@ export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction
       { id: "json", label: "Copy spec as JSON" },
     ];
   }
+  if (card.kind === "document") return [{ id: "text", label: "Copy text" }];
   if (card.kind !== "image") return [];
   return [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }, { id: "path", label: "Copy path" }];
 }
