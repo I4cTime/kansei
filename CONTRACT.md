@@ -3801,8 +3801,10 @@ goes back to the session.
   `{ v: 1, id, kind: "image" | "chart" | "document" | "page" | "media",
   title: string, createdMs: number, source: "cli" | "mcp" | "hook",
   mime: string, bytes: number, sha256: string | null, origin: string | null,
-  media: "audio" | "video" | null }`.
-  `origin` is the absolute path the content was read from (null for inline
+  media: "audio" | "video" | null, render?: "auto" | "ask" }`.
+  `render` is set for image cards when they are added: `auto` for raster
+  images and for an SVG made of plain shapes, `ask` for any other SVG (see
+  "SVG render rule" below). `origin` is the absolute path the content was read from (null for inline
   content). `sha256` is set for images only (the hook's duplicate check).
 - Content per kind:
   - `image`: the file is copied into `asset`. The type comes from the bytes,
@@ -3868,7 +3870,9 @@ valid id.
   requests get `-32601`, unknown notifications are ignored. It starts without
   a canvas too; every tool call then returns an error result ("This session
   is not running inside a Kansei tab, so there is no canvas").
-  Tools (Claude sees them as `mcp__canvas__<name>`), each with an optional
+  Tools (Claude sees them as `mcp__kansei_canvas__<name>`; the server key
+  is `kansei_canvas`, a name no other server is likely to have, because
+  permission rules match by server name), each with an optional
   `title`:
   - `image { path }`
   - `chart { type, x?, y?, series, stacked?, horizontal? }` (the chart spec)
@@ -3888,8 +3892,9 @@ valid id.
 - `kansei canvas-hook` is a `PostToolUse` hook command. It reads the hook
   JSON on stdin and adds an image card only when `tool_name` is `Read`,
   `tool_input.file_path` is an absolute path to a file that passes the image
-  rule, `canvasAutoImages` in `<appData>/prefs.json` is not `false`, and no
-  card in the canvas has the same `sha256`. Title: the file name. It always
+  rule and is not an SVG (Read returns SVG as text), `canvasAutoImages` in
+  `<appData>/prefs.json` is not `false`, and no card in the canvas has the
+  same `sha256`. Title: the file name. It always
   exits 0 and prints nothing (a hook's output can reach the model).
 
 ### Session wiring
@@ -3902,14 +3907,21 @@ valid id.
   `std::env::current_exe()`, so a dev instance's tabs use the dev binary
   (inside an AppImage `<exe>` is `$APPIMAGE`, the image file itself: the
   path inside its temporary mount is gone when the app quits and cannot find
-  its bundled libraries from a tab):
-  - `mcp.json`: `{ "mcpServers": { "canvas": { "command": "<exe>", "args":
+  its bundled libraries from a tab. `$APPIMAGE` is used only when `$APPDIR`
+  is set, the running program is inside it and `$APPIMAGE` is an executable
+  regular file, because AppImage programs pass the variable on to whatever
+  they start):
+  - `mcp.json`: `{ "mcpServers": { "kansei_canvas": { "command": "<exe>", "args":
     ["canvas-mcp"] } } }`. The server inherits `KANSEI_CANVAS` from claude.
-  - `settings.json`: `{ "permissions": { "allow": ["mcp__canvas"] },
+  - `settings.json`: `{ "permissions": { "allow":
+    ["mcp__kansei_canvas__image"] },
     "hooks": { "PostToolUse": [{ "matcher": "Read", "hooks": [{ "type":
     "command", "command": "'<exe>' canvas-hook", "async": true, "timeout":
-    10 }] }] } }`. Showing a card never asks for permission: it writes only
-    into Kansei's own data dir.
+    10 }] }] } }`. The allow list names each tool of the supported kinds,
+    never the whole server, so a tool is pre-allowed only from the stage that
+    switches it on. Showing a card never asks for permission: it writes only
+    into Kansei's own data dir, and the tools read only inside the session's
+    folder or the temp dir (below).
   - `settings-hooks.json`: `hooks/settings.json` plus the two additions
     above, for tabs that have hook events and the canvas.
 - `sessionArgs` in `src/app/hooks.ts` (replaces `hookArgs`, same conditions:
@@ -3922,9 +3934,13 @@ valid id.
     `hookEvents` only, nothing with neither.
   `--mcp-config` takes several values, so a bare word after its file would
   be read as another config: `--mcp-config <file>` is always followed by a
-  flag. It goes first, with Kansei's `--settings` after it; when the tab
-  brings its own `--settings` and its args begin with a bare word,
-  `--mcp-config <file>` goes directly before that `--settings`.
+  flag, and it must never land between one of the tab's flags and that
+  flag's value. It goes at the very front and is added only when the next
+  word is Kansei's own `--settings` or a word of the tab's that starts with
+  `--`; otherwise (the tab has its own `--settings` and its args begin with
+  a bare word, a short flag or a number) the tab gets no canvas server.
+  A tab whose args contain `--restricted`, `--safe-mode` or `--bare` gets no
+  canvas wiring at all (`hooks/settings.json` when hook events are on).
   Claude Code refuses to start when an `--mcp-config` file is missing, so
   each spawn first checks that the three canvas files exist; if one is
   missing the tab starts without the canvas wiring (hook events as before).
@@ -4175,8 +4191,8 @@ save as, a browser view for sessions outside Kansei.
 ### To verify in the dev instance (record the result under "As implemented")
 
 - A server from `--mcp-config` starts without an approval prompt, inherits
-  `KANSEI_CANVAS`, and `mcp__canvas` in `permissions.allow` covers all five
-  tools.
+  `KANSEI_CANVAS`, and the `mcp__kansei_canvas__<name>` rules in
+  `permissions.allow` cover the tools.
 - A page card cannot reach the app or the network: from inside the frame,
   `window.__TAURI_INTERNALS__` calls, `fetch` to any URL, a remote `<img>`
   and a remote `<script>` all fail, with both the header and the meta CSP in
@@ -4345,7 +4361,7 @@ Checked in a scratch dev instance with one real Claude tab (Claude Code
 --mcp-config <data>/canvas/mcp.json --settings
 <data>/canvas/settings-hooks.json --model haiku` with `KANSEI_CANVAS` in its
 environment and `kansei canvas-mcp` as its child; no approval prompt for the
-server, `/mcp` lists `canvas` with 1 tool; asked in plain words to show a
+server, `/mcp` lists the server (then still named `canvas`) with 1 tool; asked in plain words to show a
 picture, Claude found the tool through tool search by itself and the card
 appeared with no permission prompt (manual mode) and the focus still in the
 terminal; a Read of an image added one `hook` card and a repeat added none;
@@ -4355,8 +4371,8 @@ merged settings file; nothing from the hook showed in the conversation; the
 server exited with the session.
 
 Claude Code facts this rests on (docs read 2027-01-01, code.claude.com/docs:
-permissions, hooks, mcp, cli-reference): `mcp__canvas` allows every tool of
-the server; the PostToolUse input carries `hook_event_name`, `tool_name` and
+permissions, hooks, mcp, cli-reference): `mcp__<server>` allows every tool of
+a server and `mcp__<server>__<tool>` one tool; the PostToolUse input carries `hook_event_name`, `tool_name` and
 `tool_input.file_path` (absolute for Read); a hook command without `args`
 runs through `sh -c`, hence the quoting; `--mcp-config` takes a list of files
 or JSON strings and an entry without `type` is stdio; hooks from any
@@ -4370,8 +4386,11 @@ Rust (`canvas/mcp.rs`, `canvas/hook.rs`, `canvas/wiring.rs`;
 
 - `canvas-mcp` handles one message at a time, checks `KANSEI_CANVAS` once at
   start and exits 0 at end of input. Batches are answered (2025-03-26 asks
-  for it). A line may be 8 MiB; a longer one is skipped without buffering it
-  and answered with `-32600` when an id can be found.
+  for it), at most 64 messages each. A line may be 8 MiB; a longer one is
+  skipped without buffering it, its id found by a bounded scan, and answered
+  with `-32600`. An id is a number or a string of at most 256 bytes; any
+  other id is answered with `id: null`. One message under 8 MiB made of a
+  huge array can still use much more memory than its size once parsed.
 - `tools/list` offers exactly the supported kinds (`image` in this stage);
   the schemas and descriptions of all five tools are written. A call to any
   other name is "unknown tool" (`-32602`).
@@ -4387,9 +4406,12 @@ Rust (`canvas/mcp.rs`, `canvas/hook.rs`, `canvas/wiring.rs`;
   path only), always exits 0 and prints nothing. The duplicate check is by
   sha256 against every card still in the canvas, whoever added it: a deleted
   card is shown again at the next read, and two parallel reads of one image
-  can both add it (no lock). The `image` tool and `kansei show` do not check
-  for duplicates. `prefs.json` may be a symlink (opened without blocking,
-  1 MiB cap); a missing file, a missing key or broken JSON counts as on, and
+  can both add it (no lock). The `image` tool checks the same way and
+  answers "Already in the canvas (card <id>)."; `kansei show` does not
+  check. `prefs.json` may be a symlink (opened without blocking, 1 MiB
+  cap); only a missing file or a missing key counts as on (an unreadable
+  file, one over the cap, or JSON that is broken or not an object counts as
+  off, since the user may have turned it off), and
   the pref is read at every call, so it also applies to running tabs.
 - The three files are rewritten atomically at every start, mode 0600. The
   program path is single-quoted for `sh`; a path that is not UTF-8 is logged
@@ -4430,3 +4452,77 @@ Known limits: a package upgrade while the app runs makes new tabs use the
 new binary with the old app (harmless while the card format is version 1).
 A missing canvas file at spawn gives a tab without the wiring and no
 message.
+
+### SVG render rule and the fixes from the stage 2 security review (2027-01-01)
+
+A 2 KB SVG with nested `<use>` made a WebKit web process allocate 6 GB, and
+the pane draws SVGs in the app's own webview, so a hostile SVG reaching the
+pane takes the whole window with it. Since stage 2 a card can arrive with no
+step by the user, so:
+
+- An SVG is drawn at once (`render: "auto"`) only when it is plain: at most
+  1 MiB, UTF-8 (a UTF-8 BOM is fine, an XML declaration naming another
+  encoding is not), no `<!DOCTYPE`, no `<!ENTITY`, no processing instruction
+  but a leading `<?xml ?>`, and every element (prefix dropped) one of `svg g
+  path rect circle ellipse line polyline polygon text tspan title desc defs
+  linearGradient radialGradient stop clipPath`. Also not plain: the word
+  `filter` or a `url(` that is not a bare local `#id` anywhere in the file
+  (a label that says "filter" included), a quoted `url('#g')`, any `url(`
+  inside a `clipPath`, more than 64 nested `g` or `svg`, a backslash, a
+  character reference for an ASCII character. The scan reads comments and
+  CDATA as markup; it can only err towards `ask`. Decided in
+  `store::check` (`image::is_plain_svg`) for every source, `kansei show`
+  included.
+- `canvas_list` always returns `render`. A stored value is trusted only
+  downwards: an SVG is `auto` only when its `card.json` says `auto` (stage 1
+  SVG cards have no field and are `ask`); a raster image is always `auto`.
+- An `ask` card that has not been approved renders no `<img>` in the list or
+  expanded, so nothing fetches the asset: it shows "This SVG uses features
+  that can be slow or heavy to draw." and a "Render it" button
+  (`data-canvas-render`). Approval (`approvedAtom`, `approveCard`, driver
+  `t.canvas.render(cardId)`) is kept in memory by card id, never saved, and
+  dropped when the card is deleted or its tab closes, so a restart cannot
+  bring a heavy SVG back on its own. Copy works without rendering (the
+  clipboard tool reads the file, the webview does not).
+- The hook never adds an SVG.
+- Where the tools read: a path argument is accepted only when its canonical
+  form (symlinks resolved) is inside the server's working directory at start
+  (the session's folder; `/` gives no root; inside an AppImage mount `$OWD`
+  is used instead, unverified on a real AppImage) or the system temp dir.
+  Anything else, existing or not, gets one answer that says nothing about the
+  file: "This tool only shows files inside the session's folder or the temp
+  folder. For any other file, ask the user to run: kansei show <path>".
+  Claude Code's Read deny rules do not cover files an MCP server opens, so
+  inside those roots a deny rule does not stop the tool; that is why confined
+  sessions get no wiring. One function (`mcp::file_input`) holds the rule for
+  `document`, `page` and `media` too. The hook (it runs after a Read that
+  Claude Code allowed) and `kansei show` (the user's own command) are not
+  limited. A file swapped between the check and the read is not caught.
+- In a title, white space of any kind (a line break, U+2028 and U+2029
+  too) becomes one space, and control characters and bidi controls are
+  removed before it is stored; an empty result falls back to the
+  default title. A title could otherwise fake the origin line of a card's
+  tooltip.
+- When the three session files cannot be written (or the program path cannot
+  be found) all three are removed, so a tab never starts with an old program
+  path; the failure is logged.
+- `isConfined` also looks past a `--`, so a word that is exactly `--bare` in
+  a prompt turns the canvas off for that tab. A tab whose own `--settings`
+  sits after a `--` gets Kansei's `--settings` too; which one Claude Code
+  then uses was not tested (without hook events the poll fallback applies).
+
+Accepted limits: 200 cards and 1 GiB per canvas but no total across canvases;
+tool and hook cards are not removed before the user's own when a limit is
+hit; for stage 4, a page card runs scripts in the same web process, so a
+page can still stall the window: decide there whether pages need a step by
+the user or a recovery path after a crash.
+
+Checked live after the fixes (scratch dev instance, one Claude tab): the
+files name `kansei_canvas` and allow only `mcp__kansei_canvas__image`; a
+plain SVG draws at once; an SVG with a `<style>` and one `<marker>` shows the
+placeholder with no `<img>` (the asset file was not read), draws after
+"Render it" in both views, and is a placeholder again after a restart;
+Claude found and called the renamed tool with no permission prompt; the same
+image again answered "Already in the canvas"; a file outside the session's
+folder and the temp dir got the generic answer and no card; reading an SVG
+added no card; the tab status still followed the turn; logs clean.

@@ -30,7 +30,7 @@ export function ImageCard({ card, canvasId, expanded, listHeight, onFocusPane }:
   const picture = cardRender(card) === "ask" && !approved ? (
     <div data-canvas-render-ask className="flex flex-col items-center gap-2 px-3 py-6 text-center text-xs text-fg-muted">
       This SVG uses features that can be slow or heavy to draw.
-      <Button size="sm" onClick={() => (approveCard(card.id), onFocusPane?.())} data-canvas-render>
+      <Button size="sm" className="border border-border text-fg" onClick={() => (approveCard(card.id), onFocusPane?.())} data-canvas-render>
         Render it
       </Button>
     </div>

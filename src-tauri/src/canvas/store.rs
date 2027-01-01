@@ -311,6 +311,27 @@ fn unprintable(c: char) -> bool {
         )
 }
 
+/// White space of any kind (a line break too) becomes one space; the other
+/// unprintable characters go.
+fn clean_title(t: &str) -> String {
+    let spaced: String = t
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|c| !unprintable(*c))
+        .collect();
+    spaced
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn title_of(given: Option<&str>, path: Option<&Path>, kind: Kind) -> String {
     let name = path
         .and_then(Path::file_name)
@@ -318,7 +339,7 @@ fn title_of(given: Option<&str>, path: Option<&Path>, kind: Kind) -> String {
     [given, name.as_deref()]
         .into_iter()
         .flatten()
-        .map(|t| t.replace(unprintable, "").trim().to_owned())
+        .map(clean_title)
         .find(|t| !t.is_empty())
         .unwrap_or_else(|| kind.as_str().to_owned())
         .chars()
@@ -795,9 +816,10 @@ pub(super) mod tests {
         let bidi = "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\
                     \u{200e}\u{200f}\u{61c}";
         let given = format!(" \0a\r\n\x1b[1mb\u{85}\u{2028}\u{2029}{bidi}\u{e9} \t");
-        assert_eq!(title_of(Some(&given), None, Kind::Image), "a[1mb\u{e9}");
+        // White space of any kind becomes one space; the rest goes.
+        assert_eq!(title_of(Some(&given), None, Kind::Image), "a [1mb \u{e9}");
         // Nothing left: the file name, then the kind, by the same rule.
-        assert_eq!(title_of(Some(bidi), Some(p), Kind::Image), "bgnp.exe");
+        assert_eq!(title_of(Some(bidi), Some(p), Kind::Image), "b gnp.exe");
         let p = Path::new("/a/\u{202e}");
         assert_eq!(title_of(Some("\n"), Some(p), Kind::Image), "image");
     }
