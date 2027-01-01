@@ -176,6 +176,15 @@ describe("sanitizePrefs canvas", () => {
     expect(sanitizePrefs({ canvasAutoOpen: false }).canvasAutoOpen).toBe(false);
     expect(sanitizePrefs({ canvasAutoOpen: "no" }).canvasAutoOpen).toBe(true);
   });
+
+  it("has the tools and the images Claude reads on by default and keeps only booleans", () => {
+    for (const key of ["canvas", "canvasAutoImages"] as const) {
+      expect(DEFAULT_PREFS[key], key).toBe(true);
+      expect(sanitizePrefs({})[key], key).toBe(true);
+      expect(sanitizePrefs({ [key]: false })[key], key).toBe(false);
+      expect(sanitizePrefs({ [key]: 0 })[key], key).toBe(true);
+    }
+  });
 });
 
 describe("defaultWorkspaceRoot", () => {

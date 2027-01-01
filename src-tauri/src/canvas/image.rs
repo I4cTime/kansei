@@ -16,6 +16,32 @@ pub const MIMES: [&str; 6] = [
 ];
 const MEGAPIXELS: u64 = 64;
 
+/// A larger SVG is not plain.
+const PLAIN_SVG_BYTES: usize = 1024 * 1024;
+/// What a plain SVG may be made of: shapes, text and gradients.
+const PLAIN_ELEMENTS: [&str; 18] = [
+    "svg",
+    "g",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "text",
+    "tspan",
+    "title",
+    "desc",
+    "defs",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "clipPath",
+];
+/// Each group around a shape can cost a buffer of the picture's size.
+const PLAIN_GROUPS: usize = 64;
+
 /// The MIME type of an image, from its bytes; the file name is never asked.
 pub fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -206,6 +232,135 @@ pub fn check_size(mime: &str, b: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// True for an SVG that cannot cost much more to draw than its size suggests.
+///
+/// A few KB of SVG can take gigabytes to draw (`<use>` of `<use>`, a filter on
+/// a huge area), and the pane draws in the app's own webview. This is a scan
+/// and not a parser: what it does not know is not plain. Comments, CDATA and
+/// text count as markup, which only errs the safe way.
+pub fn is_plain_svg(b: &[u8]) -> bool {
+    if b.len() > PLAIN_SVG_BYTES {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(b) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    without_declaration(text).is_some_and(|s| plain_markup(s) && plain_references(s))
+}
+
+/// The text after a leading `<?xml ... ?>`. None when that names an encoding
+/// other than UTF-8: the webview would read other characters than this does.
+fn without_declaration(text: &str) -> Option<&str> {
+    let Some(rest) = text.strip_prefix("<?xml") else {
+        return Some(text);
+    };
+    let (declaration, rest) = rest.split_once("?>")?;
+    let declaration = declaration.to_ascii_lowercase();
+    let utf8 = match declaration.split_once("encoding") {
+        None => declaration.is_empty() || declaration.starts_with(|c: char| c.is_whitespace()),
+        Some((_, value)) => {
+            let value = value.trim_start().strip_prefix('=')?.trim_start();
+            value.starts_with("\"utf-8\"") || value.starts_with("'utf-8'")
+        }
+    };
+    utf8.then_some(rest)
+}
+
+/// Only known elements, no doctype, entity or processing instruction, groups
+/// not nested too deeply, and nothing in a clip path that refers to another
+/// one: each level of those multiplies the work.
+fn plain_markup(s: &str) -> bool {
+    let (mut groups, mut clips) = (0usize, 0usize);
+    // Up to here a closing tag may be inside a comment or CDATA and close
+    // nothing.
+    let mut hidden = 0;
+    let end_of = |from: usize, mark: &str| s[from..].find(mark).map_or(s.len(), |i| from + i);
+    for (at, _) in s.match_indices('<') {
+        let tag = &s[at + 1..];
+        if tag.starts_with("!--") {
+            hidden = hidden.max(end_of(at, "-->"));
+            continue;
+        }
+        if tag.starts_with("![CDATA[") {
+            hidden = hidden.max(end_of(at, "]]>"));
+            continue;
+        }
+        let (closing, tag) = match tag.strip_prefix('/') {
+            Some(rest) => (true, rest),
+            None => (false, tag),
+        };
+        // `!` and `?` end up here too, as names that are not on the list.
+        let name = tag
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or_default();
+        let name = name.rsplit(':').next().unwrap_or_default();
+        if !PLAIN_ELEMENTS.contains(&name) {
+            return false;
+        }
+        let open = match name {
+            "svg" | "g" => &mut groups,
+            "clipPath" => &mut clips,
+            _ => &mut 0,
+        };
+        if !closing {
+            *open += 1;
+        } else if at >= hidden {
+            *open = open.saturating_sub(1);
+        }
+        let until_next = tag.split('<').next().unwrap_or_default();
+        if groups > PLAIN_GROUPS || (clips > 0 && until_next.to_ascii_lowercase().contains("url("))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// No filter, and `url(...)` only as a `#id` of the file itself in `fill`,
+/// `stroke` or `clip-path`. Spellings that could hide either one (a CSS
+/// escape, a character reference for an ASCII character) are not plain.
+fn plain_references(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    if s.contains("filter") || s.contains('\\') {
+        return false;
+    }
+    let hides_ascii = |(at, _): (usize, &str)| {
+        let digits = s[at + 2..].split(';').next().unwrap_or_default();
+        let code = match digits.strip_prefix('x') {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => digits.parse(),
+        };
+        code.map_or(true, |c| c < 128)
+    };
+    if s.match_indices("&#").any(hides_ascii) {
+        return false;
+    }
+    s.match_indices("url(").all(|(at, url)| {
+        let local = s[at + url.len()..]
+            .strip_prefix('#')
+            .and_then(|r| r.split_once(')'))
+            .is_some_and(|(id, _)| {
+                !id.is_empty()
+                    && id
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+            });
+        // `fill="url(`, or `fill:url(` in a style.
+        let before = s[..at].trim_end();
+        let before = before.strip_suffix(['"', '\'']).unwrap_or(before);
+        let property = before
+            .trim_end()
+            .strip_suffix(['=', ':'])
+            .unwrap_or_default()
+            .trim_end()
+            .rsplit(|c: char| c.is_whitespace() || matches!(c, ';' | '"' | '\''))
+            .next();
+        local && matches!(property, Some("fill" | "stroke" | "clip-path"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +542,156 @@ mod tests {
         assert!(png(8001, 8000).is_err());
         assert!(png(u32::MAX, u32::MAX).is_err());
         assert_eq!(check_size(SVG_MIME, SVG.as_bytes()), Ok(()));
+    }
+
+    fn plain(body: &str) -> bool {
+        is_plain_svg(format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{body}</svg>").as_bytes())
+    }
+
+    #[test]
+    fn shapes_text_and_gradients_are_plain() {
+        for body in [
+            "",
+            r#"<g id="a"><path d="M0 0L1 1"/><rect width="1"/><circle r="1"/><ellipse/></g>"#,
+            "<line/><polyline/><polygon/><title>A &amp; B</title><desc>c</desc>",
+            "<text x='1'><tspan>caf\u{e9} &#8217;&#x2019;</tspan></text>",
+            r##"<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><rect fill="url(#g)"/>"##,
+            r##"<radialGradient id="g"/><rect stroke = 'url(#g)' style="opacity:.5;fill: url(#g-1)"/>"##,
+            r##"<clipPath id="c"><rect/></clipPath><g clip-path="url(#c)"><path/></g>"##,
+            "<!-- made by hand --><path/>",
+        ] {
+            assert!(plain(body), "{body}");
+        }
+        for file in [
+            SVG.to_owned(),
+            format!("\u{feff}{SVG}"),
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n{SVG}"),
+            format!("<?xml version='1.0'?>{SVG}"),
+            r#"<svg:svg xmlns:svg="http://www.w3.org/2000/svg"><svg:g/></svg:svg>"#.to_owned(),
+        ] {
+            assert!(is_plain_svg(file.as_bytes()), "{file}");
+        }
+    }
+
+    #[test]
+    fn other_elements_are_not_plain() {
+        for name in [
+            "use",
+            "svg:use",
+            "pattern",
+            "filter",
+            "feGaussianBlur",
+            "mask",
+            "marker",
+            "image",
+            "foreignObject",
+            "style",
+            "script",
+            "symbol",
+            "animate",
+            "animateTransform",
+            "animateMotion",
+            "set",
+            "a",
+            "switch",
+            "textPath",
+            // XML names are case-sensitive.
+            "RECT",
+            "lineargradient",
+            // Not a name at all.
+            " rect",
+            "g<use",
+        ] {
+            assert!(!plain(&format!("<{name}/>")), "{name}");
+            assert!(
+                !plain(&format!("<g><{name} id='a'></{name}></g>")),
+                "{name}"
+            );
+        }
+        assert!(!plain("<!-- <use/> -->"));
+        assert!(!plain("<![CDATA[<use/>]]>"));
+    }
+
+    #[test]
+    fn declarations_and_encodings_that_are_not_plain() {
+        for head in [
+            "<!DOCTYPE svg>",
+            "<!doctype svg>",
+            "<!DOCTYPE svg [<!ENTITY a \"b\">]>",
+            "<!ENTITY a \"b\">",
+            "<?xml-stylesheet href=\"a.css\"?>",
+            "<?xml version=\"1.0\"?><?php ?>",
+            "<?xml version=\"1.0\"?><?xml version=\"1.0\"?>",
+            " <?xml version=\"1.0\"?>",
+            "<?xml version=\"1.0\" encoding=\"UTF-7\"?>",
+            "<?xml version=\"1.0\" encoding=\"iso-2022-jp\"?>",
+            "<?xml version=\"1.0\" encoding",
+        ] {
+            assert!(!is_plain_svg(format!("{head}{SVG}").as_bytes()), "{head}");
+        }
+        for bom in [true, false] {
+            let text = format!("{}{SVG}", if bom { "\u{feff}" } else { "" });
+            let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            assert!(!is_plain_svg(&le) && !is_plain_svg(&be));
+        }
+        assert!(!is_plain_svg(b"<svg>\xff</svg>"));
+    }
+
+    #[test]
+    fn a_plain_svg_is_at_most_1_mib() {
+        let pad = " ".repeat(PLAIN_SVG_BYTES - SVG.len());
+        assert!(is_plain_svg(format!("{SVG}{pad}").as_bytes()));
+        assert!(!is_plain_svg(format!("{SVG}{pad} ").as_bytes()));
+    }
+
+    #[test]
+    fn filters_and_other_references_are_not_plain() {
+        for attr in [
+            r##"filter="url(#f)""##,
+            r##"style="filter:blur(9px)""##,
+            r##"style="FILTER: blur(9px)""##,
+            r##"style="backdrop-filter:blur(9px)""##,
+            r##"style="f\69lter:blur(9px)""##,
+            r##"style="&#102;ilter:blur(9px)""##,
+            r##"style="&#x66;ilter:blur(9px)""##,
+            r##"style="&#x0000066;ilter:blur(9px)""##,
+            r##"fill="url(http://x)""##,
+            r##"fill="url(http://x#g)""##,
+            r##"fill="url(data:image/png;base64,AA)""##,
+            r##"fill="URL(//x)""##,
+            r##"fill="url('#g')""##,
+            r##"fill="url( #g)""##,
+            r##"fill="url(#g""##,
+            r##"fill="url(#)""##,
+            r##"mask="url(#m)""##,
+            r##"style="mask:url(#m)""##,
+            r##"style="background-fill:url(#m)""##,
+            r##"marker-end="url(#m)""##,
+            r##"cursor="url(#m)""##,
+        ] {
+            assert!(!plain(&format!("<rect {attr}/>")), "{attr}");
+        }
+    }
+
+    #[test]
+    fn nesting_that_multiplies_the_work_is_not_plain() {
+        let nested = |n: usize| format!("{}{}", "<g opacity='.9'>".repeat(n), "</g>".repeat(n));
+        // The outer svg counts.
+        assert!(plain(&nested(PLAIN_GROUPS - 1)));
+        assert!(!plain(&nested(PLAIN_GROUPS)));
+        // Side by side is fine.
+        assert!(plain(&"<g></g>".repeat(1000)));
+        // A closing tag in a comment closes nothing.
+        assert!(!plain(&"<g><!-- </g> -->".repeat(PLAIN_GROUPS)));
+
+        for clips in [
+            "<clipPath id='a'><path clip-path='url(#b)'/></clipPath>",
+            "<clipPath id='a' clip-path='url(#b)'/>",
+            "<clipPath id='a'><!-- </clipPath> --><path clip-path='url(#b)'/></clipPath>",
+            "<clipPath id='a'><![CDATA[</clipPath>]]><path clip-path='url(#b)'/></clipPath>",
+        ] {
+            assert!(!plain(clips), "{clips}");
+        }
     }
 }

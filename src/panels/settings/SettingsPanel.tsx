@@ -397,12 +397,29 @@ function AppSettings() {
       </div>
       <SectionHeader title="Canvas" />
       <div className="flex flex-col gap-2.5 px-3 py-1" data-canvas-settings>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1" data-canvas-setting="tools">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Give Claude the canvas tools</span>
+            <Toggle label="Give Claude the canvas tools" checked={prefs.canvas} onChange={(v) => save({ canvas: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">Claude can add cards to its tab's canvas by itself. Off, the pane and kansei show still work. Applies to tabs started after the change.</span>
+        </div>
+        <div className="flex flex-col gap-1" data-canvas-setting="autoOpen">
           <div className="flex items-center gap-2">
             <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Open the pane when a card arrives</span>
             <Toggle label="Open the pane when a card arrives" checked={prefs.canvasAutoOpen} onChange={(v) => save({ canvasAutoOpen: v })} />
           </div>
           <span className="text-[11px] text-fg-muted">A card for the active tab opens the canvas, and so does switching to a tab with new cards. Off, a dot on the tab and a count on the canvas button show them.</span>
+        </div>
+        <div className="flex flex-col gap-1" data-canvas-setting="autoImages">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Show images Claude reads</span>
+            {/* A disabled Toggle takes no hover, so the reason sits on the wrapper. */}
+            <span className="inline-flex" title={prefs.canvas ? undefined : "Needs Give Claude the canvas tools"}>
+              <Toggle label="Show images Claude reads" checked={prefs.canvasAutoImages} disabled={!prefs.canvas} onChange={(v) => save({ canvasAutoImages: v })} />
+            </span>
+          </div>
+          <span className="text-[11px] text-fg-muted">An image file Claude opens with its Read tool is added to the canvas. Kansei keeps a copy of each image in its data folder until you delete the card.</span>
         </div>
       </div>
       <Appearance prefs={prefs} save={save} />

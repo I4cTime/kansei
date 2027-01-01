@@ -90,7 +90,7 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
         </div>
       </div>
       {card.kind === "image" ? (
-        <ImageCard card={card} canvasId={canvasId} expanded={expanded} listHeight={listHeight} />
+        <ImageCard card={card} canvasId={canvasId} expanded={expanded} listHeight={listHeight} onFocusPane={onFocusPane} />
       ) : (
         <div data-card-unsupported className={`flex items-center justify-center bg-bg-sunken px-3 py-8 text-center text-xs text-fg-muted ${expanded ? "flex-1" : ""}`}>
           This card type arrives in a later build

@@ -54,13 +54,33 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Canvas tools for Claude** (2027-01-01). Claude can now show cards itself.
+  Each Claude tab gets a `kansei_canvas` MCP server (`kansei canvas-mcp`)
+  through `--mcp-config`, with one tool so far, `image`
+  (`mcp__kansei_canvas__image`); the settings file the tab starts with allows
+  exactly that tool, so showing a card does not ask for permission. The tool
+  reads only inside the tab's folder or the temp folder. Images Claude opens
+  with its Read tool appear as cards on their own through a `PostToolUse` hook
+  (`kansei canvas-hook`), SVGs excepted, and an image whose card is already in
+  the canvas is not added again. An SVG that is not plain shapes, or is over
+  1 MiB, is drawn only after "Render it" (`render` in card.json). Kansei writes
+  `canvas/mcp.json`, `canvas/settings.json` and `canvas/settings-hooks.json`
+  (the last one with the tab status hooks too) into its data dir at every
+  start; nothing in `~/.claude` is changed. A tab with its own `--settings` gets
+  no permission rule or image hook, and the tool only when its arguments begin
+  with a `--` option; a tab with its own `--mcp-config` or
+  `--strict-mcp-config` gets those two but not the tool; a tab with
+  `--restricted`, `--safe-mode` or `--bare` gets none of it.
+  Settings, This app, Canvas: "Give Claude the canvas tools" (`canvas`, default
+  on, for tabs started after the change) and "Show images Claude reads"
+  (`canvasAutoImages`, default on, needs the first one).
 - **Canvas** (2026-12-31). A pane to the right of the terminal for what a
   terminal cannot draw. Any program in a tab adds a card with
   `kansei show [--kind <kind>] [--title <text>] <path | ->`; the tab's pty gets
   `KANSEI_CANVAS`, which names its canvas. This first stage shows images (PNG,
   JPEG, GIF, WebP, AVIF, SVG, recognised by their bytes; up to 32 MiB and 64
-  megapixels each). Charts, documents, pages, audio and video, the pop-out
-  window and the tools for Claude follow in later builds. The pane opens by
+  megapixels each). Charts, documents, pages, audio and video, and the pop-out
+  window follow in later builds. The pane opens by
   itself when a card arrives in the active tab, or on switching to a tab with
   new cards, without taking the keyboard from the terminal; with the setting
   off, or in a row under 640 px, a dot on the tab and a count on the rail's new

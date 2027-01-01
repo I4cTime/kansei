@@ -293,3 +293,28 @@ describe("copyCard", () => {
     expect([rust.copied, toasts()]).toEqual([[], []]);
   });
 });
+
+describe("approved cards", () => {
+  it("starts empty and keeps an approval through new cards", async () => {
+    expect(store.get(s.approvedAtom)).toEqual({});
+    const id = await push("c-a");
+    s.approveCard(id);
+    await push("c-a");
+    expect(store.get(s.approvedAtom)).toEqual({ [id]: true });
+    await s.removeCard(id, "c-a");
+  });
+
+  it("forgets a card that was deleted and the cards of a closed tab, and only those", async () => {
+    const gone = await push("c-a");
+    const kept = await push("c-a");
+    const other = await push("c-b");
+    for (const id of [gone, kept, other]) s.approveCard(id);
+    await s.removeCard(gone, "c-a");
+    expect(store.get(s.approvedAtom)).toEqual({ [kept]: true, [other]: true });
+    store.set(tabsAtom, [tab("a")]);
+    await settle();
+    expect(store.get(s.approvedAtom)).toEqual({ [kept]: true });
+    await s.clearCanvas("c-a");
+    expect(store.get(s.approvedAtom)).toEqual({});
+  });
+});

@@ -11,8 +11,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { b64ToBytes, hookEvents, pty, sessions } from "../lib/ipc";
-import { hookArgs } from "./hooks";
+import { b64ToBytes, files, hookEvents, pty, sessions } from "../lib/ipc";
+import { sessionArgs, sessionFiles } from "./hooks";
 import { worktreeOf } from "./launch";
 import { noteTabInput } from "./activity";
 import { isTypedInput } from "./links";
@@ -22,7 +22,7 @@ import { overlayAtom } from "../lib/overlay";
 import { prefsAtom, spawnCommand } from "./prefs";
 import { resumeCandidate, spawnArgs } from "./resume";
 import { matchShortcut } from "./shortcuts";
-import { store, toastError } from "./store";
+import { getPaths, store, toastError } from "./store";
 import { streaks } from "./streaks";
 import { getTab, tabsAtom, updateTab, type Tab } from "./tabState";
 import { readTerminalTheme, themeTickAtom } from "./terminalTheme";
@@ -64,6 +64,29 @@ function hookSettingsPath(): Promise<string | null> {
       return null;
     });
   return hookSettings;
+}
+
+/** The canvas files for Claude tabs are there. Claude Code does not start with an --mcp-config file that is missing. */
+async function canvasFilesExist(dataDir: string): Promise<boolean> {
+  const f = sessionFiles(dataDir);
+  const found = await Promise.all([f.mcp, f.canvas, f.canvasHooks].map((p) => files.exists(p).catch(() => false)));
+  return found.every(Boolean);
+}
+
+/**
+ * sessionArgs (hooks.ts) with the prefs and files of this moment: `args` as a
+ * tab running `command` would be started with them now. Starts nothing.
+ */
+export async function wiredArgs(command: string, args: readonly string[]): Promise<{ args: string[]; hookEvents: boolean }> {
+  const prefs = store.get(prefsAtom);
+  const paths = prefs.hookEvents || prefs.canvas ? await getPaths().catch(() => null) : null;
+  if (!paths) return { args: [...args], hookEvents: false };
+  const dataDir = paths.appData;
+  const [hooks, canvas] = await Promise.all([
+    prefs.hookEvents && hookSettingsPath().then((p) => p !== null),
+    prefs.canvas && canvasFilesExist(dataDir),
+  ]);
+  return sessionArgs({ command, args, dataDir, hookEvents: hooks, canvas });
 }
 
 /** Last good fitted size; used when a terminal is hidden at spawn time. */
@@ -381,11 +404,8 @@ export async function spawnTab(key: string): Promise<void> {
     await startPtyRouting();
     command = await spawnCommand(tab.command);
     const resumed = await argsForSpawn(key, tab);
-    // Kansei's hook settings go in front (hooks.ts); env KANSEI_TAB / KANSEI_EVENTS follow from tabKey and hookEvents.
-    const enabled = store.get(prefsAtom).hookEvents;
-    const settingsPath = enabled ? await hookSettingsPath() : null;
-    const hooked = hookArgs({ command: tab.command, args: resumed, settingsPath, enabled });
-    const args = hooked.args;
+    // Kansei's settings and canvas tools go in front (hooks.ts); env KANSEI_TAB / KANSEI_EVENTS follow from tabKey and hookEvents.
+    const { args, hookEvents: hooked } = await wiredArgs(tab.command, resumed);
     let dims = fitTerminal(key);
     if (!dims) {
       dims = lastGood;
@@ -399,7 +419,7 @@ export async function spawnTab(key: string): Promise<void> {
       cols: dims.cols,
       rows: dims.rows,
       tabKey: key,
-      hookEvents: hooked.hookEvents,
+      hookEvents: hooked,
       canvasId: tab.canvas,
     });
     if (!getTab(key) || !entries.has(key)) {

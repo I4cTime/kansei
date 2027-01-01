@@ -19,7 +19,7 @@ import {
   type LaunchForm,
 } from "./launch";
 import { withResume } from "./resume";
-import { hookArgs } from "./hooks";
+import { sessionArgs } from "./hooks";
 
 const form = (patch: Partial<LaunchForm>): LaunchForm => ({ ...DEFAULT_FORM, ...patch });
 const ok = (r: ReturnType<typeof argsFromForm>) => {
@@ -122,7 +122,7 @@ describe("argsFromForm", () => {
     const args = ok(argsFromForm(form({ model: "haiku", permissionMode: "plan", worktree: true, worktreeName: "wt" })));
     const resumed = withResume(args, "aaaaaaaa-0000-4000-8000-000000000001");
     expect(resumed).toEqual(["--resume", "aaaaaaaa-0000-4000-8000-000000000001", "--model", "haiku", "--permission-mode", "plan", "--worktree", "wt"]);
-    const hooked = hookArgs({ command: "claude", args: resumed, settingsPath: "/data/hooks/settings.json", enabled: true });
+    const hooked = sessionArgs({ command: "claude", args: resumed, dataDir: "/data", hookEvents: true, canvas: false });
     expect(hooked.args.slice(0, 4)).toEqual(["--settings", "/data/hooks/settings.json", "--resume", "aaaaaaaa-0000-4000-8000-000000000001"]);
     expect(hooked.hookEvents).toBe(true);
   });

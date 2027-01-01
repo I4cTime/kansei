@@ -3,19 +3,23 @@
 //! Every tab owns a canvas, a directory `<data>/canvas/<canvasId>/`. Its cards
 //! are `cards/<cardId>/` with a `card.json` and at most one content file,
 //! `asset` ([`store`]). Producers are short-lived runs of this same binary
-//! (`kansei show`, [`cli`]) which find their canvas in `$KANSEI_CANVAS`; they
-//! share nothing with the app but the directory, so they work when it is not
-//! running. The app notices new cards by polling ([`poll`]) and hands their
+//! (`kansei show`, [`cli`]; the MCP server, [`mcp`]; the image hook, [`hook`])
+//! which find their canvas in `$KANSEI_CANVAS`; they share nothing with the app
+//! but the directory, so they work when it is not running. Claude tabs learn of
+//! the last two from the files of [`wiring`]. The app notices new cards by polling ([`poll`]) and hands their
 //! content to the webview over the `kcanvas` URI scheme ([`protocol`]).
 //!
 //! This module holds the paths and id rules, `setup`, `gc` and the commands.
 
 pub mod cli;
 mod clipboard;
+pub mod hook;
 mod image;
+pub mod mcp;
 pub mod poll;
 pub mod protocol;
 mod store;
+mod wiring;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -113,11 +117,59 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 // Setup, pty env, gc
 // ---------------------------------------------------------------------------
 
-/// Create `<appData>/canvas/` (0700). Called at every start; a failure is
-/// logged and the app goes on without a canvas.
-pub fn setup() {
-    if let Err(e) = root().and_then(|r| setup_in(&r).map_err(|e| e.to_string())) {
+/// Create `<appData>/canvas/` (0700) and write the files Claude tabs are
+/// started with. Called at every start; a failure is logged and the app goes
+/// on without a canvas. `hooks` is None when the hook events are not set up.
+pub fn setup(hooks: Option<&crate::hook_events::Paths>) {
+    let exe = std::env::current_exe().map(|exe| {
+        let var = |name| std::env::var_os(name).map(PathBuf::from);
+        program(exe, var("APPDIR"), var("APPIMAGE"))
+    });
+    let res = root().and_then(|root| {
+        setup_in(&root)
+            .and_then(|()| wire(&root, exe, hooks))
+            .map_err(|e| e.to_string())
+    });
+    if let Err(e) = res {
         crate::watchdog::note(&format!("canvas: setup failed: {e}"));
+    }
+}
+
+/// Write the session files, or leave none: those of an earlier start name a
+/// program that may be gone or another one by now.
+fn wire(
+    root: &Path,
+    exe: io::Result<PathBuf>,
+    hooks: Option<&crate::hook_events::Paths>,
+) -> io::Result<()> {
+    exe.and_then(|exe| wiring::write(root, &exe, hooks))
+        .map_err(|e| {
+            let left = match wiring::remove(root) {
+                Ok(()) => String::new(),
+                Err(e) => format!("; could not remove the old session files: {e}"),
+            };
+            io::Error::new(e.kind(), format!("no session files: {e}{left}"))
+        })
+}
+
+/// The program a tab runs for `canvas-mcp` and `canvas-hook`: `exe`, the
+/// running one. Inside an AppImage that is a path in the temporary mount, which
+/// is gone when the app quits and cannot find its bundled libraries from a tab;
+/// the AppImage file itself passes its arguments on, so that is used instead.
+/// The variables alone prove nothing, as a program started from another
+/// AppImage inherits them: `exe` has to be inside `$APPDIR`.
+fn program(exe: PathBuf, appdir: Option<PathBuf>, appimage: Option<PathBuf>) -> PathBuf {
+    let mounted = appdir.is_some_and(|dir| is_inside(&exe, &dir));
+    appimage
+        .filter(|p| mounted && p.is_absolute() && crate::activity::is_executable(p))
+        .unwrap_or(exe)
+}
+
+/// True when `path` is inside `dir` once the links of both are resolved.
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    match (path.canonicalize(), dir.canonicalize()) {
+        (Ok(path), Ok(dir)) => path.starts_with(dir),
+        _ => false,
     }
 }
 
@@ -332,6 +384,80 @@ mod tests {
     }
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    #[test]
+    fn program_prefers_the_appimage_it_runs_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str, mode| {
+            let path = tmp.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let image = file("Kansei.AppImage", 0o755);
+        let plain = file("Plain.AppImage", 0o644);
+        let inside = file("mount/usr/bin/kansei", 0o755);
+        let outside = file("bin/kansei", 0o755);
+        let mount = tmp.path().join("mount");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&mount, &link).unwrap();
+        let some = |p: &Path| Some(p.to_path_buf());
+
+        for dir in [&mount, &link] {
+            assert_eq!(program(inside.clone(), some(dir), some(&image)), image);
+        }
+        for (exe, appdir, appimage) in [
+            (&inside, None, None),
+            (&inside, None, some(&image)),
+            (&inside, some(&mount), None),
+            // Another AppImage's variables.
+            (&outside, some(&mount), some(&image)),
+            (&inside, some(&tmp.path().join("gone")), some(&image)),
+            (&inside, some(&mount), some(&plain)),
+            (&inside, some(&mount), some(tmp.path())),
+            (&inside, some(&mount), some(&tmp.path().join("gone"))),
+            (&inside, some(&mount), some(Path::new("Kansei.AppImage"))),
+        ] {
+            assert_eq!(&program(exe.clone(), appdir, appimage), exe);
+        }
+    }
+
+    #[test]
+    fn a_failed_wiring_leaves_no_session_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let names = || {
+            let mut v: Vec<_> = fs::read_dir(root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        let written = ["mcp.json", "settings-hooks.json", "settings.json"];
+        wire(root, Ok("/opt/kansei".into()), None).unwrap();
+        assert_eq!(names(), written);
+        let bad = PathBuf::from(std::ffi::OsStr::from_bytes(b"/opt/\xff"));
+        for exe in [Ok(bad), Err(io::Error::other("no program"))] {
+            wire(root, Ok("/opt/kansei".into()), None).unwrap();
+            let e = wire(root, exe, None).unwrap_err().to_string();
+            assert!(e.starts_with("no session files: "), "{e}");
+            assert!(names().is_empty());
+        }
+
+        // The second file cannot be replaced or removed; the others go.
+        wire(root, Ok("/opt/kansei".into()), None).unwrap();
+        fs::remove_file(root.join("settings.json")).unwrap();
+        fs::create_dir_all(root.join("settings.json/x")).unwrap();
+        let e = wire(root, Ok("/opt/new".into()), None).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("could not remove the old session files")
+        );
+        assert_eq!(names(), ["settings.json"]);
+    }
 
     #[test]
     fn card_id_rule() {
