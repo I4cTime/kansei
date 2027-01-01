@@ -4635,9 +4635,14 @@ eats memory stalls the whole window, terminals included. So:
   is also `ask` when it holds `data:image/svg` anywhere, or an inline SVG
   that the SVG render rule would not call plain: any tag inside the page
   whose name is an SVG element outside `image::PLAIN_ELEMENTS` (`use`,
-  `pattern`, `filter`, `mask`, `marker`, `clipPath`, `foreignObject`,
-  `image`, `symbol`, `animate...`, `set` and the rest), or more than
-  `PLAIN_GROUPS` nested groups. One list in `image.rs` serves both rules.
+  `pattern`, `filter`, `mask`, `marker`, `foreignObject`, `image`,
+  `symbol`, `animate...`, `set` and the rest), or more than `PLAIN_GROUPS`
+  nested groups, inside an `<svg>` of the page (outside one a browser draws
+  nothing for those names). One list in `image.rs` serves both rules. The
+  `data:image/svg` match runs on a copy of the page with character
+  references decoded and white space removed, and a backslash in a page
+  that has a `url(` also means `ask`, so the needle cannot be spelled
+  another way.
   CSS can still be made expensive (filters and blurs over large boxes);
   that is an accepted limit for a static page of at most 1 MiB.
 - An `ask` page shows a placeholder first: "This page has scripts or other
