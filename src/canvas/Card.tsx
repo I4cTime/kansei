@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppWindow, ArrowLeft, ChartColumn, Clapperboard, Copy, FileQuestionMark, FileText, Image, Maximize2, PictureInPicture2, Trash2, type LucideIcon } from "lucide-react";
 import { IconButton } from "../app/ui";
 import { absoluteTime } from "../panels/shared/format";
+import { ChartCard } from "./cards/ChartCard";
 import { ImageCard } from "./cards/ImageCard";
 import { cardAge, cardTitle, copyActions, kindLabel, type CanvasCard, type CardKind, type CopyAction } from "./model";
 import { copyCard, expandCard, removeCard } from "./state";
@@ -91,6 +92,8 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
       </div>
       {card.kind === "image" ? (
         <ImageCard card={card} canvasId={canvasId} expanded={expanded} listHeight={listHeight} onFocusPane={onFocusPane} />
+      ) : card.kind === "chart" ? (
+        <ChartCard card={card} canvasId={canvasId} expanded={expanded} />
       ) : (
         <div data-card-unsupported className={`flex items-center justify-center bg-bg-sunken px-3 py-8 text-center text-xs text-fg-muted ${expanded ? "flex-1" : ""}`}>
           This card type arrives in a later build
@@ -100,7 +103,7 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
   );
 }
 
-const MENU_WIDTH = 128;
+const MENU_WIDTH = 152;
 
 /** Copy: runs the only action, or opens a menu of several. Nothing for a card with no copy action. */
 function CopyButton({ card, canvasId, onFocusPane }: Pick<CardProps, "card" | "canvasId" | "onFocusPane">) {
@@ -177,7 +180,7 @@ function CopyButton({ card, canvasId, onFocusPane }: Pick<CardProps, "card" | "c
                 run(a);
                 onFocusPane?.();
               }}
-              className="cursor-pointer px-3 py-1 text-left text-xs text-fg hover:bg-bg-hover"
+              className="cursor-pointer px-3 py-1 text-left text-xs whitespace-nowrap text-fg hover:bg-bg-hover"
             >
               {a.label}
             </button>

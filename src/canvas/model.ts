@@ -40,6 +40,12 @@ export const CANVAS_AUTO_OPEN_MIN = CANVAS_MIN + 320;
 /** An image in the list is at most this share of the list's height. */
 export const IMAGE_MAX_SHARE = 0.6;
 
+/** A chart's height in the list, in px. */
+const CHART_MIN_H = 180;
+const CHART_MAX_H = 440;
+/** More than the 8 px scrollbar (index.css). */
+const CHART_WIDTH_SLACK = 12;
+
 /** A canvas id follows the tab key rule (Rust `valid_tab_key`). */
 const CANVAS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -143,13 +149,21 @@ export function imageLabel(card: Pick<CanvasCard, "mime">, size: { w: number; h:
   return isSvg(card) ? "SVG" : pixelSize(size);
 }
 
-export type CopyAction = { id: "image" | "source" | "path"; label: string };
+export type CopyAction = { id: "image" | "source" | "path" | "png" | "csv" | "json"; label: string };
 
 /**
- * What Copy offers for a card, the main action first. Images only for now: the
- * picture (for an SVG its text), and its path (canvas_path).
+ * What Copy offers for a card, the main action first. An image: the picture
+ * (for an SVG its text) and its path (canvas_path). A chart: the drawing, the
+ * data and the spec. Nothing for the kinds still to come.
  */
 export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction[] {
+  if (card.kind === "chart") {
+    return [
+      { id: "png", label: "Copy as image" },
+      { id: "csv", label: "Copy data as CSV" },
+      { id: "json", label: "Copy spec as JSON" },
+    ];
+  }
   if (card.kind !== "image") return [];
   return [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }, { id: "path", label: "Copy path" }];
 }
@@ -157,6 +171,22 @@ export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction
 /** A card's content URL under the kcanvas base ("kcanvas://localhost/"); the slashes stay as they are. */
 export function cardUrl(base: string, canvasId: string, cardId: string, name: "asset" | "media" = "asset"): string {
   return `${base.replace(/\/+$/, "")}/${canvasId}/${cardId}/${name}`;
+}
+
+/** A chart's height in the list for a width: 16:10, a pie closer to square. `type` null = not loaded yet. */
+export function chartListHeight(type: string | null, width: number): number {
+  if (width <= 0) return 0;
+  return Math.round(Math.min(CHART_MAX_H, Math.max(CHART_MIN_H, width * (type === "pie" ? 0.8 : 0.625))));
+}
+
+/**
+ * The width a chart's height is taken from: the last one until the width is
+ * more than a scrollbar away from it. Otherwise a chart that makes the list
+ * just tall enough for a scrollbar would shrink, lose the scrollbar, grow and
+ * so on for ever.
+ */
+export function chartWidthBasis(basis: number, width: number): number {
+  return Math.abs(width - basis) > CHART_WIDTH_SLACK ? width : basis;
 }
 
 /** "Clear 1 card?", "Clear 12 cards?" */

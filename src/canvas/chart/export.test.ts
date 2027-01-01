@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chartToCsv, chartToJson, inlineTokens } from "./export";
+import { chartToCsv, chartToJson, inlineTokens, xmlSafe } from "./export";
 import { parseChartSpec, type ChartSpec } from "./spec";
 
 describe("chartToCsv", () => {
@@ -30,4 +30,9 @@ it("inlineTokens writes the theme's values in", () => {
   expect(inlineTokens("var(--nope, red) var( --t-blue )", read)).toBe("red #7aa2f7");
   expect(inlineTokens("var(--nope)", read)).toBe("currentColor");
   expect(inlineTokens("url(#clip)", read)).toBe("url(#clip)");
+});
+
+it("xmlSafe drops what XML cannot hold and nothing else", () => {
+  expect(xmlSafe("a\u0000b\u001bc\uffff \ud800d")).toBe("abc d");
+  expect(xmlSafe("tab\t line\n \u00e9 \u{1f600} <g/>")).toBe("tab\t line\n \u00e9 \u{1f600} <g/>");
 });

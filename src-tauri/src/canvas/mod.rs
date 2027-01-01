@@ -11,6 +11,7 @@
 //!
 //! This module holds the paths and id rules, `setup`, `gc` and the commands.
 
+mod chart;
 pub mod cli;
 mod clipboard;
 pub mod hook;
@@ -361,6 +362,21 @@ pub async fn canvas_copy_image(canvas_id: String, card_id: String) -> Result<(),
     blocking(move || {
         let (mime, asset) = store::open_image(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
         clipboard::copy_file(&mime, asset)
+    })
+    .await
+}
+
+/// Copy a chart card as the picture the webview made of it.
+#[tauri::command]
+pub async fn canvas_copy_png(
+    canvas_id: String,
+    card_id: String,
+    png_base64: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let canvas = canvas_dir(&root()?, &canvas_id)?;
+        let png = clipboard::decode_png(&png_base64)?;
+        clipboard::copy_file("image/png", store::chart_png(&canvas, &card_id, &png)?)
     })
     .await
 }

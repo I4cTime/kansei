@@ -7,6 +7,8 @@ import {
   cardRender,
   cardTitle,
   cardUrl,
+  chartListHeight,
+  chartWidthBasis,
   clampCanvasWidth,
   clearQuestion,
   copyActions,
@@ -177,8 +179,27 @@ describe("copyActions", () => {
     expect(ids({ mime: "image/svg+xml; charset=utf-8" })).toEqual(["source", "path"]);
   });
 
+  it("offers a chart's drawing, data and spec", () => {
+    expect(copyActions(card(1, { kind: "chart", mime: "application/json" })).map((a) => `${a.id}: ${a.label}`)).toEqual(["png: Copy as image", "csv: Copy data as CSV", "json: Copy spec as JSON"]);
+  });
+
   it("offers nothing yet for the other kinds", () => {
-    for (const kind of ["chart", "document", "page", "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
+    for (const kind of ["document", "page", "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
+  });
+});
+
+describe("chart size", () => {
+  it("is 16:10, a pie taller, within 180 to 440 px", () => {
+    expect(chartListHeight("line", 400)).toBe(250);
+    expect(chartListHeight(null, 400)).toBe(250);
+    expect(chartListHeight("pie", 400)).toBe(320);
+    expect([chartListHeight("bar", 200), chartListHeight("bar", 2000), chartListHeight("bar", 0)]).toEqual([180, 440, 0]);
+  });
+
+  it("keeps its height when a scrollbar comes or goes", () => {
+    expect(chartWidthBasis(0, 400)).toBe(400);
+    expect([chartWidthBasis(400, 392), chartWidthBasis(400, 408)]).toEqual([400, 400]);
+    expect([chartWidthBasis(400, 387), chartWidthBasis(400, 413)]).toEqual([387, 413]);
   });
 });
 

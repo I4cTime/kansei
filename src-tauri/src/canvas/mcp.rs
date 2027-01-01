@@ -64,8 +64,10 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             "Draw a chart in the canvas pane next to the terminal from data you provide: line, \
              area, bar, scatter or pie. Use it to show numbers that compare or change over time; \
              the app draws it in the user's theme. Limits: 1 to 12 series of at most 5000 points \
-             each; a pie takes exactly one series with values of 0 or more. The user can see the \
-             chart and copy it as an image or as data; nothing comes back to you.",
+             each, and 2 MiB in all. A pie takes exactly one series, with a slice name and a value \
+             of 0 or more in each point; with more than 8 slices the smallest are summed as Other. \
+             The user can see the chart and copy it as an image or as data; nothing comes back to \
+             you.",
             json!({
                 "type": {
                     "type": "string",
@@ -73,7 +75,8 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
                 },
                 "x": {
                     "type": "object",
-                    "description": "The x axis. type is worked out from the data when left out",
+                    "description": "The x axis. type is worked out from the data when left out; number \
+                        needs a number as every x, time an ISO 8601 date or date-time",
                     "properties": {
                         "label": { "type": "string" },
                         "type": { "type": "string", "enum": ["category", "number", "time"] },
@@ -82,7 +85,8 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
                 },
                 "y": {
                     "type": "object",
-                    "description": "The y axis. unit is put after each value",
+                    "description": "The y axis. unit is put after each value; min has to be less than \
+                        max",
                     "properties": {
                         "label": { "type": "string" },
                         "unit": { "type": "string" },
@@ -103,7 +107,8 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
                                 "type": "array",
                                 "maxItems": 5000,
                                 "description": "Points as [x, y]. x is a number, a category \
-                                    name or an ISO 8601 date; y is a number, or null for a gap",
+                                    name or an ISO 8601 date or date-time; y is a number, or null \
+                                    for a gap (not in a pie)",
                                 "items": {
                                     "type": "array",
                                     "minItems": 2,
@@ -747,7 +752,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["image"]);
+        assert_eq!(names, ["image", "chart"]);
         assert_eq!(list[0]["inputSchema"]["required"], json!(["path"]));
         assert_eq!(list[0]["inputSchema"]["additionalProperties"], false);
     }
@@ -800,6 +805,45 @@ mod tests {
         fs::write(&png, [PNG, b"!"].concat()).unwrap();
         call(&server, "image", json!({ "path": png, "title": null }));
         assert_eq!(store::list(&canvas).unwrap().0[0].title, "a.png");
+    }
+
+    #[test]
+    fn draws_a_chart_or_says_why_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path().join("c1");
+        let server = server(&canvas);
+        let chart = |args: Value| call(&server, "chart", args);
+
+        let series = json!([{ "name": "s", "data": [["a", 1], ["b", 2.5]] }]);
+        let args = json!({ "title": "Sales", "type": "bar", "series": series, "stacked": null });
+        let (text, failed) = chart(args);
+        assert!(!failed, "{text}");
+        let (cards, _) = store::list(&canvas).unwrap();
+        assert_eq!(text, format!("Shown in the canvas (card {}).", cards[0].id));
+        assert_eq!((cards[0].kind, cards[0].source), (Kind::Chart, Source::Mcp));
+        assert_eq!(cards[0].title, "Sales");
+        assert_eq!(
+            store::text(&canvas, &cards[0].id).unwrap(),
+            r#"{"type":"bar","series":[{"name":"s","data":[["a",1],["b",2.5]]}]}"#
+        );
+
+        for (args, want) in [
+            (
+                json!({}),
+                "type must be one of line, area, bar, scatter, pie",
+            ),
+            (
+                json!({ "type": "line", "series": [{ "name": "s", "data": [["a", "1"]] }] }),
+                "series[0].data[0][1] must be a finite number or null",
+            ),
+            (
+                json!({ "type": "bar", "series": series, "path": "/a.json" }),
+                "unknown argument \"path\"",
+            ),
+        ] {
+            assert_eq!(chart(args), (want.to_owned(), true));
+        }
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 1);
     }
 
     #[test]
@@ -999,7 +1043,7 @@ mod tests {
             ),
             // Known to this file, but not supported yet.
             (
-                request("tools/call", json!({ "name": "chart" })),
+                request("tools/call", json!({ "name": "page" })),
                 INVALID_PARAMS,
             ),
             (

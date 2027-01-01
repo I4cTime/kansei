@@ -197,6 +197,17 @@ function parse(input: unknown): ChartSpec {
   return compact({ type, x: x && compact(x), y: y && compact(y), series, stacked, horizontal }) as ChartSpec;
 }
 
+/** A chart card's stored text, parsed and validated again. */
+export function parseChartText(text: string): ParseResult {
+  let input: unknown;
+  try {
+    input = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "the file is not valid JSON" };
+  }
+  return parseChartSpec(input);
+}
+
 /** Validates and normalises a chart spec; unknown keys are dropped. */
 export function parseChartSpec(input: unknown): ParseResult {
   try {

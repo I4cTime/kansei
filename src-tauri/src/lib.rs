@@ -128,6 +128,7 @@ pub fn run() {
             canvas::canvas_clear,
             canvas::canvas_gc,
             canvas::canvas_copy_image,
+            canvas::canvas_copy_png,
             canvas::canvas_path,
             watch::watch_configure,
             watch::watch_status,

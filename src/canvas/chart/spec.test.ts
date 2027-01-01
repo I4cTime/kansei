@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignRows, parseChartSpec, parseIsoTime, seriesName, xTypeOf, type ChartSpec } from "./spec";
+import { alignRows, parseChartSpec, parseChartText, parseIsoTime, seriesName, xTypeOf, type ChartSpec } from "./spec";
 
 const one = (data: unknown, more: object = {}) => ({ type: "line", series: [{ name: "a", data }], ...more });
 const errorOf = (input: unknown) => {
@@ -73,6 +73,16 @@ describe("parseChartSpec", () => {
   ];
   it.each(cases)("names the field: %s", (_, input, message) => {
     expect(errorOf(input)).toBe(message);
+  });
+});
+
+describe("parseChartText", () => {
+  it("parses the JSON and then the spec", () => {
+    expect(parseChartText(JSON.stringify(one([[1, 2]])))).toEqual({ ok: true, spec: one([[1, 2]]) });
+    expect(parseChartText('{"type":"donut"}')).toEqual({ ok: false, error: "type must be one of line, area, bar, scatter, pie" });
+  });
+  it("says so when it is not JSON", () => {
+    for (const text of ["", "{", "chart"]) expect(parseChartText(text)).toEqual({ ok: false, error: "the file is not valid JSON" });
   });
 });
 

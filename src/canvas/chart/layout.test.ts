@@ -169,7 +169,7 @@ describe("labels", () => {
     expect(Math.max(...l.legend.map((i) => i.y))).toBeLessThan(l.plot.y);
   });
   it("colour by series index", () => {
-    expect([0, 1, 2, 3, 4, 5, 6].map((i) => seriesStyle(i).color)).toEqual(["blue", "green", "yellow", "magenta", "cyan", "red", "bblue"].map((c) => `var(--t-${c})`));
+    expect([0, 1, 2, 3, 4, 5, 6].map((i) => seriesStyle(i).color)).toEqual(["blue", "yellow", "red", "cyan", "green", "magenta", "bblue"].map((c) => `var(--t-${c})`));
   });
 });
 

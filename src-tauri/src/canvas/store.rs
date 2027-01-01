@@ -11,7 +11,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{create_private_dir, image, older_than, valid_card_id};
+use super::{chart, create_private_dir, image, older_than, valid_card_id};
 
 /// Prefix of a card dir that is being written or removed.
 const TMP_PREFIX: &str = ".tmp-";
@@ -107,12 +107,11 @@ pub enum Media {
 }
 
 /// Whether the pane may draw an image as soon as it has the card.
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Render {
     Auto,
     /// Only when the user asks for it: an SVG that may cost too much to draw.
-    #[default]
     Ask,
 }
 
@@ -142,10 +141,10 @@ pub struct CanvasCard {
     /// The absolute path the content was read from; null for inline content.
     pub origin: Option<String>,
     pub media: Option<Media>,
-    /// Decided when the card is added. Cards from before this field have none;
-    /// [`read_card`] settles what it means for the type.
-    #[serde(default)]
-    pub render: Render,
+    /// Images only, decided when the card is added. Cards from before this
+    /// field have none; [`read_card`] settles what it means for the type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<Render>,
 }
 
 /// Where a new card's content comes from.
@@ -164,8 +163,8 @@ pub struct NewCard {
 /// The kinds [`add`] takes today; the MCP server offers a tool for each.
 pub fn supported_kinds() -> impl Iterator<Item = Kind> {
     Kind::ALL.into_iter().filter(|kind| match kind {
-        Kind::Image => true,
-        Kind::Chart | Kind::Document | Kind::Page | Kind::Media => false,
+        Kind::Image | Kind::Chart => true,
+        Kind::Document | Kind::Page | Kind::Media => false,
     })
 }
 
@@ -357,8 +356,9 @@ struct Checked {
     title: String,
     source: Source,
     mime: &'static str,
-    sha256: String,
-    render: Render,
+    /// See [`CanvasCard`], like `render`.
+    sha256: Option<String>,
+    render: Option<Render>,
     content: Content,
 }
 
@@ -369,31 +369,53 @@ pub enum Added {
     Already(String),
 }
 
-/// Read the content and check it against its kind's rule.
-fn check(new: NewCard) -> Result<Checked, String> {
-    let kind = new.kind;
-    if !supported_kinds().any(|k| k == kind) {
-        return Err(format!("{} cards are not supported yet", kind.as_str()));
-    }
-    let content = read_content(new.input, kind.cap())?;
-    let mime = image::sniff(&content.bytes)
+/// The type of an image, and whether the pane may draw it at once.
+fn check_image(bytes: &[u8], source: Source) -> Result<(&'static str, Render), String> {
+    let mime = image::sniff(bytes)
         .ok_or("not an image Kansei can show (PNG, JPEG, GIF, WebP, AVIF or SVG)")?;
-    if new.source == Source::Hook && mime == image::SVG_MIME {
+    if source == Source::Hook && mime == image::SVG_MIME {
         // Claude read its text, it did not look at a picture.
         return Err("the image hook adds no SVG".into());
     }
-    image::check_size(mime, &content.bytes)?;
-    let render = if mime != image::SVG_MIME || image::is_plain_svg(&content.bytes) {
-        Render::Auto
-    } else {
-        Render::Ask
+    image::check_size(mime, bytes)?;
+    let auto = mime != image::SVG_MIME || image::is_plain_svg(bytes);
+    Ok((mime, if auto { Render::Auto } else { Render::Ask }))
+}
+
+/// Read the content and check it against its kind's rule.
+fn check(new: NewCard) -> Result<Checked, String> {
+    let kind = new.kind;
+    let unsupported = || Err(format!("{} cards are not supported yet", kind.as_str()));
+    if !supported_kinds().any(|k| k == kind) {
+        return unsupported();
+    }
+    let mut content = read_content(new.input, kind.cap())?;
+    let (mime, sha256, render) = match kind {
+        Kind::Image => {
+            let (mime, render) = check_image(&content.bytes, new.source)?;
+            let sha256 = hex(&Sha256::digest(&content.bytes));
+            (mime, Some(sha256), Some(render))
+        }
+        Kind::Chart => {
+            content.bytes = chart::validate(&content.bytes)?.into_bytes();
+            // `1e15` is stored as sixteen digits, so a spec can grow; one over
+            // the cap could not be read again.
+            if content.bytes.len() as u64 > kind.cap() {
+                return Err(format!(
+                    "could not store the chart: {}",
+                    too_big(kind.cap())
+                ));
+            }
+            ("application/json", None, None)
+        }
+        Kind::Document | Kind::Page | Kind::Media => return unsupported(),
     };
     Ok(Checked {
         kind,
         title: title_of(new.title.as_deref(), content.path.as_deref(), kind),
         source: new.source,
         mime,
-        sha256: hex(&Sha256::digest(&content.bytes)),
+        sha256,
         render,
         content,
     })
@@ -413,13 +435,14 @@ pub fn add(canvas: &Path, new: NewCard) -> Result<CanvasCard, String> {
     store(canvas, check(new)?, now_ms(), &LIMITS)
 }
 
-/// [`add`], unless a card of the canvas has the same content.
+/// [`add`], unless a card of the canvas has the same content. Only images are
+/// compared.
 pub fn add_once(canvas: &Path, new: NewCard) -> Result<Added, String> {
     let checked = check(new)?;
     let same = list(canvas)?
         .0
         .into_iter()
-        .find(|c| c.sha256.as_deref() == Some(&checked.sha256));
+        .find(|c| c.sha256.is_some() && c.sha256 == checked.sha256);
     match same {
         Some(card) => Ok(Added::Already(card.id)),
         None => store(canvas, checked, now_ms(), &LIMITS).map(Added::New),
@@ -450,7 +473,7 @@ fn store(canvas: &Path, new: Checked, now_ms: u64, limits: &Limits) -> Result<Ca
         source: new.source,
         mime: new.mime.to_owned(),
         bytes: new.content.bytes.len() as u64,
-        sha256: Some(new.sha256),
+        sha256: new.sha256,
         origin: new.content.path.as_deref().and_then(origin_of),
         media: None,
         render: new.render,
@@ -570,10 +593,12 @@ fn read_card(dir: &Path, id: &str) -> Result<CanvasCard, String> {
     if card.kind == Kind::Image && !image::MIMES.contains(&card.mime.as_str()) {
         return Err(format!("not an image type: {:?}", card.mime));
     }
-    // Only an SVG has to be asked for.
-    if card.mime != image::SVG_MIME {
-        card.render = Render::Auto;
-    }
+    card.render = match card.kind {
+        // Only an SVG has to be asked for.
+        Kind::Image if card.mime == image::SVG_MIME => card.render.or(Some(Render::Ask)),
+        Kind::Image => Some(Render::Auto),
+        _ => None,
+    };
     Ok(card)
 }
 
@@ -644,6 +669,34 @@ pub fn open_image(canvas: &Path, id: &str) -> Result<(String, File), String> {
     let file = open_plain(&dir.join("asset"), card.kind.cap())
         .map_err(|e| format!("could not read the image: {e}"))?;
     Ok((card.mime, file))
+}
+
+/// `png`, a chart card of `canvas` as the webview drew it, as an open file to
+/// hand to another program. The file has no name any more, so nothing is left
+/// to clean up.
+pub fn chart_png(canvas: &Path, id: &str, png: &[u8]) -> Result<File, String> {
+    if image::sniff(png) != Some("image/png") {
+        return Err("not a PNG image".into());
+    }
+    let (card, _) = get(canvas, id)?;
+    if card.kind != Kind::Chart {
+        return Err("this card is not a chart".into());
+    }
+    let write = || {
+        let rand = RandomState::new().hash_one(std::process::id());
+        let path = canvas.join(format!(".copy-{rand:016x}"));
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        fs::remove_file(&path)?;
+        file.write_all(png)?;
+        file.rewind()?;
+        Ok(file)
+    };
+    write().map_err(|e: io::Error| format!("could not store the image: {e}"))
 }
 
 /// Where the content can be found: the file it came from while that exists,
@@ -833,7 +886,7 @@ pub(super) mod tests {
         // replaced (None removes it).
         let check = |content: &[u8], added: Render, stored: &[(Option<&str>, Render)]| {
             let card = add(canvas, inline(content)).unwrap();
-            assert_eq!(card.render, added);
+            assert_eq!(card.render, Some(added));
             assert_eq!(get(canvas, &card.id).unwrap().0, card);
             let file = canvas.join("cards").join(&card.id).join("card.json");
             let mut v: serde_json::Value =
@@ -847,7 +900,7 @@ pub(super) mod tests {
                 let (cards, skipped) = list(canvas).unwrap();
                 assert!(skipped.is_empty(), "{skipped:?}");
                 assert_eq!(cards[0].id, card.id);
-                assert_eq!(cards[0].render, *want, "{value:?}");
+                assert_eq!(cards[0].render, Some(*want), "{value:?}");
             }
         };
         let (auto, ask) = (Render::Auto, Render::Ask);
@@ -862,6 +915,98 @@ pub(super) mod tests {
         check(SVG.as_bytes(), auto, &odd.map(|v| (v, ask)));
         check(SVG.as_bytes(), auto, &[(Some("\"auto\""), auto)]);
         check(USE.as_bytes(), ask, &[(None, ask)]);
+    }
+
+    pub const CHART: &str = r#"{ "series": [{ "data": [["a", 1]], "name": "s" }], "type": "bar" }"#;
+
+    pub fn chart(spec: &str) -> NewCard {
+        NewCard {
+            kind: Kind::Chart,
+            ..inline(spec.as_bytes())
+        }
+    }
+
+    #[test]
+    fn a_chart_is_stored_as_its_canonical_spec() {
+        const STORED: &str = r#"{"type":"bar","series":[{"name":"s","data":[["a",1]]}]}"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let canvas = base.join("c1");
+        let file = base.join("sales.json");
+        fs::write(&file, CHART).unwrap();
+        let new = NewCard {
+            kind: Kind::Chart,
+            ..from_file(&file)
+        };
+        let card = add(&canvas, new).unwrap();
+        assert_eq!(text(&canvas, &card.id).unwrap(), STORED);
+        let json = fs::read(canvas.join("cards").join(&card.id).join("card.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&json).unwrap(),
+            serde_json::json!({
+                "v": 1, "id": card.id, "kind": "chart", "title": "sales.json",
+                "createdMs": card.created_ms, "source": "cli",
+                "mime": "application/json", "bytes": STORED.len(),
+                "sha256": null, "origin": file, "media": null,
+            })
+        );
+        assert_eq!(list(&canvas).unwrap().0, std::slice::from_ref(&card));
+        assert!(open_image(&canvas, &card.id).is_err());
+
+        // The same chart again is a new card: null hashes are not equal.
+        let again = add_once(&canvas, chart(CHART)).unwrap();
+        assert!(matches!(again, Added::New(c) if c.title == "chart" && c.origin.is_none()));
+
+        let err = |spec: &str| add(&canvas, chart(spec)).unwrap_err();
+        assert_eq!(err("{\"type\":\"bar\"}"), "series must be an array");
+        assert!(err("nope").starts_with("not valid JSON: "));
+        let big = " ".repeat(Kind::Chart.cap() as usize + 1);
+        assert!(err(&big).ends_with("over the 2 MiB limit"));
+        // Within the cap as written, over it as stored.
+        let points = vec!["[1e15,1e15]"; 5000].join(",");
+        let series = vec![format!(r#"{{"name":"s","data":[{points}]}}"#); 12].join(",");
+        let grows = format!(r#"{{"type":"line","series":[{series}]}}"#);
+        assert!((grows.len() as u64) < Kind::Chart.cap());
+        assert_eq!(
+            err(&grows),
+            "could not store the chart: over the 2 MiB limit"
+        );
+        assert_eq!(list(&canvas).unwrap().0.len(), 2);
+    }
+
+    #[test]
+    fn a_png_of_a_chart_is_handed_over_without_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path();
+        let card = add(canvas, chart(CHART)).unwrap();
+        let mut got = Vec::new();
+        let mut file = chart_png(canvas, &card.id, PNG).unwrap();
+        file.read_to_end(&mut got).unwrap();
+        assert_eq!(got, PNG);
+        assert_eq!(names(canvas), ["cards"]);
+
+        let err = |id: &str, png: &[u8]| chart_png(canvas, id, png).unwrap_err();
+        assert_eq!(err(&card.id, SVG.as_bytes()), "not a PNG image");
+        assert_eq!(err(&card.id, b""), "not a PNG image");
+        let image = add(canvas, inline(PNG)).unwrap();
+        assert_eq!(err(&image.id, PNG), "this card is not a chart");
+        delete(canvas, &card.id).unwrap();
+        err(&card.id, PNG);
+        err("../x", PNG);
+    }
+
+    #[test]
+    fn text_is_for_cards_that_are_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path();
+        let png = add(canvas, inline(PNG)).unwrap();
+        assert_eq!(text(canvas, &png.id).unwrap_err(), "this card has no text");
+        // A media card has no asset; one planted next to it is not served.
+        let card = add(canvas, chart(CHART)).unwrap();
+        let file = canvas.join("cards").join(&card.id).join("card.json");
+        let json = fs::read_to_string(&file).unwrap();
+        fs::write(&file, json.replace("\"chart\"", "\"media\"")).unwrap();
+        assert_eq!(text(canvas, &card.id).unwrap_err(), "this card has no text");
     }
 
     #[test]
@@ -879,7 +1024,7 @@ pub(super) mod tests {
         let f = File::create(&big).unwrap();
         f.set_len(Kind::Image.cap() + 1).unwrap();
         assert!(err(from_file(&big)).ends_with("big.png: over the 32 MiB limit"));
-        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Image) {
+        for kind in [Kind::Document, Kind::Page, Kind::Media] {
             let new = NewCard {
                 kind,
                 ..inline(PNG)

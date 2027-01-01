@@ -28,6 +28,11 @@ export function inlineTokens(text: string, read: (name: string) => string): stri
   return text.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g, (_, name: string, fallback?: string) => read(name).trim() || fallback?.trim() || "currentColor");
 }
 
+/** Without the characters XML cannot hold: a control character in a series name would make the whole picture fail. */
+export function xmlSafe(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|\p{Cs}/gu, "");
+}
+
 /**
  * The drawing as a base64 PNG (no data URL prefix), `scale` times its size, on
  * the theme's raised background: the muted text would be lost on a transparent
@@ -57,7 +62,7 @@ export async function svgToPngBase64(svg: SVGSVGElement, scale = 2): Promise<str
   await new Promise<void>((resolve, reject) => {
     image.onload = () => resolve();
     image.onerror = () => reject(new Error("The chart could not be drawn as an image"));
-    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xmlSafe(new XMLSerializer().serializeToString(copy)))}`;
   });
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(width * scale);
