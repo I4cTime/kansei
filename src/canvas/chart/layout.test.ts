@@ -159,7 +159,12 @@ describe("labels", () => {
   });
   it("estimate and cut text", () => {
     expect(textWidth("ab", 10)).toBeCloseTo(11.6);
-    expect(fitText("abcdefghij", 40)).toBe("abc...");
+    expect(fitText("abcdefghij", 40)).toBe("abcd...");
+    // Narrow and wide characters are not one average: a name with many thin letters fits where an average would cut it.
+    expect(textWidth("illi")).toBeLessThan(textWidth("abcd"));
+    expect(textWidth("WWMM")).toBeGreaterThan(textWidth("abcd"));
+    expect(textWidth("ProtonShift")).toBeLessThan(64);
+    expect(textWidth("日本")).toBe(22);
     expect(fitText("abc", 40)).toBe("abc");
   });
   it("list the series in order from two series on", () => {

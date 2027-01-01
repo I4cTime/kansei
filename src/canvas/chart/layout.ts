@@ -120,10 +120,27 @@ export type ChartLayout = {
   info: { rows: Row[]; xType: XType; unit?: string; names: string[] };
 };
 
+/**
+ * A character's estimated width as a share of the font size, by class, each
+ * a little wider than a UI sans draws it: one average for every character
+ * called "ProtonShift" too wide for a slot it fits with room to spare.
+ */
+function charEm(ch: string): number {
+  const code = ch.codePointAt(0)!;
+  if (code >= 0x1100) return 1;
+  if ("iljI.,:;'|!".includes(ch)) return 0.3;
+  if ("ftr ()[]{}-/\\\"*".includes(ch)) return 0.38;
+  if ("mw".includes(ch)) return 0.86;
+  if ("MW%@".includes(ch)) return 0.92;
+  if (ch >= "A" && ch <= "Z") return 0.68;
+  if (ch >= "0" && ch <= "9") return 0.62;
+  return CHAR_EM;
+}
+
 /** Estimated width in px; CJK and emoji count as a full em. */
 export function textWidth(text: string, px = FONT_PX): number {
   let em = 0;
-  for (const ch of text) em += ch.codePointAt(0)! >= 0x1100 ? 1 : CHAR_EM;
+  for (const ch of text) em += charEm(ch);
   return em * px;
 }
 

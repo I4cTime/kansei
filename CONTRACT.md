@@ -4599,7 +4599,10 @@ Layout rules added after the first live look (2027-01-01):
   four characters plus "...", and no two names may end up reading the same);
   otherwise they slant. The label band is at most 30 % of the height, not
   counting the axis title; a very low drawing shows every k-th name. The
-  hover readout always has the full name.
+  hover readout always has the full name. Text widths are estimates by
+  character class (thin, average, capital, wide, full-width), each a little
+  over what the UI font draws; nothing is measured in the DOM, so the layout
+  stays a pure function.
 - Pie: labels at the side with leaders in `--fg-muted` at 0.6 opacity and a
   swatch in the slice colour per label; when side labels would leave the pie
   less than half the width, the labels become a legend under it.
