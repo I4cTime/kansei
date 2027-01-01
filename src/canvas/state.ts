@@ -8,7 +8,7 @@
 // not take the terminal's input. Closing the pane from inside it gives the
 // focus back to the terminal.
 import { atom } from "jotai";
-import { canvas } from "../lib/ipc";
+import { canvas, type CanvasPageEvent } from "../lib/ipc";
 import { prefsAtom } from "../app/prefs";
 import { store, toastError, toastInfo } from "../app/store";
 import { streaks } from "../app/streaks";
@@ -38,6 +38,10 @@ export const freshAtom = atom<Record<string, true>>({});
 export const errorsAtom = atom<Record<string, string>>({});
 /** Card ids the user chose to draw although cardRender says "ask" (memory only: a restart asks again). */
 export const approvedAtom = atom<Record<string, true>>({});
+/** A page card's window; `reason`: why the last attempt failed or the window ended by itself, until the next attempt. */
+export type PageState = { status: "opening" | "open" | "closed"; reason?: string };
+/** Page cards that are open, being opened, or have a reason to show, by card id. */
+export const pagesAtom = atom<Record<string, PageState>>({});
 /** The canvas whose header asks "Clear N cards?", or null. */
 export const clearConfirmAtom = atom<string | null>(null);
 /** The active tab's canvas id, null without a tab. */
@@ -58,15 +62,18 @@ export function approveCard(cardId: string) {
   store.set(approvedAtom, { ...store.get(approvedAtom), [cardId]: true });
 }
 
-/** Forget the approvals and formatted documents of the cards of `before` that are not in `now`. */
+/** Forget the approvals, page states and formatted documents of the cards of `before` that are not in `now`. */
 function forgetCards(before: readonly CanvasCard[] | undefined, now: readonly CanvasCard[]) {
   let map = store.get(approvedAtom);
+  let pages = store.get(pagesAtom);
   for (const c of before ?? []) {
     if (now.some((n) => n.id === c.id)) continue;
     map = without(map, c.id);
+    pages = without(pages, c.id);
     documents.forget(c.id);
   }
   store.set(approvedAtom, map);
+  store.set(pagesAtom, pages);
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +205,7 @@ export async function startCanvas(restored: boolean): Promise<void> {
   if (started) return;
   started = true;
   try {
-    await canvas.onChanged((id) => void loadCards(id));
+    await Promise.all([canvas.onChanged((id) => void loadCards(id)), canvas.onPage(onPage)]);
   } finally {
     store.sub(tabsAtom, syncTabs);
     store.sub(activeTabAtom, syncActive);
@@ -283,6 +290,50 @@ export function requestClear() {
     return;
   }
   if (openCanvas()) store.set(clearConfirmAtom, id);
+}
+
+/** Set what a page card shows. Not for a card that is gone: its window ends after it. */
+function setPage(canvasId: string, cardId: string, page: PageState) {
+  if (!store.get(cardsAtom)[canvasId]?.some((c) => c.id === cardId)) return;
+  const map = store.get(pagesAtom);
+  store.set(pagesAtom, page.status === "closed" && !page.reason ? without(map, cardId) : { ...map, [cardId]: page });
+}
+
+function onPage(e: CanvasPageEvent) {
+  // A window the user closed needs no explanation.
+  const reason = e.reason && e.reason !== "closed" ? e.reason : undefined;
+  setPage(e.canvasId, e.cardId, e.open ? { status: "open" } : { status: "closed", reason });
+}
+
+/** Open a page card in its own window. canvas:page says when it is open. False when Rust refused. */
+export async function openPage(cardId: string, canvasId: string): Promise<boolean> {
+  const before = store.get(pagesAtom)[cardId];
+  if (before?.status === "opening") return false;
+  // An open page stays so: Rust refuses a second window.
+  if (before?.status !== "open") setPage(canvasId, cardId, { status: "opening" });
+  try {
+    await canvas.openPage(canvasId, cardId);
+    // An event that came first has already said more.
+    if (store.get(pagesAtom)[cardId]?.status === "opening") setPage(canvasId, cardId, { status: "open" });
+    return true;
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    const already = reason.startsWith("This page is already open");
+    setPage(canvasId, cardId, already ? { status: "open" } : { status: "closed", reason });
+    if (already || reason.startsWith("Close a page window first")) toastError(reason);
+    return false;
+  }
+}
+
+/** Close a page card's window. canvas:page says when it is gone. */
+export async function closePage(cardId: string, canvasId: string): Promise<boolean> {
+  try {
+    await canvas.closePage(canvasId, cardId);
+    return true;
+  } catch (e) {
+    toastError(e, "Could not close the page");
+    return false;
+  }
 }
 
 /** A card's stored text, or why it could not be read; never rejects. */

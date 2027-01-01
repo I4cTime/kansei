@@ -3,8 +3,8 @@ import type { CanvasCard } from "./model";
 import type { Tab } from "../app/tabState";
 
 // The Rust side is a map of canvas id -> cards; `push` adds one and fires canvas:changed.
-const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[], copied: [] as string[], formatted: [] as string[], row: 0 }));
-const ipc = vi.hoisted(() => ({ watch: null as null | ((ids: string[]) => Promise<void>), list: null as null | ((id: string) => Promise<unknown[]>), copy: null as null | (() => Promise<string>) }));
+const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[], copied: [] as string[], formatted: [] as string[], page: (_e: object) => {}, pages: [] as string[], row: 0 }));
+const ipc = vi.hoisted(() => ({ watch: null as null | ((ids: string[]) => Promise<void>), list: null as null | ((id: string) => Promise<unknown[]>), copy: null as null | (() => Promise<string>), page: null as null | (() => Promise<void>) }));
 vi.mock("../lib/ipc", () => ({
   files: {},
   projects: {},
@@ -21,6 +21,9 @@ vi.mock("../lib/ipc", () => ({
     remove: async (id: string, card: string) => void (rust.cards[id] = rust.cards[id].filter((c) => (c as CanvasCard).id !== card)),
     clear: async (id: string) => void (rust.cards[id] = []),
     gc: async (keep: string[]) => void rust.gc.push(keep),
+    openPage: async (id: string, card: string) => (rust.pages.push(`open ${id} ${card}`), ipc.page?.()),
+    closePage: async (id: string, card: string) => (rust.pages.push(`close ${id} ${card}`), ipc.page?.()),
+    onPage: async (cb: (e: object) => void) => ((rust.page = cb), () => {}),
     onChanged: async (cb: (id: string) => void) => ((rust.changed = cb), () => {}),
   },
 }));
@@ -50,8 +53,8 @@ const isOpen = (key: string) => store.get(tabsAtom).find((t) => t.key === key)!.
 beforeEach(async () => {
   vi.stubGlobal("document", { activeElement: null, body: {}, querySelector: () => ({ clientWidth: rust.row }) });
   vi.stubGlobal("navigator", { clipboard: { writeText: async (t: string) => void rust.copied.push(t) } });
-  Object.assign(ipc, { watch: null, list: null, copy: null });
-  Object.assign(rust, { copied: [], formatted: [], row: 1600 });
+  Object.assign(ipc, { watch: null, list: null, copy: null, page: null });
+  Object.assign(rust, { copied: [], formatted: [], pages: [], row: 1600 });
   store.set(toastsAtom, []);
   store.set(tabsAtom, []);
   await settle();
@@ -290,12 +293,12 @@ describe("copyCard", () => {
     expect(toasts()[3]).toBe("error: denied");
   });
 
-  it("copies a document's text as stored, and nothing of a page", async () => {
+  it("copies a document's text and a page's source as stored", async () => {
     ipc.copy = async () => "# As stored";
     expect(await s.copyCard(card("text/markdown", "document"), "c-a")).toBe(true);
-    expect(await s.copyCard(card("text/html", "page"), "c-a")).toBe(false);
-    expect(rust.copied).toEqual(["# As stored"]);
-    expect(toasts()).toEqual(["info: Copied"]);
+    expect(await s.copyCard(card("text/html", "page"), "c-a")).toBe(true);
+    expect(rust.copied).toEqual(["# As stored", "# As stored"]);
+    expect(toasts()).toEqual(["info: Copied", "info: Copied"]);
   });
 
   it("does nothing for an action the card does not offer", async () => {
@@ -303,6 +306,85 @@ describe("copyCard", () => {
     expect(await s.copyCard(card("", "media"), "c-a")).toBe(false);
     expect(await s.copyCard(card("image/png"), "c-a", "png")).toBe(false);
     expect([rust.copied, toasts()]).toEqual([[], []]);
+  });
+});
+
+describe("page windows", () => {
+  const ID = "0000000000001-0000000a";
+  const pages = () => store.get(s.pagesAtom);
+  const event = (open: boolean, reason?: string, cardId = ID) => rust.page({ canvasId: "c-a", cardId, open, reason });
+
+  it("is opening until Rust answers, open after it, and closed without a trace", async () => {
+    const opened = s.openPage(ID, "c-a");
+    expect(pages()).toEqual({ [ID]: { status: "opening" } });
+    expect(await s.openPage(ID, "c-a")).toBe(false); // a double click asks once
+    expect(await opened).toBe(true);
+    event(true);
+    expect(pages()).toEqual({ [ID]: { status: "open" } });
+    expect(await s.closePage(ID, "c-a")).toBe(true);
+    expect(pages()).toEqual({ [ID]: { status: "open" } });
+    event(false);
+    expect(pages()).toEqual({});
+    event(true);
+    event(false, "closed");
+    expect(pages()).toEqual({});
+    expect(rust.pages).toEqual([`open c-a ${ID}`, `close c-a ${ID}`]);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("keeps why a window ended until the next attempt", async () => {
+    const reason = "This page was stopped: it used too much memory";
+    event(true);
+    event(false, reason);
+    expect(pages()).toEqual({ [ID]: { status: "closed", reason } });
+    const again = s.openPage(ID, "c-a");
+    expect(pages()).toEqual({ [ID]: { status: "opening" } });
+    // A window that ends before the command answers stays ended.
+    event(true);
+    event(false, reason);
+    await again;
+    expect(pages()).toEqual({ [ID]: { status: "closed", reason } });
+  });
+
+  it("shows why Rust refused, with a toast only for a limit", async () => {
+    const refuse = async (reason: string) => {
+      ipc.page = async () => {
+        throw reason;
+      };
+      expect(await s.openPage(ID, "c-a")).toBe(false);
+    };
+    const missing = "Could not open the page: systemd-run was not found";
+    await refuse(missing);
+    expect(pages()).toEqual({ [ID]: { status: "closed", reason: missing } });
+    expect(toasts()).toEqual([]);
+    const full = "Close a page window first: 4 are open";
+    await refuse(full);
+    expect(pages()).toEqual({ [ID]: { status: "closed", reason: full } });
+    await refuse("This page is already open");
+    expect(pages()).toEqual({ [ID]: { status: "open" } });
+    expect(toasts()).toEqual([`error: ${full}`, "error: This page is already open"]);
+    expect(await s.closePage(ID, "c-a")).toBe(false);
+    expect(toasts()[2]).toBe("error: Could not close the page: This page is already open");
+  });
+
+  it("forgets a card that is deleted, cleared or in a closed tab, also when its window ends later", async () => {
+    event(true);
+    await s.removeCard(ID, "c-a");
+    expect(pages()).toEqual({});
+    event(false, "This page stopped working");
+    expect(pages()).toEqual({});
+
+    const second = await push("c-a");
+    event(true, undefined, second);
+    await s.clearCanvas("c-a");
+    expect(pages()).toEqual({});
+
+    const third = await push("c-a");
+    event(false, "This page stopped working", third);
+    expect(pages()).toHaveProperty(third);
+    store.set(tabsAtom, (tabs) => tabs.filter((t) => t.key !== "a"));
+    await settle();
+    expect(pages()).toEqual({});
   });
 });
 

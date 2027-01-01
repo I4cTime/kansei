@@ -1,0 +1,471 @@
+//! `kansei page-view <file> --title <text>`: the window of one page card, in a
+//! process of its own (CONTRACT.md "Page cards in a window of their own").
+//!
+//! The page is HTML with scripts that nobody vouches for. What keeps it in:
+//! this process and everything it starts have no network device (a network
+//! namespace of their own), the scope it is started in ([`super::pages`]) has
+//! kernel limits, WebKit's own sandbox is on, and one content security policy
+//! replaces whatever the page brings. Nothing of the app is here: no Tauri, no
+//! message handler, no URI scheme. When one of these cannot be had, the page is
+//! not shown.
+//!
+//! Exit codes: 0 closed, 3 could not isolate, 4 could not start the view, 5 bad
+//! arguments or file. The last line on stderr that starts with "kansei: " says
+//! why.
+
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+use gtk::glib;
+use gtk::prelude::*;
+use webkit2gtk::{
+    AuthenticationRequestExt, ColorChooserRequestExt, DownloadExt, FileChooserRequestExt,
+    HardwareAccelerationPolicy, LoadEvent, MemoryPressureSettings, NetworkProxyMode,
+    NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, Settings, SettingsExt, UserContentManager,
+    WebContext, WebContextExt, WebProcessTerminationReason, WebView, WebViewExt,
+    WebsiteDataManager, WebsiteDataManagerExt,
+};
+
+const NOT_ISOLATED: i32 = 3;
+const NO_VIEW: i32 = 4;
+const BAD_INPUT: i32 = 5;
+
+/// Replaces every policy of the page. `sandbox` gives it an origin of its own,
+/// so there is nothing stored or shared it could reach.
+const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
+    base-uri 'none'; form-action 'none'";
+/// Nothing listens there, and the namespace has no device to reach it by.
+const NO_PROXY: &str = "http://127.0.0.1:9";
+/// In MB. WebKit ends a page over it, and the window can say so; the scope's
+/// limit ends the window too.
+const MEMORY_LIMIT: u32 = 512;
+
+const NOT_RESPONDING: &str = "This page is not responding";
+const OUT_OF_MEMORY: &str = "This page was stopped: it used too much memory";
+const STOPPED: &str = "This page stopped working";
+
+/// Environment that would switch WebKit's sandbox off or open an inspector port.
+const UNSAFE_ENV: [&str; 3] = [
+    "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",
+    "WEBKIT_INSPECTOR_SERVER",
+    "WEBKIT_INSPECTOR_HTTP_SERVER",
+];
+
+/// An exit code and the line that says why.
+type Failure = (i32, String);
+
+/// `<file> --title <text>`, in that order and nothing else: only Kansei starts
+/// this.
+fn parse(args: &[OsString]) -> Option<(PathBuf, String)> {
+    match args {
+        [file, option, title] if option == "--title" => {
+            let file = PathBuf::from(file);
+            file.is_absolute()
+                .then(|| (file, title.to_string_lossy().into_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// A map of one id to itself.
+fn id_map(id: u32) -> String {
+    format!("{id} {id} 1\n")
+}
+
+/// Move this process into a user and a network namespace of its own. What it
+/// starts later is in them too. There is no network device in the new one; its
+/// loopback is not up either.
+///
+/// Must run while the process has one thread, or the kernel refuses.
+fn isolate() -> io::Result<()> {
+    // SAFETY: getters that cannot fail. Asked first: in the new namespace both
+    // are the overflow id until the maps are written.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    // SAFETY: no memory is involved.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let write = |name: &str, text: &str| {
+        OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/self/{name}"))?
+            .write_all(text.as_bytes())
+    };
+    // Without this the kernel refuses a gid map from a normal user.
+    write("setgroups", "deny")?;
+    write("uid_map", &id_map(uid))?;
+    write("gid_map", &id_map(gid))?;
+    drop_capabilities()
+}
+
+/// The new namespaces come with every capability over them. Nothing here needs
+/// one; what this starts has none anyway.
+fn drop_capabilities() -> io::Result<()> {
+    // `_LINUX_CAPABILITY_VERSION_3` and "this process", then effective,
+    // permitted and inheritable, twice 32 bits each.
+    let (header, none) = ([0x2008_0522u32, 0], [0u32; 6]);
+    // SAFETY: the kernel reads two structs of exactly these sizes.
+    match unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Make sure WebKit's sandbox will be there. WebKit leaves it out without a
+/// word inside a container, and aborts when `bwrap` fails.
+fn check_sandbox() -> Result<(), String> {
+    let container = ["/.flatpak-info", "/.dockerenv", "/run/.containerenv"]
+        .iter()
+        .find(|p| Path::new(p).exists());
+    if let Some(marker) = container {
+        return Err(format!("WebKit has no sandbox in a container ({marker})"));
+    }
+    for tool in ["bwrap", "xdg-dbus-proxy"] {
+        if crate::activity::in_path(tool).is_none() {
+            return Err(format!(
+                "WebKit's sandbox needs {tool}, which was not found"
+            ));
+        }
+    }
+    let mut cmd = Command::new("bwrap");
+    cmd.args(["--unshare-user", "--unshare-pid", "--die-with-parent"])
+        .args(["--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"])
+        .args(["--", "true"])
+        .stdin(Stdio::null());
+    crate::pty::drop_appimage_vars(|var| {
+        cmd.env_remove(var);
+    });
+    match cmd.output() {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stderr);
+            let why = text.lines().last().unwrap_or("bwrap failed");
+            Err(format!("WebKit's sandbox cannot start: {why}"))
+        }
+        Err(e) => Err(format!("WebKit's sandbox cannot start: {e}")),
+    }
+}
+
+/// What a page does not need and could misuse is off.
+fn settings() -> Settings {
+    let s = Settings::new();
+    s.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+    s.set_enable_webgl(false);
+    s.set_enable_webrtc(false);
+    s.set_enable_media_stream(false);
+    s.set_enable_encrypted_media(false);
+    s.set_enable_developer_extras(false);
+    s.set_enable_html5_local_storage(false);
+    s.set_enable_html5_database(false);
+    s.set_enable_offline_web_application_cache(false);
+    s.set_enable_page_cache(false);
+    s.set_enable_hyperlink_auditing(false);
+    s.set_enable_dns_prefetching(false);
+    s.set_javascript_can_access_clipboard(false);
+    s.set_javascript_can_open_windows_automatically(false);
+    s.set_allow_file_access_from_file_urls(false);
+    s.set_allow_universal_access_from_file_urls(false);
+    s.set_allow_top_navigation_to_data_urls(false);
+    s.set_allow_modal_dialogs(false);
+    s.set_enable_fullscreen(false);
+    s.set_enable_back_forward_navigation_gestures(false);
+    // A page has no way to tell anyone anything. For the isolation proof a
+    // debug build can be asked to print the page's console to the helper's
+    // stdout; a release build never does.
+    s.set_enable_write_console_messages_to_stdout(
+        cfg!(debug_assertions) && std::env::var_os("KANSEI_PAGE_CONSOLE").is_some(),
+    );
+    s
+}
+
+/// A context that shares nothing with another one and keeps nothing on disk.
+fn context() -> WebContext {
+    let mut memory = MemoryPressureSettings::new();
+    memory.set_memory_limit(MEMORY_LIMIT);
+    memory.set_kill_threshold(1.0);
+    memory.set_poll_interval(1.0);
+    // For the network process; the builder below is for the page's.
+    WebsiteDataManager::set_memory_pressure_settings(&mut memory);
+    let data = WebsiteDataManager::new_ephemeral();
+    let mut proxy = NetworkProxySettings::new(Some(NO_PROXY), &[]);
+    data.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
+    data.set_persistent_credential_storage_enabled(false);
+    let context = WebContext::builder()
+        .website_data_manager(&data)
+        .memory_pressure_settings(&memory)
+        .build();
+    // Before the first view, or WebKit refuses.
+    context.set_sandbox_enabled(true);
+    context.connect_download_started(|_, download| download.cancel());
+    context
+}
+
+/// Everything a page can ask of its window gets a no.
+fn refuse_all(view: &WebView) {
+    let (opened, answered) = (Cell::new(false), Cell::new(false));
+    view.connect_decide_policy(move |_, decision, kind| {
+        let allowed = match kind {
+            // The first one is the `load_bytes` below; nothing of the page has
+            // run before it.
+            PolicyDecisionType::NavigationAction => !opened.replace(true),
+            PolicyDecisionType::Response => {
+                let main = decision
+                    .downcast_ref::<ResponsePolicyDecision>()
+                    .is_some_and(|d| d.is_main_frame_main_resource());
+                main && !answered.replace(true)
+            }
+            _ => false,
+        };
+        if allowed {
+            decision.use_();
+        } else {
+            decision.ignore();
+        }
+        true
+    });
+    view.connect_create(|_, _| None);
+    view.connect_permission_request(|_, request| {
+        request.deny();
+        true
+    });
+    view.connect_context_menu(|_, _, _, _| true);
+    view.connect_print(|_, _| true);
+    view.connect_run_file_chooser(|_, request| {
+        request.cancel();
+        true
+    });
+    view.connect_run_color_chooser(|_, request| {
+        request.cancel();
+        true
+    });
+    view.connect_script_dialog(|_, _| true);
+    view.connect_show_notification(|_, _| true);
+    view.connect_enter_fullscreen(|_| true);
+    view.connect_authenticate(|_, request| {
+        request.cancel();
+        true
+    });
+    // No file or text can be dropped into the page.
+    view.drag_dest_unset();
+}
+
+/// The bar above a page that does not answer, hidden until then.
+fn unresponsive_bar(view: &WebView) -> gtk::Box {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    bar.set_margin(8);
+    bar.pack_start(&gtk::Label::new(Some(NOT_RESPONDING)), false, false, 0);
+    let stop = gtk::Button::with_label("Stop page");
+    bar.pack_end(&stop, false, false, 0);
+    bar.show_all();
+    bar.hide();
+    bar.set_no_show_all(true);
+    stop.connect_clicked({
+        let view = view.clone();
+        move |_| view.terminate_web_process()
+    });
+    view.connect_is_web_process_responsive_notify({
+        let bar = bar.clone();
+        move |view| bar.set_visible(!view.is_web_process_responsive())
+    });
+    bar
+}
+
+/// End with Kansei: it holds the other end of stdin, which closes when it wants
+/// this window gone and when it is gone itself.
+fn quit_with_stdin() -> io::Result<()> {
+    thread::Builder::new()
+        .name("page-stdin".into())
+        .spawn(|| {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            // Runs in the main loop, also when that has not started yet.
+            glib::idle_add_once(gtk::main_quit);
+            thread::sleep(Duration::from_secs(3));
+            // The main loop hangs, and maybe nobody is left to kill this.
+            // SAFETY: ends the process without running anything of it.
+            unsafe { libc::_exit(0) };
+        })
+        .map(|_| ())
+}
+
+/// Show the page until its window is closed or stdin ends.
+fn show(html: &[u8], title: &str) -> Result<(), Failure> {
+    let no_view = |why: String| (NO_VIEW, why);
+    // The window's class on Wayland, and on X11.
+    glib::set_prgname(Some("kansei-page"));
+    gtk::init().map_err(|e| no_view(format!("could not open a window: {e}")))?;
+    gtk::gdk::set_program_class("kansei-page");
+
+    let context = context();
+    if !context.is_sandbox_enabled() {
+        return Err(no_view("WebKit's sandbox is not on".into()));
+    }
+    let view = WebView::builder()
+        .web_context(&context)
+        .user_content_manager(&UserContentManager::new())
+        .settings(&settings())
+        .default_content_security_policy(CSP)
+        .build();
+    if view.default_content_security_policy().as_deref() != Some(CSP) {
+        return Err(no_view("the page's policy was not taken".into()));
+    }
+    refuse_all(&view);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let bar = unresponsive_bar(&view);
+    content.pack_start(&bar, false, false, 0);
+    content.pack_start(&view, true, true, 0);
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title(&format!("{title} - page"));
+    window.set_default_size(900, 700);
+    window.add(&content);
+    window.connect_delete_event(|_, _| {
+        gtk::main_quit();
+        glib::Propagation::Stop
+    });
+
+    let loaded = Rc::new(Cell::new(false));
+    view.connect_load_changed({
+        let loaded = loaded.clone();
+        move |_, event| {
+            if event == LoadEvent::Committed {
+                loaded.set(true);
+            }
+        }
+    });
+    let never_started = Rc::new(Cell::new(false));
+    view.connect_web_process_terminated({
+        let never_started = never_started.clone();
+        move |view, why| {
+            if !loaded.get() && why == WebProcessTerminationReason::Crashed {
+                never_started.set(true);
+                gtk::main_quit();
+                return;
+            }
+            let text = match why {
+                WebProcessTerminationReason::ExceededMemoryLimit => OUT_OF_MEMORY,
+                _ => STOPPED,
+            };
+            // Nothing loads the page again.
+            bar.hide();
+            content.remove(view);
+            let label = gtk::Label::new(Some(text));
+            content.pack_start(&label, true, true, 0);
+            label.show();
+        }
+    });
+
+    quit_with_stdin().map_err(|e| no_view(format!("could not watch stdin: {e}")))?;
+    view.load_bytes(
+        &glib::Bytes::from(html),
+        Some("text/html"),
+        Some("utf-8"),
+        None,
+    );
+    window.show_all();
+    gtk::main();
+    view.terminate_web_process();
+    if never_started.get() {
+        return Err(no_view("WebKit's page process did not start".into()));
+    }
+    Ok(())
+}
+
+fn page_view(args: &[OsString]) -> Result<(), Failure> {
+    let (file, title) = parse(args).ok_or((
+        BAD_INPUT,
+        "usage: kansei page-view <absolute path> --title <text>".to_owned(),
+    ))?;
+    let html = super::store::page_html(&file)
+        .map_err(|e| (BAD_INPUT, format!("could not read the page: {e}")))?;
+    isolate().map_err(|e| {
+        (
+            NOT_ISOLATED,
+            format!("it could not be cut off from the network: {e}"),
+        )
+    })?;
+    for var in UNSAFE_ENV {
+        // SAFETY: no thread has been started yet.
+        unsafe { std::env::remove_var(var) };
+    }
+    crate::nvidia_workarounds();
+    check_sandbox().map_err(|e| (NO_VIEW, e))?;
+    show(&html, &title)
+}
+
+/// Run `kansei page-view` with the arguments after it; returns the exit code.
+/// Must be called before the process starts a thread.
+pub fn run(args: &[OsString]) -> i32 {
+    match page_view(args) {
+        Ok(()) => 0,
+        Err((code, why)) => {
+            let _ = writeln!(io::stderr(), "kansei: {}", why.replace(['\n', '\r'], " "));
+            code
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(Into::into).collect()
+    }
+
+    #[test]
+    fn takes_a_file_and_a_title() {
+        for title in ["T", "", "--title", "a\nb $HOME"] {
+            assert_eq!(
+                parse(&os(&["/a/asset", "--title", title])),
+                Some(("/a/asset".into(), title.into()))
+            );
+        }
+        for bad in [
+            &[][..],
+            &["/a"],
+            &["/a", "--title"],
+            &["a", "--title", "T"],
+            &["--title", "T", "/a"],
+            &["/a", "--name", "T"],
+            &["/a", "--title", "T", "x"],
+        ] {
+            assert_eq!(parse(&os(bad)), None, "{bad:?}");
+        }
+    }
+
+    /// Both end before anything is isolated or opened.
+    #[test]
+    fn bad_input_ends_with_its_code() {
+        assert_eq!(run(&[]), BAD_INPUT);
+        let tmp = tempfile::tempdir().unwrap();
+        let asset = tmp.path().join("asset");
+        let go = || run(&os(&[asset.to_str().unwrap(), "--title", "T"]));
+        assert_eq!(go(), BAD_INPUT);
+        let f = std::fs::File::create(&asset).unwrap();
+        f.set_len(super::super::store::Kind::Page.cap() + 1)
+            .unwrap();
+        assert_eq!(go(), BAD_INPUT);
+    }
+
+    #[test]
+    fn an_id_maps_to_itself() {
+        assert_eq!(id_map(1000), "1000 1000 1\n");
+    }
+
+    #[test]
+    fn the_policy_is_the_one_of_the_contract() {
+        assert_eq!(
+            CSP,
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'"
+        );
+    }
+}

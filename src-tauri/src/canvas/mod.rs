@@ -7,7 +7,9 @@
 //! which find their canvas in `$KANSEI_CANVAS`; they share nothing with the app
 //! but the directory, so they work when it is not running. Claude tabs learn of
 //! the last two from the files of [`wiring`]. The app notices new cards by polling ([`poll`]) and hands their
-//! content to the webview over the `kcanvas` URI scheme ([`protocol`]).
+//! content to the webview over the `kcanvas` URI scheme ([`protocol`]). A page is
+//! never drawn there: it gets a process with a window of its own ([`pages`] starts
+//! it, [`page_view`] is what runs in it).
 //!
 //! This module holds the paths and id rules, `setup`, `gc` and the commands.
 
@@ -17,6 +19,9 @@ mod clipboard;
 pub mod hook;
 mod image;
 pub mod mcp;
+#[cfg(target_os = "linux")]
+pub mod page_view;
+pub mod pages;
 pub mod poll;
 pub mod protocol;
 mod store;
@@ -32,7 +37,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::files::{app_data_dir, blocking};
 use store::CanvasCard;
@@ -122,13 +127,9 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// started with. Called at every start; a failure is logged and the app goes
 /// on without a canvas. `hooks` is None when the hook events are not set up.
 pub fn setup(hooks: Option<&crate::hook_events::Paths>) {
-    let exe = std::env::current_exe().map(|exe| {
-        let var = |name| std::env::var_os(name).map(PathBuf::from);
-        program(exe, var("APPDIR"), var("APPIMAGE"))
-    });
     let res = root().and_then(|root| {
         setup_in(&root)
-            .and_then(|()| wire(&root, exe, hooks))
+            .and_then(|()| wire(&root, own_program(), hooks))
             .map_err(|e| e.to_string())
     });
     if let Err(e) = res {
@@ -153,7 +154,17 @@ fn wire(
         })
 }
 
-/// The program a tab runs for `canvas-mcp` and `canvas-hook`: `exe`, the
+/// [`program`] for this process.
+fn own_program() -> io::Result<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    Ok(program(
+        std::env::current_exe()?,
+        var("APPDIR"),
+        var("APPIMAGE"),
+    ))
+}
+
+/// The program to start for `canvas-mcp`, `canvas-hook` and `page-view`: `exe`, the
 /// running one. Inside an AppImage that is a path in the temporary mount, which
 /// is gone when the app quits and cannot find its bundled libraries from a tab;
 /// the AppImage file itself passes its arguments on, so that is used instead.
@@ -277,6 +288,16 @@ fn emit_changed(app: &AppHandle, canvas_id: &str) {
     let _ = app.emit("canvas:changed", ChangedEvent { canvas_id });
 }
 
+/// Close the page windows whose card is gone, whoever removed it: a command, or
+/// another process that made room for a new card.
+fn end_orphaned_pages(app: &AppHandle) {
+    let Ok(root) = root() else { return };
+    app.state::<pages::Pages>().end_where(|canvas, card| {
+        let dir = root.join(canvas).join("cards").join(card);
+        matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    });
+}
+
 /// Log a problem with a path the first time it is seen: the list is read again
 /// on every change.
 fn note_once(path: &Path, what: &str, why: &str) {
@@ -288,13 +309,17 @@ fn note_once(path: &Path, what: &str, why: &str) {
 }
 
 /// The canvases of the open tabs, for the poll thread. Changes after this
-/// returns are reported; what is already there is not.
+/// returns are reported; what is already there is not. The page windows of a
+/// tab that is not among them any more are closed.
 #[tauri::command]
 pub async fn canvas_watch(
     state: State<'_, poll::CanvasState>,
+    pages: State<'_, pages::Pages>,
     ids: Vec<String>,
 ) -> Result<(), String> {
-    state.watch(&root()?, &ids)
+    state.watch(&root()?, &ids)?;
+    pages.end_where(|canvas, _| !ids.iter().any(|id| id == canvas));
+    Ok(())
 }
 
 #[tauri::command]
@@ -322,6 +347,7 @@ pub async fn canvas_delete(
 ) -> Result<(), String> {
     blocking(move || {
         store::delete(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
+        end_orphaned_pages(&app);
         emit_changed(&app, &canvas_id);
         Ok(())
     })
@@ -333,6 +359,7 @@ pub async fn canvas_clear(app: AppHandle, canvas_id: String) -> Result<(), Strin
     blocking(move || {
         let res = store::clear(&canvas_dir(&root()?, &canvas_id)?);
         // Some cards may be gone even when one could not be removed.
+        end_orphaned_pages(&app);
         emit_changed(&app, &canvas_id);
         res
     })
@@ -340,9 +367,10 @@ pub async fn canvas_clear(app: AppHandle, canvas_id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn canvas_gc(keep: Vec<String>) -> Result<(), String> {
+pub async fn canvas_gc(app: AppHandle, keep: Vec<String>) -> Result<(), String> {
     blocking(move || {
         let swept = gc(&root()?, &keep.into_iter().collect(), SystemTime::now());
+        end_orphaned_pages(&app);
         if swept.removed > 0 {
             crate::watchdog::note(&format!(
                 "canvas: gc removed {} old canvases",
@@ -384,6 +412,28 @@ pub async fn canvas_copy_png(
 #[tauri::command]
 pub async fn canvas_path(canvas_id: String, card_id: String) -> Result<String, String> {
     blocking(move || store::path(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
+}
+
+/// Show a page card in a window of its own. Resolves when its process has been
+/// started; `canvas:page` says when it ended, also when it could not open.
+#[tauri::command]
+pub async fn canvas_open_page(
+    app: AppHandle,
+    canvas_id: String,
+    card_id: String,
+) -> Result<(), String> {
+    blocking(move || pages::open(&app, &root()?, &canvas_id, &card_id)).await
+}
+
+/// Close the window of a page card; one that is not open is fine.
+#[tauri::command]
+pub async fn canvas_close_page(
+    pages: State<'_, pages::Pages>,
+    canvas_id: String,
+    card_id: String,
+) -> Result<(), String> {
+    pages.end_where(|canvas, card| canvas == canvas_id && card == card_id);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -42,7 +42,13 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tempfile = "3.27.0"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
+
+# The window of a page card (`kansei page-view`). The same copies tauri brings.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
