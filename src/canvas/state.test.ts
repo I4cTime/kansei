@@ -15,6 +15,7 @@ vi.mock("../lib/ipc", () => ({
     },
     list: async (id: string) => (ipc.list ? ipc.list(id) : [...(rust.cards[id] ?? [])]),
     copyImage: async () => void (ipc.copy ? await ipc.copy() : rust.copied.push("image")),
+    copyPng: async (_id: string, card: string, png: string) => void rust.copied.push(`${card}: ${png}`),
     text: async () => (ipc.copy ? ipc.copy() : "<svg/>"),
     path: async () => (ipc.copy ? ipc.copy() : "/p/shot.png"),
     remove: async (id: string, card: string) => void (rust.cards[id] = rust.cards[id].filter((c) => (c as CanvasCard).id !== card)),
@@ -23,6 +24,7 @@ vi.mock("../lib/ipc", () => ({
     onChanged: async (cb: (id: string) => void) => ((rust.changed = cb), () => {}),
   },
 }));
+vi.mock("./chart/export", async (original) => ({ ...(await original<object>()), svgToPngBase64: async (svg: string) => `png of ${svg}` }));
 vi.mock("../app/terminals", () => ({ focusTerminal: (key: string) => rust.focused.push(key) }));
 
 const { store } = await import("../app/store");
@@ -289,8 +291,43 @@ describe("copyCard", () => {
 
   it("does nothing for an action the card does not offer", async () => {
     expect(await s.copyCard(card("image/png"), "c-a", "source")).toBe(false);
-    expect(await s.copyCard(card("", "chart"), "c-a")).toBe(false);
+    expect(await s.copyCard(card("", "document"), "c-a")).toBe(false);
+    expect(await s.copyCard(card("image/png"), "c-a", "png")).toBe(false);
     expect([rust.copied, toasts()]).toEqual([[], []]);
+  });
+});
+
+describe("chart cards", () => {
+  const card = { id: "1", kind: "chart", mime: "application/json", origin: null } as CanvasCard;
+  const spec = { type: "bar", series: [{ name: "n", data: [["a", 1], ["b", null]] }] };
+  const draw = (...drawn: string[]) => vi.stubGlobal("document", { querySelector: (q: string) => drawn.find((d) => q.startsWith(`[data-canvas-${d}="1"] `)) ?? null });
+
+  it("reads the spec, and says why one cannot be used", async () => {
+    ipc.copy = async () => JSON.stringify(spec);
+    expect(await s.loadChart("c-a", "1")).toEqual({ ok: true, spec });
+    ipc.copy = async () => '{"type":"bar"}';
+    expect(await s.loadChart("c-a", "1")).toEqual({ ok: false, error: "series must be an array" });
+  });
+
+  it("copies the data and the spec", async () => {
+    ipc.copy = async () => JSON.stringify(spec);
+    expect(await s.copyCard(card, "c-a", "csv")).toBe(true);
+    expect(await s.copyCard(card, "c-a", "json")).toBe(true);
+    expect(rust.copied).toEqual(["x,n\r\na,1\r\nb,\r\n", JSON.stringify(spec, null, 2)]);
+    ipc.copy = async () => "{";
+    expect(await s.copyCard(card, "c-a", "csv")).toBe(false);
+    expect(toasts()).toEqual(["info: Copied", "info: Copied", "error: This chart could not be read: the file is not valid JSON"]);
+  });
+
+  it("copies the drawing on screen: the expanded one first", async () => {
+    draw("card", "expanded");
+    expect(await s.copyCard(card, "c-a")).toBe(true);
+    draw("card");
+    expect(await s.copyCard(card, "c-a", "png")).toBe(true);
+    expect(rust.copied).toEqual(["1: png of expanded", "1: png of card"]);
+    draw();
+    expect(await s.copyCard(card, "c-a", "png")).toBe(false);
+    expect(toasts()[2]).toBe("error: The chart is not drawn, so there is no image to copy");
   });
 });
 

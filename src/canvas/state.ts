@@ -14,6 +14,8 @@ import { store, toastError, toastInfo } from "../app/store";
 import { streaks } from "../app/streaks";
 import { activeTabAtom, tabsAtom, updateTab } from "../app/tabState";
 import { focusTerminal } from "../app/terminals";
+import { chartToCsv, chartToJson, svgToPngBase64 } from "./chart/export";
+import { parseChartText, type ChartSpec, type ParseResult } from "./chart/spec";
 import { arrivedIds, copyActions, nextUnseen, readErrorText, roomToAutoOpen, sortCards, type CanvasCard, type CopyAction } from "./model";
 
 /** Cards per canvas id, newest first; a canvas not read yet has no entry. */
@@ -277,11 +279,34 @@ export function requestClear() {
   if (openCanvas()) store.set(clearConfirmAtom, id);
 }
 
+/** A chart card's spec, read and validated; rejects when the card cannot be read. */
+export async function loadChart(canvasId: string, cardId: string): Promise<ParseResult> {
+  return parseChartText(await canvas.text(canvasId, cardId));
+}
+
+async function chartSpec(canvasId: string, cardId: string): Promise<ChartSpec> {
+  const r = await loadChart(canvasId, cardId);
+  if (!r.ok) throw new Error(`This chart could not be read: ${r.error}`);
+  return r.spec;
+}
+
+/** The chart as drawn now: the expanded one when there is one, else the one in the list. */
+async function copyChartPng(canvasId: string, cardId: string): Promise<void> {
+  const svg =
+    document.querySelector<SVGSVGElement>(`[data-canvas-expanded="${cardId}"] svg[data-chart]`) ??
+    document.querySelector<SVGSVGElement>(`[data-canvas-card="${cardId}"] svg[data-chart]`);
+  if (!svg) throw new Error("The chart is not drawn, so there is no image to copy");
+  await canvas.copyPng(canvasId, cardId, await svgToPngBase64(svg));
+}
+
 /** Run a copy action of a card (its first one by default) and say so. False, with a toast, when it failed. */
 export async function copyCard(card: CanvasCard, canvasId: string, action: CopyAction["id"] | undefined = copyActions(card)[0]?.id): Promise<boolean> {
   if (!action || !copyActions(card).some((a) => a.id === action)) return false;
   try {
     if (action === "image") await canvas.copyImage(canvasId, card.id);
+    else if (action === "png") await copyChartPng(canvasId, card.id);
+    else if (action === "csv") await navigator.clipboard.writeText(chartToCsv(await chartSpec(canvasId, card.id)));
+    else if (action === "json") await navigator.clipboard.writeText(chartToJson(await chartSpec(canvasId, card.id)));
     else if (action === "source") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
     else await navigator.clipboard.writeText(await canvas.path(canvasId, card.id));
     toastInfo("Copied");

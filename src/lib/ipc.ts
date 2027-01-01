@@ -645,6 +645,8 @@ export const canvas = {
   gc: (keep: string[]) => invoke<null>("canvas_gc", { keep }),
   /** Put the stored image on the clipboard under its own MIME type. */
   copyImage: (canvasId: string, cardId: string) => invoke<null>("canvas_copy_image", { canvasId, cardId }),
+  /** Put a chart card's drawing (base64 PNG, no data URL prefix) on the clipboard. */
+  copyPng: (canvasId: string, cardId: string, pngBase64: string) => invoke<null>("canvas_copy_png", { canvasId, cardId, pngBase64 }),
   /** The card's content URL on the kcanvas protocol. */
   url: (canvasId: string, cardId: string, name?: "asset" | "media") => cardUrl(convertFileSrc("", "kcanvas"), canvasId, cardId, name),
   onChanged: (cb: (canvasId: string) => void): Promise<UnlistenFn> => listen<{ canvasId: string }>("canvas:changed", (ev) => cb(ev.payload.canvasId)),

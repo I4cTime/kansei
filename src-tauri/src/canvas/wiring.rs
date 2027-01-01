@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(
             read("settings.json"),
             json!({
-                "permissions": { "allow": ["mcp__kansei_canvas__image"] },
+                "permissions": { "allow": ["mcp__kansei_canvas__image", "mcp__kansei_canvas__chart"] },
                 "hooks": { "PostToolUse": [canvas_group("/opt/kansei")] },
             })
         );
@@ -154,7 +154,7 @@ mod tests {
         let events = hook_events::settings(&hooks.script);
         assert_eq!(
             merged["permissions"],
-            json!({ "allow": ["mcp__kansei_canvas__image"] })
+            json!({ "allow": ["mcp__kansei_canvas__image", "mcp__kansei_canvas__chart"] })
         );
         let post = merged["hooks"]["PostToolUse"].as_array_mut().unwrap();
         assert_eq!(post.pop(), Some(canvas_group("/opt/kansei")));
@@ -181,7 +181,11 @@ mod tests {
         let allow = add_canvas(json!({ "permissions": { "allow": ["Read"] } }), "/k");
         assert_eq!(
             allow["permissions"]["allow"],
-            json!(["Read", "mcp__kansei_canvas__image"])
+            json!([
+                "Read",
+                "mcp__kansei_canvas__image",
+                "mcp__kansei_canvas__chart"
+            ])
         );
     }
 

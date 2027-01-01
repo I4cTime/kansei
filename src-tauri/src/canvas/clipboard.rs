@@ -10,7 +10,28 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The largest picture taken from the webview.
+const MAX_PNG: usize = 16 * 1024 * 1024;
+
+/// The bytes of a picture the webview sends as base64.
+pub fn decode_png(base64: &str) -> Result<Vec<u8>, String> {
+    let too_big = || "could not read the image: over the 16 MiB limit".to_owned();
+    // Before anything is allocated for it.
+    if base64.len() > MAX_PNG.div_ceil(3) * 4 {
+        return Err(too_big());
+    }
+    let png = B64
+        .decode(base64)
+        .map_err(|e| format!("could not read the image: not valid base64: {e}"))?;
+    if png.len() > MAX_PNG {
+        return Err(too_big());
+    }
+    Ok(png)
+}
 
 /// The program and its arguments, or None when neither tool can be used.
 fn argv(
@@ -83,6 +104,29 @@ fn run(program: &Path, args: &[String], file: File, timeout: Duration) -> Result
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn decodes_a_picture_within_the_limit() {
+        assert_eq!(decode_png("iVBORw==").unwrap(), b"\x89PNG");
+        for bad in [
+            "iVBORw",
+            "iVBO Rw==",
+            "data:image/png;base64,iVBORw==",
+            "\u{e9}",
+        ] {
+            let e = decode_png(bad).unwrap_err();
+            assert!(e.starts_with("could not read the image: not valid base64: "));
+        }
+        let limit = decode_png(&B64.encode(vec![0; MAX_PNG])).unwrap();
+        assert_eq!(limit.len(), MAX_PNG);
+        // One byte over has the same length in base64; then one that has not.
+        for over in [1, 3] {
+            assert_eq!(
+                decode_png(&B64.encode(vec![0; MAX_PNG + over])).unwrap_err(),
+                "could not read the image: over the 16 MiB limit"
+            );
+        }
+    }
 
     #[test]
     fn picks_wl_copy_on_wayland_then_xclip() {

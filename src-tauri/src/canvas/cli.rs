@@ -138,7 +138,7 @@ pub fn run(args: &[OsString]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::store::tests::PNG;
+    use super::super::store::tests::{CHART, PNG};
     use super::*;
     use std::fs;
 
@@ -185,6 +185,7 @@ mod tests {
         assert_eq!(ok(&["--title", "--kind", "a.png"]).1, Some("--kind".into()));
         // stdin, and a file called "-".
         assert_eq!(ok(&["--kind", "image", "-"]).2, None);
+        assert_eq!(ok(&["--kind", "chart", "-"]), (Kind::Chart, None, None));
         assert_eq!(ok(&["--kind", "image", "--", "-"]).2, Some("-".into()));
     }
 
@@ -238,5 +239,21 @@ mod tests {
         assert_eq!(go(&png, Some(tmp.path().into())).0, 2);
         assert_eq!(show(&[], Ok(root.clone()), env()).0, 2);
         assert_eq!(store::list(&canvas).unwrap().0.len(), 1);
+
+        let json = tmp.path().join("a.json");
+        fs::write(&json, CHART).unwrap();
+        let (code, id) = go(&json, env());
+        assert_eq!(code, 0);
+        let (card, _) = store::get(&canvas, &id).unwrap();
+        assert_eq!((card.kind, card.title.as_str()), (Kind::Chart, "a.json"));
+        fs::write(&json, r#"{"type":"donut"}"#).unwrap();
+        assert_eq!(
+            go(&json, env()),
+            (
+                1,
+                "type must be one of line, area, bar, scatter, pie".into()
+            )
+        );
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 2);
     }
 }
