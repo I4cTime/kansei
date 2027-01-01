@@ -34,7 +34,9 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
 }
 
 const H = "mt-4 mb-1.5 font-semibold text-fg first:mt-0";
-const CELL = "border border-border px-2 py-1 align-top";
+// A cell is as wide as its text and the table scrolls, so a date or a version stays
+// whole; text longer than the maximum wraps between words.
+const CELL = "max-w-[320px] border border-border px-2 py-1 align-top [overflow-wrap:break-word]";
 
 const components: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
@@ -63,10 +65,9 @@ const components: Components = {
     </pre>
   ),
   code: ({ children }) => <code className="rounded-sm bg-bg-sunken px-1 py-px font-mono text-[0.92em] text-fg">{children}</code>,
-  // Cells break between words only, so a wide table scrolls instead of being squeezed.
   table: ({ children }) => (
     <div data-canvas-doc-table className="my-2 max-w-full overflow-x-auto">
-      <table className="border-collapse text-xs [overflow-wrap:normal]">{children}</table>
+      <table className="w-max border-collapse text-xs">{children}</table>
     </div>
   ),
   th: ({ children, style }) => (

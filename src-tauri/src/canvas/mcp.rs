@@ -24,7 +24,7 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "The user has a canvas pane next to this terminal. Use these tools to \
     show what a terminal cannot draw. Prefer a card over describing a picture in words.";
 const NO_CANVAS: &str = "This session is not running inside a Kansei tab, so there is no canvas";
-/// The longest message taken: a page of 4 MiB, escaped as JSON, fits.
+/// The longest message taken: a document of 2 MiB, escaped as JSON, fits.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// The most messages in one batch.
 const MAX_BATCH: usize = 64;
@@ -33,6 +33,10 @@ const MAX_ID: usize = 256;
 /// Says nothing about the file, not even whether it exists.
 const OUTSIDE: &str = "This tool only shows files inside the session's folder or the temp folder. \
     For any other file, ask the user to run: kansei show <path>";
+/// A project has more text in it than what it is meant to show, such as `.env`.
+const NOT_A_DOCUMENT: &str = "The document tool only shows .md, .markdown and .txt files, and none \
+    that is hidden or in a hidden folder (a name that starts with a dot), after links are \
+    followed. For any other file, ask the user to run: kansei show --kind document <path>";
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -43,10 +47,11 @@ const INVALID_PARAMS: i32 = -32602;
 // Tools
 // ---------------------------------------------------------------------------
 
-/// The tool of a card kind: its description and its arguments without `title`,
-/// which every tool has. Written for the model that reads them.
-fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
-    match kind {
+/// The tool of a card kind: its description, its arguments without `title`,
+/// which every tool has, and the required ones. Written for the model that
+/// reads them.
+fn tool(kind: Kind) -> Option<(&'static str, Value, &'static [&'static str])> {
+    Some(match kind {
         Kind::Image => (
             "Show an image file in the canvas pane next to the terminal: a screenshot, a diagram, \
              a rendered plot, a design. The file is copied, so it may be changed or deleted \
@@ -142,32 +147,13 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
                 "markdown": { "type": "string", "description": "The markdown text" },
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of a markdown file, instead of markdown; it has to be inside the session's folder or the temp folder",
+                    "description": "Absolute path of a .md, .markdown or .txt file, instead of markdown; it has to be inside the session's folder or the temp folder and not in a hidden folder",
                 },
             }),
             &[],
         ),
-        Kind::Page => (
-            "Show an HTML page in the canvas pane next to the terminal: a layout mock-up, a visual \
-             explanation, an interactive demo. Use chart or image instead when one of those fits. \
-             The page must be self-contained, because it has no network at all: inline every \
-             style, script, font and image; no CDN scripts, no web fonts, no remote images and no \
-             fetch. Prefer no script, plain inline SVG (shapes, paths, text, groups) and images as \
-             base64 data: URLs (PNG, JPEG, GIF, WebP or AVIF of ordinary size): such a page shows \
-             at once. One with scripts, on... attributes, frames, forms, link, base or meta \
-             http-equiv tags, other data: URLs (SVG images, fonts), or SVG features such as use, \
-             filter, pattern, mask or marker waits for the user to press \"Run page\". Give either \
-             html or path, not both. Limit: 4 MiB. The user can see the page, use it and copy its \
-             source; nothing comes back to you.",
-            json!({
-                "html": { "type": "string", "description": "The complete HTML document" },
-                "path": {
-                    "type": "string",
-                    "description": "Absolute path of a self-contained HTML file, instead of html; it has to be inside the session's folder or the temp folder",
-                },
-            }),
-            &[],
-        ),
+        // Not a tool.
+        Kind::Page => return None,
         Kind::Media => (
             "Play an audio or video file in the canvas pane next to the terminal. The file is not \
              copied, so it has to stay where it is. Types: mp3, wav, ogg, oga, opus, flac, m4a, \
@@ -181,33 +167,33 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             }),
             &["path"],
         ),
-    }
+    })
 }
 
 /// The argument schema. "Exactly one of" is said in the description and
 /// checked in [`new_card`]: the Claude API takes no `oneOf` at the top level.
-fn input_schema(kind: Kind) -> Value {
-    let (_, mut properties, required) = tool(kind);
+fn input_schema(kind: Kind) -> Option<Value> {
+    let (_, mut properties, required) = tool(kind)?;
     properties["title"] = json!({
         "type": "string",
         "description": "Short title shown above the card, at most 200 characters",
     });
-    json!({
+    Some(json!({
         "type": "object",
         "properties": properties,
         "required": required,
         "additionalProperties": false,
-    })
+    }))
 }
 
 fn tools() -> Vec<Value> {
     store::supported_kinds()
-        .map(|kind| {
-            json!({
+        .filter_map(|kind| {
+            Some(json!({
                 "name": kind.as_str(),
-                "description": tool(kind).0,
-                "inputSchema": input_schema(kind),
-            })
+                "description": tool(kind)?.0,
+                "inputSchema": input_schema(kind)?,
+            }))
         })
         .collect()
 }
@@ -280,6 +266,34 @@ fn file_input(path: String, roots: &[PathBuf]) -> Result<Input, String> {
     }
 }
 
+/// The file the `path` of a document names, by a stricter rule: text is where
+/// secrets are, and the webview shows all of it. It looks at the resolved path,
+/// so a link with a good name does not help. What is above the root is not
+/// asked: a session may well run inside a hidden folder.
+fn document_input(path: String, roots: &[PathBuf]) -> Result<Input, String> {
+    let input = file_input(path, roots)?;
+    let allowed = |real: &Path| {
+        let named = real.extension().is_some_and(|ext| {
+            ["md", "markdown", "txt"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        });
+        named
+            && roots
+                .iter()
+                .filter_map(|root| real.strip_prefix(root).ok())
+                .any(|below| {
+                    !below
+                        .iter()
+                        .any(|part| part.as_encoded_bytes().starts_with(b"."))
+                })
+    };
+    match &input {
+        Input::File(real) if allowed(real) => Ok(input),
+        _ => Err(NOT_A_DOCUMENT.into()),
+    }
+}
+
 /// Turn the arguments of a tool call into a card for the store, which checks
 /// the content.
 fn new_card(
@@ -287,27 +301,25 @@ fn new_card(
     mut args: Map<String, Value>,
     roots: &[PathBuf],
 ) -> Result<NewCard, String> {
-    let schema = input_schema(kind);
+    let schema = input_schema(kind).ok_or_else(|| format!("there is no {} tool", kind.as_str()))?;
     if let Some(name) = args.keys().find(|k| schema["properties"].get(k).is_none()) {
         return Err(format!("unknown argument {name:?}"));
     }
     let title = text_arg(&mut args, "title")?;
-    let mut one_of = |inline: &str| {
-        let text = text_arg(&mut args, inline)?;
-        match (text, text_arg(&mut args, "path")?) {
-            (Some(text), None) => Ok(Input::Inline(Box::new(Cursor::new(text)))),
-            (None, Some(path)) => file_input(path, roots),
-            (Some(_), Some(_)) => Err(format!("give either {inline} or path, not both")),
-            (None, None) => Err(format!("{inline} or path is missing")),
-        }
-    };
     let input = match kind {
-        Kind::Image | Kind::Media => file_input(
+        Kind::Image | Kind::Page | Kind::Media => file_input(
             text_arg(&mut args, "path")?.ok_or("path is missing")?,
             roots,
         )?,
-        Kind::Document => one_of("markdown")?,
-        Kind::Page => one_of("html")?,
+        Kind::Document => {
+            let text = text_arg(&mut args, "markdown")?;
+            match (text, text_arg(&mut args, "path")?) {
+                (Some(text), None) => Input::Inline(Box::new(Cursor::new(text))),
+                (None, Some(path)) => document_input(path, roots)?,
+                (Some(_), Some(_)) => return Err("give either markdown or path, not both".into()),
+                (None, None) => return Err("markdown or path is missing".into()),
+            }
+        }
         Kind::Chart => Input::Inline(Box::new(Cursor::new(Value::Object(args).to_string()))),
     };
     Ok(NewCard {
@@ -758,20 +770,20 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["image", "chart", "document", "page"]);
+        assert_eq!(names, ["image", "chart", "document"]);
         assert_eq!(list[0]["inputSchema"]["required"], json!(["path"]));
         assert_eq!(list[0]["inputSchema"]["additionalProperties"], false);
     }
 
     #[test]
     fn every_kind_has_a_sound_description_and_schema() {
-        for kind in Kind::ALL {
-            let (description, _, required) = tool(kind);
+        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Page) {
+            let (description, _, required) = tool(kind).unwrap();
             assert!(description.ends_with("nothing comes back to you."));
             assert!(!description.contains("  "), "{description}");
             // Claude Code cuts a description at 2048 characters before v2.1.296.
             assert!(description.len() < 2048);
-            let schema = input_schema(kind);
+            let schema = input_schema(kind).unwrap();
             assert_eq!(schema["type"], "object");
             assert_eq!(schema["additionalProperties"], false);
             assert_eq!(schema["properties"]["title"]["type"], "string");
@@ -782,7 +794,7 @@ mod tests {
                 assert!(schema.get(key).is_none());
             }
         }
-        assert!(tool(Kind::Page).0.contains("no CDN scripts"));
+        assert!(tool(Kind::Page).is_none());
     }
 
     #[test]
@@ -853,80 +865,46 @@ mod tests {
     }
 
     #[test]
-    fn shows_documents_and_pages() {
+    fn shows_documents() {
         let tmp = tempfile::tempdir().unwrap();
         let canvas = tmp.path().join("c1");
         let server = server(&canvas);
-        let (md, html) = (tmp.path().join("a.md"), tmp.path().join("a.html"));
+        let md = tmp.path().join("a.md");
         fs::write(&md, "# file").unwrap();
-        fs::write(&html, "<p onclick=x>file").unwrap();
-        for (name, args, title, content, render) in [
+        for (args, title, content) in [
+            (json!({ "markdown": "# a", "title": "T" }), "T", "# a"),
             (
+                json!({ "markdown": "<p>", "path": null }),
                 "document",
-                json!({ "markdown": "# a", "title": "T" }),
-                "T",
-                "# a",
-                None,
+                "<p>",
             ),
-            ("document", json!({ "path": md }), "a.md", "# file", None),
-            (
-                "page",
-                json!({ "html": "<p>a", "path": null }),
-                "page",
-                "<p>a",
-                Some(store::Render::Auto),
-            ),
-            (
-                "page",
-                json!({ "path": html }),
-                "a.html",
-                "<p onclick=x>file",
-                Some(store::Render::Ask),
-            ),
+            (json!({ "path": md }), "a.md", "# file"),
         ] {
-            let (text, failed) = call(&server, name, args);
+            let (text, failed) = call(&server, "document", args);
             assert!(!failed, "{text}");
             let card = store::list(&canvas).unwrap().0.remove(0);
             assert_eq!(text, format!("Shown in the canvas (card {}).", card.id));
-            assert_eq!((card.kind.as_str(), card.title.as_str()), (name, title));
-            assert_eq!(card.render, render);
-            let stored = store::text(&canvas, &card.id).unwrap();
-            assert!(stored.ends_with(content), "{stored}");
+            assert_eq!((card.kind, card.title.as_str()), (Kind::Document, title));
+            assert_eq!(card.render, None);
+            assert_eq!(store::text(&canvas, &card.id).unwrap(), content);
         }
 
-        for (name, args, want) in [
+        for (args, want) in [
             (
-                "document",
                 json!({ "markdown": "a", "path": md }),
                 "give either markdown or path, not both",
             ),
+            (json!({}), "markdown or path is missing"),
+            (json!({ "markdown": null }), "markdown or path is missing"),
+            (json!({ "markdown": 1 }), "markdown must be a string"),
+            (json!({ "html": "a" }), "unknown argument \"html\""),
             (
-                "page",
-                json!({ "html": "a", "path": html }),
-                "give either html or path, not both",
-            ),
-            ("document", json!({}), "markdown or path is missing"),
-            ("page", json!({ "html": null }), "html or path is missing"),
-            ("page", json!({ "html": 1 }), "html must be a string"),
-            (
-                "document",
-                json!({ "html": "a" }),
-                "unknown argument \"html\"",
-            ),
-            (
-                "page",
-                json!({ "html": "a", "render": "auto" }),
-                "unknown argument \"render\"",
-            ),
-            (
-                "document",
                 json!({ "markdown": "a\0" }),
                 "not text: a document has to be UTF-8 without NUL bytes",
             ),
-            ("document", json!({ "path": "/etc/passwd" }), OUTSIDE),
-            ("page", json!({ "path": "/etc/passwd" }), OUTSIDE),
+            (json!({ "path": "/etc/passwd" }), OUTSIDE),
         ] {
-            assert_eq!(call(&server, name, args), (want.to_owned(), true));
+            assert_eq!(call(&server, "document", args), (want.to_owned(), true));
         }
         // Over the cap, and over the line limit of the other tests.
         let server = Server {
@@ -941,7 +919,81 @@ mod tests {
                 true
             )
         );
-        assert_eq!(store::list(&canvas).unwrap().0.len(), 4);
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 3);
+    }
+
+    #[test]
+    fn a_document_path_is_a_visible_text_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The root itself may be in a hidden folder.
+        let root = tmp.path().canonicalize().unwrap().join(".cache/work");
+        for dir in ["docs", ".git", "docs/.private/sub", "a.md"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let secret = "TOP-SECRET";
+        for file in [
+            "a.md/b.txt",
+            "docs/a.md",
+            "docs/b.MarkDown",
+            "docs/c.TXT",
+            "docs/d.e.md",
+            "docs/f.env",
+            "docs/md",
+            "docs/g.md.bak",
+            "docs/h.html",
+            ".env",
+            ".env.md",
+            ".md",
+            ".git/a.md",
+            "docs/.private/sub/a.txt",
+        ] {
+            fs::write(root.join(file), secret).unwrap();
+        }
+        // The name of a link counts for nothing.
+        symlink(root.join(".env"), root.join("docs/env.md")).unwrap();
+        symlink(root.join(".git"), root.join("docs/git")).unwrap();
+        symlink(root.join("docs/a.md"), root.join(".link")).unwrap();
+        let roots = [root.clone()];
+        let open = |path: &str| {
+            let path = root.join(path).to_str().unwrap().to_owned();
+            let args = Map::from_iter([("path".to_owned(), Value::String(path))]);
+            new_card(Kind::Document, args, &roots).map(|card| match card.input {
+                Input::File(p) => p,
+                Input::Inline(_) => unreachable!(),
+            })
+        };
+        for (path, real) in [
+            ("docs/a.md", "docs/a.md"),
+            ("docs/b.MarkDown", "docs/b.MarkDown"),
+            ("docs/c.TXT", "docs/c.TXT"),
+            ("docs/d.e.md", "docs/d.e.md"),
+            ("a.md/b.txt", "a.md/b.txt"),
+            (".git/../docs/a.md", "docs/a.md"),
+            (".link", "docs/a.md"),
+        ] {
+            assert_eq!(open(path), Ok(root.join(real)), "{path}");
+        }
+        for path in [
+            "docs/f.env",
+            "docs/md",
+            "docs/g.md.bak",
+            "docs/h.html",
+            "docs",
+            ".env",
+            ".env.md",
+            ".md",
+            ".git/a.md",
+            "docs/.private/sub/a.txt",
+            "docs/env.md",
+            "docs/git/a.md",
+        ] {
+            assert_eq!(open(path), Err(NOT_A_DOCUMENT.into()), "{path}");
+        }
+
+        // A hidden folder that is a root of its own is allowed.
+        let path = || root.join(".git/a.md").to_str().unwrap().to_owned();
+        assert!(document_input(path(), &roots).is_err());
+        assert!(document_input(path(), &[root.clone(), root.join(".git")]).is_ok());
     }
 
     #[test]
@@ -1084,7 +1136,7 @@ mod tests {
     fn arguments_become_cards_for_every_kind() {
         let tmp = tempfile::tempdir().unwrap();
         let roots = [tmp.path().canonicalize().unwrap()];
-        let file = tmp.path().join("a");
+        let file = tmp.path().join("a.md");
         fs::write(&file, "a").unwrap();
         let make = |kind, args: Value| match args {
             Value::Object(args) => new_card(kind, args, &roots),
@@ -1099,7 +1151,6 @@ mod tests {
             Input::File(p) => panic!("{p:?}"),
         };
         assert_eq!(inline(Kind::Document, json!({ "markdown": "# a" })), "# a");
-        assert_eq!(inline(Kind::Page, json!({ "html": "<p>" })), "<p>");
         // The chart spec is the arguments without the title.
         assert_eq!(
             inline(
@@ -1110,7 +1161,7 @@ mod tests {
         );
         for (kind, args) in [
             (Kind::Document, json!({ "path": file })),
-            (Kind::Page, json!({ "path": file, "html": null })),
+            (Kind::Document, json!({ "path": file, "markdown": null })),
             (Kind::Media, json!({ "path": file })),
         ] {
             let card = make(kind, args).unwrap();
@@ -1119,10 +1170,11 @@ mod tests {
         for (kind, args) in [
             (Kind::Document, json!({})),
             (Kind::Document, json!({ "markdown": "a", "path": file })),
-            (Kind::Page, json!({ "path": "a.html" })),
+            (Kind::Document, json!({ "path": "a.md" })),
+            (Kind::Page, json!({ "html": "<p>" })),
+            (Kind::Page, json!({ "path": file })),
             (Kind::Media, json!({})),
             (Kind::Document, json!({ "path": "/etc/passwd" })),
-            (Kind::Page, json!({ "path": "/etc/passwd" })),
             (Kind::Media, json!({ "path": "/etc/passwd" })),
         ] {
             assert!(make(kind, args).is_err());
@@ -1139,7 +1191,14 @@ mod tests {
                 request("tools/call", json!({ "name": "nope" })),
                 INVALID_PARAMS,
             ),
-            // Known to this file, but not supported yet.
+            // Kinds of the store, but not tools.
+            (
+                request(
+                    "tools/call",
+                    json!({ "name": "page", "arguments": { "html": "<p>" } }),
+                ),
+                INVALID_PARAMS,
+            ),
             (
                 request("tools/call", json!({ "name": "media" })),
                 INVALID_PARAMS,

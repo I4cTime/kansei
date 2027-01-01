@@ -17,7 +17,6 @@ mod clipboard;
 pub mod hook;
 mod image;
 pub mod mcp;
-mod page;
 pub mod poll;
 pub mod protocol;
 mod store;

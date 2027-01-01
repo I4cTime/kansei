@@ -25,7 +25,7 @@ export type CanvasCard = {
   /** Absolute path the content was read from; null for inline content. */
   origin: string | null;
   media: "audio" | "video" | null;
-  /** "ask": an SVG that may be slow or heavy to draw, or a page with active content; shown only after a click. See cardRender. */
+  /** "ask": an SVG that may be slow or heavy to draw; the pane draws it only after a click. See cardRender. */
   render?: "auto" | "ask";
 };
 
@@ -141,27 +141,10 @@ export function isSvg(card: Pick<CanvasCard, "mime">): boolean {
   return card.mime.split(";")[0].trim().toLowerCase() === "image/svg+xml";
 }
 
-/** Whether the pane may draw the card by itself. Without a known value a page and an SVG ask and the others do not. */
-export function cardRender(card: Pick<CanvasCard, "kind" | "mime" | "render">): "auto" | "ask" {
+/** Whether the pane may draw the card by itself. Without a known value an SVG asks and the other types do not. */
+export function cardRender(card: Pick<CanvasCard, "mime" | "render">): "auto" | "ask" {
   if (card.render === "auto" || card.render === "ask") return card.render;
-  return card.kind === "page" || isSvg(card) ? "ask" : "auto";
-}
-
-/**
- * The sandbox of a page's frame, or null while it may not have one: a page
- * Rust found nothing active in gets no scripts, any other only after a click.
- */
-export function pageFrame(card: Pick<CanvasCard, "kind" | "mime" | "render">, approved: boolean): { sandbox: "" | "allow-scripts" } | null {
-  if (cardRender(card) === "auto") return { sandbox: "" };
-  return approved ? { sandbox: "allow-scripts" } : null;
-}
-
-/** Kinds whose body does something by itself: it must exist once only. */
-const LIVE_KINDS: readonly string[] = ["page", "media"];
-
-/** Whether a card's body in the list may be live: a page or media body is not while any card is expanded over the list. */
-export function listBodyLive(expandedId: string | null | undefined, kind: string): boolean {
-  return !expandedId || !LIVE_KINDS.includes(kind);
+  return isSvg(card) ? "ask" : "auto";
 }
 
 /** The footer's first part: "1280 x 720" once loaded; "SVG" for an SVG, whose loaded size is only the browser's default. */
@@ -174,8 +157,8 @@ export type CopyAction = { id: "image" | "source" | "path" | "png" | "csv" | "js
 /**
  * What Copy offers for a card, the main action first. An image: the picture
  * (for an SVG its text) and its path (canvas_path). A chart: the drawing, the
- * data and the spec. A document: its text. A page: its HTML. Nothing for the
- * kinds still to come.
+ * data and the spec. A document: its text. Nothing for the kinds this build
+ * does not draw.
  */
 export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction[] {
   if (card.kind === "chart") {
@@ -186,7 +169,6 @@ export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction
     ];
   }
   if (card.kind === "document") return [{ id: "text", label: "Copy text" }];
-  if (card.kind === "page") return [{ id: "source", label: "Copy source" }];
   if (card.kind !== "image") return [];
   return [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }, { id: "path", label: "Copy path" }];
 }
@@ -203,11 +185,6 @@ export function cardUrl(base: string, canvasId: string, cardId: string, name: "a
 export function chartListHeight(type: string | null, width: number, need = 0): number {
   if (width <= 0) return 0;
   return Math.round(Math.min(CHART_MAX_H, Math.max(CHART_MIN_H, type === "pie" ? need : width * 0.625)));
-}
-
-/** A page's height in the list for a width: 16:10 within the limits. */
-export function pageListHeight(width: number): number {
-  return chartListHeight(null, width);
 }
 
 /** A chart's height when expanded: 4:3 at most, a pie what it needs and square at most, never more than the room there is. */

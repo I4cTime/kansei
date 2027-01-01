@@ -16,6 +16,8 @@ import { activeTabAtom, tabsAtom, updateTab } from "../app/tabState";
 import { focusTerminal } from "../app/terminals";
 import { chartToCsv, chartToJson, svgToPngBase64 } from "./chart/export";
 import { parseChartText, type ChartSpec, type ParseResult } from "./chart/spec";
+import { createDocuments } from "./document/cache";
+import { formatMarkdown } from "./document/format";
 import { arrivedIds, copyActions, nextUnseen, readErrorText, roomToAutoOpen, sortCards, type CanvasCard, type CopyAction } from "./model";
 
 /** Cards per canvas id, newest first; a canvas not read yet has no entry. */
@@ -51,15 +53,19 @@ function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-/** Draw a card that asks first ("Render it", "Run page"), in the list and expanded, until it is deleted or Kansei ends. */
+/** Draw a card that asks first ("Render it"), in the list and expanded, until it is deleted or Kansei ends. */
 export function approveCard(cardId: string) {
   store.set(approvedAtom, { ...store.get(approvedAtom), [cardId]: true });
 }
 
-/** Forget the approvals of the cards of `before` that are not in `now`. */
-function dropApprovals(before: readonly CanvasCard[] | undefined, now: readonly CanvasCard[]) {
+/** Forget the approvals and formatted documents of the cards of `before` that are not in `now`. */
+function forgetCards(before: readonly CanvasCard[] | undefined, now: readonly CanvasCard[]) {
   let map = store.get(approvedAtom);
-  for (const c of before ?? []) if (map[c.id] && !now.some((n) => n.id === c.id)) map = without(map, c.id);
+  for (const c of before ?? []) {
+    if (now.some((n) => n.id === c.id)) continue;
+    map = without(map, c.id);
+    documents.forget(c.id);
+  }
   store.set(approvedAtom, map);
 }
 
@@ -110,7 +116,7 @@ export async function loadCards(id: string): Promise<void> {
   }
 
   const arrived = arrivedIds(store.get(cardsAtom)[id] ?? null, next, f.since);
-  dropApprovals(store.get(cardsAtom)[id], next);
+  forgetCards(store.get(cardsAtom)[id], next);
   store.set(cardsAtom, { ...store.get(cardsAtom), [id]: next });
   const expanded = store.get(expandedAtom)[id];
   if (expanded && !next.some((c) => c.id === expanded)) expandCard(null, id);
@@ -141,7 +147,7 @@ function syncTabs() {
     if (ids.includes(id)) continue;
     followed.delete(id);
     streaks.drop(`canvas:${id}`);
-    dropApprovals(store.get(cardsAtom)[id], []);
+    forgetCards(store.get(cardsAtom)[id], []);
     store.set(cardsAtom, without(store.get(cardsAtom), id));
     store.set(expandedAtom, without(store.get(expandedAtom), id));
     store.set(freshAtom, without(store.get(freshAtom), id));
@@ -287,6 +293,10 @@ export async function loadText(canvasId: string, cardId: string): Promise<{ text
     return { error: e instanceof Error ? e.message : String(e) };
   }
 }
+
+/** The formatted documents of this run, a refusal or a time-out included: none is parsed twice for the same view. */
+const documents = createDocuments(loadText, formatMarkdown);
+export const { get: loadDocument, peek: peekDocument } = documents;
 
 /** A chart card's spec, read and validated; rejects when the card cannot be read. */
 export async function loadChart(canvasId: string, cardId: string): Promise<ParseResult> {

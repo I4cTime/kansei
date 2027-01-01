@@ -107,11 +107,10 @@ mod tests {
     use std::process::Command;
 
     /// Every tool there is, by its exact name.
-    const ALLOWED: [&str; 4] = [
+    const ALLOWED: [&str; 3] = [
         "mcp__kansei_canvas__image",
         "mcp__kansei_canvas__chart",
         "mcp__kansei_canvas__document",
-        "mcp__kansei_canvas__page",
     ];
 
     fn canvas_group(exe: &str) -> Value {
@@ -186,7 +185,7 @@ mod tests {
         let allow = add_canvas(json!({ "permissions": { "allow": ["Read"] } }), "/k");
         assert_eq!(
             allow["permissions"]["allow"],
-            json!(["Read", ALLOWED[0], ALLOWED[1], ALLOWED[2], ALLOWED[3]])
+            json!(["Read", ALLOWED[0], ALLOWED[1], ALLOWED[2]])
         );
     }
 

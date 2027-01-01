@@ -15,8 +15,6 @@ pub const MIMES: [&str; 6] = [
     SVG_MIME,
 ];
 const MEGAPIXELS: u64 = 64;
-/// The most pixels of one image card, and of all the images in a page.
-pub const MAX_PIXELS: u64 = MEGAPIXELS * 1_000_000;
 
 /// A larger SVG is not plain.
 const PLAIN_SVG_BYTES: usize = 1024 * 1024;
@@ -210,29 +208,23 @@ fn avif_size(b: &[u8]) -> Option<Size> {
         .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
 }
 
-/// Width and height as the header states them; None when it cannot be read or
-/// the type has none.
-pub fn pixel_size(mime: &str, b: &[u8]) -> Option<Size> {
-    match mime {
-        "image/png" => png_size(b),
-        "image/jpeg" => jpeg_size(b),
-        "image/gif" => gif_size(b),
-        "image/webp" => webp_size(b),
-        "image/avif" => avif_size(b),
-        _ => None,
-    }
-}
-
 /// Refuse an image that would decode to more than 64 megapixels: a file of a
 /// few KB can. An SVG has no pixels, and an AVIF without an `ispe` box passes;
 /// for the other types an unreadable header means a broken file.
 pub fn check_size(mime: &str, b: &[u8]) -> Result<(), String> {
-    let (w, h) = match pixel_size(mime, b) {
-        Some(size) => size,
-        None if matches!(mime, SVG_MIME | "image/avif") => return Ok(()),
-        None => return Err("could not read the size of the image: the file is damaged".into()),
+    let size = match mime {
+        "image/png" => png_size(b),
+        "image/jpeg" => jpeg_size(b),
+        "image/gif" => gif_size(b),
+        "image/webp" => webp_size(b),
+        "image/avif" => match avif_size(b) {
+            None => return Ok(()),
+            size => size,
+        },
+        _ => return Ok(()),
     };
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+    let (w, h) = size.ok_or("could not read the size of the image: the file is damaged")?;
+    if u64::from(w) * u64::from(h) > MEGAPIXELS * 1_000_000 {
         return Err(format!(
             "image is {w} x {h} pixels; the limit is {MEGAPIXELS} megapixels"
         ));
@@ -254,13 +246,7 @@ pub fn is_plain_svg(b: &[u8]) -> bool {
         return false;
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    without_declaration(text).is_some_and(|s| plain_markup(s, false) && plain_references(s))
-}
-
-/// The same rule for an `<svg>` element of an HTML page, from its start tag to
-/// its end tag. HTML ignores the case of names.
-pub fn is_plain_inline_svg(svg: &str) -> bool {
-    plain_markup(svg, true) && plain_references(svg)
+    without_declaration(text).is_some_and(|s| plain_markup(s) && plain_references(s))
 }
 
 /// The text after a leading `<?xml ... ?>`. None when that names an encoding
@@ -284,7 +270,7 @@ fn without_declaration(text: &str) -> Option<&str> {
 /// Only known elements, no doctype, entity or processing instruction, groups
 /// not nested too deeply, and nothing in a clip path that refers to another
 /// one: each level of those multiplies the work.
-fn plain_markup(s: &str, any_case: bool) -> bool {
+fn plain_markup(s: &str) -> bool {
     let (mut groups, mut clips) = (0usize, 0usize);
     // Up to here a closing tag may be inside a comment or CDATA and close
     // nothing.
@@ -310,12 +296,9 @@ fn plain_markup(s: &str, any_case: bool) -> bool {
             .next()
             .unwrap_or_default();
         let name = name.rsplit(':').next().unwrap_or_default();
-        let Some(name) = PLAIN_ELEMENTS
-            .into_iter()
-            .find(|p| *p == name || any_case && p.eq_ignore_ascii_case(name))
-        else {
+        if !PLAIN_ELEMENTS.contains(&name) {
             return false;
-        };
+        }
         let open = match name {
             "svg" | "g" => &mut groups,
             "clipPath" => &mut clips,
@@ -337,11 +320,10 @@ fn plain_markup(s: &str, any_case: bool) -> bool {
 
 /// No filter, and `url(...)` only as a `#id` of the file itself in `fill`,
 /// `stroke` or `clip-path`. Spellings that could hide either one (a CSS
-/// escape, a character reference for an ASCII character or, in HTML, for the
-/// bracket) are not plain.
+/// escape, a character reference for an ASCII character) are not plain.
 fn plain_references(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
-    if ["filter", "\\", "&lpar"].iter().any(|x| s.contains(x)) {
+    if s.contains("filter") || s.contains('\\') {
         return false;
     }
     let hides_ascii = |(at, _): (usize, &str)| {
@@ -489,14 +471,24 @@ mod tests {
         ]
     }
 
+    fn size(mime: &str, b: &[u8]) -> Option<Size> {
+        match mime {
+            "image/png" => png_size(b),
+            "image/jpeg" => jpeg_size(b),
+            "image/gif" => gif_size(b),
+            "image/webp" => webp_size(b),
+            _ => avif_size(b),
+        }
+    }
+
     #[test]
     fn reads_the_size_of_each_type_and_survives_truncation() {
         for (mime, b, want) in headers() {
             assert_eq!(sniff(&b), Some(mime));
-            assert_eq!(pixel_size(mime, &b), Some(want), "{mime}");
+            assert_eq!(size(mime, &b), Some(want), "{mime}");
             assert_eq!(check_size(mime, &b), Ok(()));
             for len in 0..b.len() {
-                assert_eq!(pixel_size(mime, &b[..len]), None, "{mime} cut to {len}");
+                assert_eq!(size(mime, &b[..len]), None, "{mime} cut to {len}");
                 assert!(check_size(mime, &b[..len]).is_err());
             }
         }

@@ -6,10 +6,10 @@
 import { useState } from "react";
 import { useAtomValue } from "jotai";
 import { ImageOff } from "lucide-react";
+import { Button } from "../../app/ui";
 import { canvas } from "../../lib/ipc";
 import { IMAGE_MAX_SHARE, cardBytes, cardRender, cardTitle, imageLabel, isSvg, type CanvasCard } from "../model";
-import { approvedAtom } from "../state";
-import { AskFirst } from "./AskFirst";
+import { approveCard, approvedAtom } from "../state";
 
 type ImageCardProps = {
   card: CanvasCard;
@@ -28,7 +28,12 @@ export function ImageCard({ card, canvasId, expanded, listHeight, onFocusPane }:
   const label = imageLabel(card, size);
 
   const picture = cardRender(card) === "ask" && !approved ? (
-    <AskFirst cardId={card.id} text="This SVG uses features that can be slow or heavy to draw." button="Render it" onFocusPane={onFocusPane} />
+    <div data-canvas-render-ask className="flex flex-col items-center gap-2 px-3 py-6 text-center text-xs text-fg-muted">
+      This SVG uses features that can be slow or heavy to draw.
+      <Button size="sm" className="border border-border text-fg" onClick={() => (approveCard(card.id), onFocusPane?.())} data-canvas-render>
+        Render it
+      </Button>
+    </div>
   ) : failed ? (
     <div data-canvas-image-error className="flex items-center gap-2 py-6 text-xs text-fg-muted">
       <ImageOff size={14} strokeWidth={1.75} className="shrink-0" />

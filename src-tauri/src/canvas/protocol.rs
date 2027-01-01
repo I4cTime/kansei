@@ -14,13 +14,13 @@ use tauri::http::header::{
 use tauri::http::{HeaderValue, Method, Request, Response, StatusCode};
 use tauri::{Runtime, UriSchemeContext, UriSchemeResponder};
 
-use super::store::{self, Kind, Render};
-use super::{page, valid_canvas_id, valid_card_id};
+use super::store::{self, Kind};
+use super::{valid_canvas_id, valid_card_id};
 
 pub const SCHEME: &str = "kcanvas";
 /// Assets read at a time: each may take 32 MiB of memory.
 const WORKERS: usize = 4;
-/// On every asset that is not a page. An `<img>` ignores it; an SVG opened as
+/// On every asset. An `<img>` ignores it; an SVG opened as
 /// a document runs nothing and loads nothing.
 const ASSET_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
 
@@ -84,22 +84,22 @@ fn respond(root: &Path, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     res
 }
 
-/// The stored file under the card's own type. None when there is none.
+/// The stored image under the card's own type, which is an image type and never
+/// HTML (`read_card` checks). None when there is none, and for every other kind.
 fn asset(canvas: &Path, card: &str) -> Option<Response<Vec<u8>>> {
     let (card, dir) = store::get(canvas, card).ok()?;
-    let csp = match card.kind {
-        Kind::Image => ASSET_CSP,
-        // The card alone decides whether scripts run, not the request.
-        Kind::Page => page::policy(card.render == Some(Render::Auto)),
-        // The pane reads the first two as text (`canvas_text`).
-        Kind::Chart | Kind::Document | Kind::Media => return None,
-    };
+    match card.kind {
+        Kind::Image => {}
+        // The pane reads the first two as text (`canvas_text`). A page would
+        // run in this webview, next to the app's commands.
+        Kind::Chart | Kind::Document | Kind::Page | Kind::Media => return None,
+    }
     let mime = HeaderValue::from_str(&card.mime).ok()?;
     let mut res = Response::new(store::read_asset(&card, &dir).ok()?);
     let h = res.headers_mut();
     h.insert(CONTENT_TYPE, mime);
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    h.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(ASSET_CSP));
     // A card never changes.
     h.insert(
         CACHE_CONTROL,
@@ -273,62 +273,42 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_served_with_the_policy_of_its_card() {
+    fn only_images_are_served_and_never_html() {
         let tmp = tempfile::tempdir().unwrap();
         let canvas = tmp.path().join("tab-1");
-        let add = |html: &str| store::add(&canvas, of_kind(Kind::Page, html.as_bytes())).unwrap();
-        for (card, policy) in [
-            (add("<p>x</p>"), page::STATIC_PAGE_CSP),
-            (add("<script>x</script>"), page::PAGE_CSP),
-        ] {
-            let uri = format!("kcanvas://localhost/tab-1/{}/asset", card.id);
-            // Nothing in the request changes the policy.
-            for (method, query) in [
-                (Method::GET, ""),
-                (Method::HEAD, ""),
-                (Method::GET, "?render=ask"),
-                (Method::GET, "?render=auto"),
-            ] {
-                let head = method == Method::HEAD;
-                let res = respond(tmp.path(), &request(method, &format!("{uri}{query}")));
-                assert_eq!(res.status(), 200);
-                let h = res.headers();
-                assert_eq!(h["content-security-policy"], policy);
-                assert_eq!(h.get_all("content-security-policy").iter().count(), 1);
-                assert_eq!(h["content-type"], "text/html; charset=utf-8");
-                assert_eq!(h["x-content-type-options"], "nosniff");
-                assert_eq!(h["cache-control"], "max-age=31536000, immutable");
-                let body = std::str::from_utf8(res.body()).unwrap();
-                assert_eq!(body.contains(&format!("content=\"{policy}\"")), !head);
+        let refused = |id: &str, what: &str| {
+            let uri = format!("kcanvas://localhost/tab-1/{id}/asset");
+            for method in [Method::GET, Method::HEAD] {
+                let res = respond(tmp.path(), &request(method, &uri));
+                assert_eq!(res.status(), 404, "{what}");
+                let mime = res.headers().get("content-type");
+                assert!(mime.is_none_or(|m| m != "text/html"), "{what}");
+                assert!(!res.body().starts_with(b"<"), "{what}");
             }
+        };
+        for (kind, content) in [(Kind::Chart, CHART), (Kind::Document, "<p># a</p>")] {
+            let card = store::add(&canvas, of_kind(kind, content.as_bytes())).unwrap();
+            refused(&card.id, kind.as_str());
         }
 
-        // A card changed to "auto" gets the policy without scripts.
-        let card = add("<script>x</script>");
-        let uri = format!("kcanvas://localhost/tab-1/{}/asset", card.id);
-        let json = canvas.join("cards").join(&card.id).join("card.json");
-        let good = fs::read_to_string(&json).unwrap();
-        fs::write(&json, good.replace("\"ask\"", "\"auto\"")).unwrap();
-        let res = respond(tmp.path(), &request(Method::GET, &uri));
-        assert_eq!(
-            res.headers()["content-security-policy"],
-            page::STATIC_PAGE_CSP
-        );
-        // Another type is not served.
-        fs::write(&json, good.replace("text/html", "text/xml")).unwrap();
-        let res = respond(tmp.path(), &request(Method::GET, &uri));
-        assert_eq!(res.status(), 404);
-    }
-
-    #[test]
-    fn charts_and_documents_are_not_served() {
-        let tmp = tempfile::tempdir().unwrap();
-        for (kind, content) in [(Kind::Chart, CHART), (Kind::Document, "# a")] {
-            let new = of_kind(kind, content.as_bytes());
-            let card = store::add(&tmp.path().join("tab-1"), new).unwrap();
-            let uri = format!("kcanvas://localhost/tab-1/{}/asset", card.id);
-            let res = respond(tmp.path(), &request(Method::GET, &uri));
-            assert_eq!(res.status(), 404);
+        // Written by hand, or by a build that had pages.
+        let card = store::add(&canvas, of_kind(Kind::Document, b"<p>x</p>")).unwrap();
+        let file = canvas.join("cards").join(&card.id).join("card.json");
+        let good: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for kind in Kind::ALL {
+            for mime in ["text/html", "text/html; charset=utf-8", "image/png"] {
+                for render in ["auto", "ask"] {
+                    if kind == Kind::Image && mime == "image/png" {
+                        continue;
+                    }
+                    let mut json = good.clone();
+                    json["kind"] = kind.as_str().into();
+                    json["mime"] = mime.into();
+                    json["render"] = render.into();
+                    fs::write(&file, json.to_string()).unwrap();
+                    refused(&card.id, &json.to_string());
+                }
+            }
         }
     }
 

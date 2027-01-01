@@ -121,10 +121,9 @@ function Pane({ canvasId }: { canvasId: string }) {
           </div>
         )}
         <div className="relative min-h-0 flex-1">
-          {/* The list stays mounted (hidden) under an expanded card, so Back returns to the same place.
-              Page bodies in it go meanwhile (listBodyLive), so a page never runs twice. */}
+          {/* The list stays mounted (hidden) under an expanded card, so Back returns to the same place. */}
           {cards && count > 0 && (
-            <CardList key={canvasId} cards={cards} canvasId={canvasId} now={now} expandedId={expanded?.id ?? null} onFocusPane={focusPane} />
+            <CardList key={canvasId} cards={cards} canvasId={canvasId} now={now} hidden={!!expanded} onFocusPane={focusPane} />
           )}
           {cards && count === 0 && <Empty />}
           {expanded && <Card key={expanded.id} card={expanded} canvasId={canvasId} now={now} expanded onFocusPane={focusPane} />}
@@ -157,11 +156,10 @@ function cardEls(scroller: HTMLElement): HTMLElement[] {
  * The cards in one scrolling column. At the top, a new card simply appears
  * there. Scrolled down, the cards in view stay where they are (WebKitGTK has no
  * scroll anchoring, so the first visible card's shift is added to scrollTop)
- * and the "New card" pill offers the way up. Under an expanded card (`expandedId`)
+ * and the "New card" pill offers the way up. Under an expanded card (`hidden`)
  * the pill shows over that card for any arrival (freshAtom) and leads back here.
  */
-function CardList({ cards, canvasId, now, expandedId, onFocusPane }: { cards: CanvasCard[]; canvasId: string; now: number; expandedId: string | null; onFocusPane: () => void }) {
-  const hidden = expandedId !== null;
+function CardList({ cards, canvasId, now, hidden, onFocusPane }: { cards: CanvasCard[]; canvasId: string; now: number; hidden: boolean; onFocusPane: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const anchor = useRef<Anchor | null>(null);
@@ -221,7 +219,7 @@ function CardList({ cards, canvasId, now, expandedId, onFocusPane }: { cards: Ca
       <div ref={scroller} data-canvas-list className="absolute inset-0 overflow-x-hidden overflow-y-auto" style={{ overflowAnchor: "none" }} onScroll={note}>
         <div ref={content} className="flex flex-col gap-2 p-2">
           {cards.map((c) => (
-            <Card key={c.id} card={c} canvasId={canvasId} now={now} expandedId={expandedId} listHeight={height} onFocusPane={onFocusPane} />
+            <Card key={c.id} card={c} canvasId={canvasId} now={now} listHeight={height} onFocusPane={onFocusPane} />
           ))}
         </div>
       </div>

@@ -27,7 +27,7 @@ fn kind_of(path: &Path) -> Option<Kind> {
     Some(match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" => Kind::Image,
         "html" | "htm" => Kind::Page,
-        "md" | "markdown" => Kind::Document,
+        "md" | "markdown" | "txt" => Kind::Document,
         "json" => Kind::Chart,
         "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" => Kind::Media,
         "mp4" | "m4v" | "webm" | "mkv" | "mov" => Kind::Media,
@@ -43,7 +43,10 @@ fn parse_kind(s: &OsStr) -> Result<Kind, String> {
             format!(
                 "unknown kind {:?}: use {}",
                 s.to_string_lossy(),
-                Kind::ALL.map(Kind::as_str).join(", ")
+                store::supported_kinds()
+                    .map(Kind::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })
 }
@@ -160,7 +163,7 @@ mod tests {
         for (kind, exts) in [
             (Kind::Image, "png jpg jpeg gif webp avif svg PNG"),
             (Kind::Page, "html htm"),
-            (Kind::Document, "md markdown"),
+            (Kind::Document, "md markdown txt TXT"),
             (Kind::Chart, "json"),
             (Kind::Media, "mp3 wav ogg oga opus flac m4a aac"),
             (Kind::Media, "mp4 m4v webm mkv mov"),
@@ -169,10 +172,10 @@ mod tests {
                 assert_eq!(ok(&[&format!("a/b.{ext}")]).0, kind, "{ext}");
             }
         }
-        for name in ["a/b.txt", "png", ".png", "a.png/b"] {
+        for name in ["a/b.csv", "png", ".png", "a.png/b"] {
             assert!(err(&[name]).contains("pass --kind"), "{name}");
         }
-        assert_eq!(ok(&["--kind", "image", "b.txt"]).0, Kind::Image);
+        assert_eq!(ok(&["--kind", "image", "b.csv"]).0, Kind::Image);
         assert_eq!(ok(&["--kind", "document", "b.html"]).0, Kind::Document);
     }
 
@@ -198,7 +201,10 @@ mod tests {
         assert_eq!(err(&["--title", "x"]), USAGE);
         assert!(err(&["--kind"]).starts_with("--kind needs a value"));
         assert!(err(&["a.png", "--title"]).starts_with("--title needs a value"));
-        assert!(err(&["--kind", "picture", "a"]).starts_with("unknown kind \"picture\""));
+        assert_eq!(
+            err(&["--kind", "picture", "a"]),
+            "unknown kind \"picture\": use image, chart, document"
+        );
         assert!(err(&["--help"]).starts_with("unknown option --help"));
         assert!(err(&["a.png", "b.png"]).starts_with("only one file"));
         assert_eq!(err(&["-"]), "reading stdin needs --kind");
@@ -209,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_documents_and_pages() {
+    fn shows_documents_and_refuses_pages() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let root = base.join("canvas");
@@ -224,83 +230,51 @@ mod tests {
             path.to_str().unwrap().to_owned()
         };
         let notes = file("notes.md", b"# Notes");
-        let report = file("report.html", b"<h1>Report</h1>");
-        let demo = file("demo.txt", b"<script>x</script>");
-        for (args, kind, title, mime, render) in [
-            (
-                &[&*notes][..],
-                "document",
-                "notes.md",
-                "text/markdown; charset=utf-8",
-                None,
-            ),
-            (
-                &[&report],
-                "page",
-                "report.html",
-                "text/html; charset=utf-8",
-                Some("auto"),
-            ),
-            (
-                &["--kind", "page", "--title", "Demo", &demo],
-                "page",
-                "Demo",
-                "text/html; charset=utf-8",
-                Some("ask"),
-            ),
-            (
-                &["--kind", "document", &demo],
-                "document",
-                "demo.txt",
-                "text/markdown; charset=utf-8",
-                None,
-            ),
+        let plain = file("plain.TXT", b"<script>x</script>");
+        // The user runs this, so the rule for the tool's path does not hold.
+        let hidden = file(".notes", b"a");
+        for (args, title) in [
+            (&[&*notes][..], "notes.md"),
+            (&[&plain], "plain.TXT"),
+            (&["--kind", "document", &hidden], ".notes"),
         ] {
             let (code, id) = go(args);
             assert_eq!(code, 0, "{id}");
             let json = canvas.join("cards").join(&id).join("card.json");
             let json: serde_json::Value = serde_json::from_slice(&fs::read(json).unwrap()).unwrap();
-            assert_eq!(json["kind"], kind);
+            assert_eq!(json["kind"], "document");
             assert_eq!(json["title"], title);
-            assert_eq!(json["mime"], mime);
-            assert_eq!(json.get("render").and_then(|r| r.as_str()), render);
+            assert_eq!(json["mime"], "text/markdown; charset=utf-8");
+            assert!(json.get("render").is_none());
             assert_eq!(json["origin"], *args.last().unwrap());
             assert!(json["sha256"].is_null());
         }
 
         // Sparse, so nothing that size is written.
-        let sparse = |name: &str, kind: Kind| {
-            let path = base.join(name);
-            let f = fs::File::create(&path).unwrap();
-            f.set_len(kind.cap() + 1).unwrap();
-            path.to_str().unwrap().to_owned()
-        };
-        let (big_md, big_html) = (
-            sparse("big.md", Kind::Document),
-            sparse("big.html", Kind::Page),
-        );
-        let (bad_md, bad_html) = (file("bad.md", b"\xff\xfea"), file("bad.html", b"<p>\0"));
-        for (path, want) in [
+        let big = base.join("big.md");
+        let f = fs::File::create(&big).unwrap();
+        f.set_len(Kind::Document.cap() + 1).unwrap();
+        let big = big.to_str().unwrap();
+        let bad = file("bad.md", b"\xff\xfea");
+        let html = file("report.html", b"<h1>Report</h1>");
+        let no_pages = "pages are not supported in this build";
+        for (args, want) in [
             (
-                &big_md,
-                format!("could not read {big_md}: over the 2 MiB limit"),
+                &[big][..],
+                &*format!("could not read {big}: over the 2 MiB limit"),
             ),
             (
-                &big_html,
-                format!("could not read {big_html}: over the 4 MiB limit"),
+                &[&bad],
+                "not text: a document has to be UTF-8 without NUL bytes",
             ),
-            (
-                &bad_md,
-                "not text: a document has to be UTF-8 without NUL bytes".into(),
-            ),
-            (
-                &bad_html,
-                "not text: a page has to be UTF-8 without NUL bytes".into(),
-            ),
+            (&[&html], no_pages),
+            (&["x.HTM"], no_pages),
+            (&["--kind", "page", &notes], no_pages),
+            (&["--kind", "page", "-"], no_pages),
         ] {
-            assert_eq!(go(&[path]), (1, want));
+            assert_eq!(go(args), (1, want.to_owned()));
         }
-        assert_eq!(store::list(&canvas).unwrap().0.len(), 4);
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 3);
     }
 
     #[test]

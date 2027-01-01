@@ -16,16 +16,16 @@ export type FormatWorker = {
 
 const newWorker = () => new Worker(new URL("./markdown.worker.ts", import.meta.url), { type: "module" }) as FormatWorker;
 
-function run(text: string, signal: AbortSignal, make: () => FormatWorker): Promise<Formatted> {
+function run(text: string, elements: number, signal: AbortSignal, make: () => FormatWorker): Promise<Formatted | null> {
   return new Promise((resolve) => {
     let worker: FormatWorker | null = null;
-    const end = (result: Formatted) => {
+    const end = (result: Formatted | null) => {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       worker?.terminate();
       resolve(result);
     };
-    const stop = () => end({ plain: "it is no longer needed" });
+    const stop = () => end(null);
     const timer = setTimeout(() => end({ plain: "it takes too long to format" }), FORMAT_TIMEOUT_MS);
     if (signal.aborted) return stop();
     signal.addEventListener("abort", stop);
@@ -33,7 +33,7 @@ function run(text: string, signal: AbortSignal, make: () => FormatWorker): Promi
       worker = make();
       worker.onmessage = (e) => end(e.data as Formatted);
       worker.onerror = () => end({ plain: "the formatter could not start" });
-      worker.postMessage({ text, names: decodeNames(text) });
+      worker.postMessage({ text, names: decodeNames(text), elements });
     } catch {
       end({ plain: "the formatter could not start" });
     }
@@ -42,9 +42,9 @@ function run(text: string, signal: AbortSignal, make: () => FormatWorker): Promi
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** The tree of a markdown text, or why it stays plain text. Never rejects. */
-export function formatMarkdown(text: string, signal: AbortSignal, make: () => FormatWorker = newWorker): Promise<Formatted> {
-  const result = queue.then(() => run(text, signal, make));
+/** The tree of a markdown text with at most `elements` elements, or why it stays plain text; null when aborted. Never rejects. */
+export function formatMarkdown(text: string, elements: number, signal: AbortSignal, make: () => FormatWorker = newWorker): Promise<Formatted | null> {
+  const result = queue.then(() => run(text, elements, signal, make));
   queue = result;
   return result;
 }

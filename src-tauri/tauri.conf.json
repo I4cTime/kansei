@@ -30,7 +30,7 @@
         "worker-src": "'self' blob:",
         "object-src": "'none'",
         "base-uri": "'self'",
-        "frame-src": "kcanvas:"
+        "frame-src": "'none'"
       },
       "devCsp": {
         "default-src": "'self'",
@@ -42,7 +42,7 @@
         "worker-src": "'self' blob:",
         "object-src": "'none'",
         "base-uri": "'self'",
-        "frame-src": "kcanvas:"
+        "frame-src": "'none'"
       }
     }
   },

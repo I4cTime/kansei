@@ -3,7 +3,7 @@ import type { CanvasCard } from "./model";
 import type { Tab } from "../app/tabState";
 
 // The Rust side is a map of canvas id -> cards; `push` adds one and fires canvas:changed.
-const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[], copied: [] as string[], row: 0 }));
+const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[], copied: [] as string[], formatted: [] as string[], row: 0 }));
 const ipc = vi.hoisted(() => ({ watch: null as null | ((ids: string[]) => Promise<void>), list: null as null | ((id: string) => Promise<unknown[]>), copy: null as null | (() => Promise<string>) }));
 vi.mock("../lib/ipc", () => ({
   files: {},
@@ -25,6 +25,7 @@ vi.mock("../lib/ipc", () => ({
   },
 }));
 vi.mock("./chart/export", async (original) => ({ ...(await original<object>()), svgToPngBase64: async (svg: string) => `png of ${svg}` }));
+vi.mock("./document/format", () => ({ formatMarkdown: async (text: string) => (rust.formatted.push(text), { plain: "it takes too long to format" }) }));
 vi.mock("../app/terminals", () => ({ focusTerminal: (key: string) => rust.focused.push(key) }));
 
 const { store } = await import("../app/store");
@@ -50,7 +51,7 @@ beforeEach(async () => {
   vi.stubGlobal("document", { activeElement: null, body: {}, querySelector: () => ({ clientWidth: rust.row }) });
   vi.stubGlobal("navigator", { clipboard: { writeText: async (t: string) => void rust.copied.push(t) } });
   Object.assign(ipc, { watch: null, list: null, copy: null });
-  Object.assign(rust, { copied: [], row: 1600 });
+  Object.assign(rust, { copied: [], formatted: [], row: 1600 });
   store.set(toastsAtom, []);
   store.set(tabsAtom, []);
   await settle();
@@ -289,13 +290,12 @@ describe("copyCard", () => {
     expect(toasts()[3]).toBe("error: denied");
   });
 
-  it("copies a document's text and a page's source as stored", async () => {
+  it("copies a document's text as stored, and nothing of a page", async () => {
     ipc.copy = async () => "# As stored";
     expect(await s.copyCard(card("text/markdown", "document"), "c-a")).toBe(true);
-    expect(await s.copyCard(card("text/html", "page"), "c-a")).toBe(true);
-    expect(rust.copied).toEqual(["# As stored", "# As stored"]);
-    expect(toasts()).toEqual(["info: Copied", "info: Copied"]);
-    expect(await s.copyCard(card("text/html", "page"), "c-a", "text")).toBe(false);
+    expect(await s.copyCard(card("text/html", "page"), "c-a")).toBe(false);
+    expect(rust.copied).toEqual(["# As stored"]);
+    expect(toasts()).toEqual(["info: Copied"]);
   });
 
   it("does nothing for an action the card does not offer", async () => {
@@ -303,6 +303,23 @@ describe("copyCard", () => {
     expect(await s.copyCard(card("", "media"), "c-a")).toBe(false);
     expect(await s.copyCard(card("image/png"), "c-a", "png")).toBe(false);
     expect([rust.copied, toasts()]).toEqual([[], []]);
+  });
+});
+
+describe("loadDocument", () => {
+  it("formats a card once in a run, until the card is gone", async () => {
+    const get = (view: "list" | "whole") => s.loadDocument("c-a", id, view, new AbortController().signal);
+    const id = await push("c-a");
+    const first = await get("list");
+    expect(first).toMatchObject({ text: "<svg/>", formatted: { plain: "it takes too long to format" } });
+    expect(await get("list")).toBe(first);
+    expect(await get("whole")).toEqual(first);
+    expect(s.peekDocument(id, "list")).toBe(first);
+    expect(rust.formatted).toHaveLength(1);
+    await s.removeCard(id, "c-a");
+    rust.changed("c-a");
+    await settle();
+    expect(s.peekDocument(id, "list")).toBeNull();
   });
 });
 

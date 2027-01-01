@@ -4,7 +4,7 @@
 // and the worker gets a stand-in document that looks them up.
 
 /** What a request to the worker holds. */
-export type MarkdownJob = { text: string; names: Record<string, string> };
+export type MarkdownJob = { text: string; names: Record<string, string>; /** parseMarkdown's limit. */ elements: number };
 
 /** More different names than this are not decoded; HTML has about 2,100. */
 const MAX_NAMES = 5000;
