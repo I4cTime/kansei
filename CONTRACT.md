@@ -4734,3 +4734,40 @@ the probe list of the first design plus `window.webkit.messageHandlers` and
 the frame navigating itself, run from inside a page; a page that loops or
 eats memory must not stall or end the Kansei window; and a guard that
 refuses every invoke whose webview is not the main one.
+
+### Image size and SVG dash hardening (2027-01-01)
+
+A file can state a small size and decode to a large one, and a short SVG can
+ask for millions of dashes. These rules add to the 64 megapixel limit and the
+SVG render rule above, and replace what those say about GIF and AVIF. They
+hold for every source and are checked when a card is added; cards stored
+before keep what was decided then. All of it is in `canvas/image.rs`.
+
+- GIF: the size is the box around the logical screen and every frame (offset
+  plus size), found by walking the blocks. A file with more than 10,000 frames
+  is refused ("GIF has more than 10000 frames"). Malformed or cut off blocks
+  and a missing trailer are refused ("could not read the size of the image:
+  the file is damaged"), and so is a graphic control block under 4 bytes or a
+  loop block under 3, after which a decoder could see other frames than the
+  check did.
+- AVIF: the size is the largest `ispe` box inside the `meta` box. Refused:
+  - no `ispe` there ("AVIF that does not state its image size is not
+    supported");
+  - any `ispe` there that is not the plain 20-byte box ("AVIF states its image
+    size in a form that is not supported");
+  - a 64-bit size on `meta`, `iprp` or `ipco` ("AVIF with 64-bit box sizes
+    around its image size is not supported");
+  - the `avis` brand, major or compatible ("AVIF image sequences are not
+    supported, only still images");
+  - boxes that cannot be followed up to `meta` (the "damaged" message). A
+    picture cut off after `meta` passes.
+- SVG: also not plain, so `render` is `ask`, when a `stroke-dasharray` has a
+  value below 0.5 or one the scan cannot read (`%`, `em`, `var()`), when
+  `pathLength` is used with dashes, or when more than 200 elements are dashed.
+  Every element inside a dashed `g` or `svg` counts. `none`, an empty value and
+  an array of only zeros are a solid line and do not count.
+
+Accepted limits: the sizes are what the file states, so picture data that is
+larger than its header says is left to the decoder; there is no limit on
+frames times pixels (GIF, animated WebP, APNG); one very long path with an
+ordinary dash is still plain.
