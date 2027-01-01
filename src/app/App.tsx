@@ -5,6 +5,8 @@ import { TabRail } from "./TabRail";
 import { Scratchpad } from "./Scratchpad";
 import { startScratch } from "./scratchState";
 import { TerminalArea } from "./TerminalArea";
+import { CanvasPane } from "../canvas/CanvasPane";
+import { startCanvas } from "../canvas/state";
 import { ToastHost } from "./ToastHost";
 import { installShortcuts } from "./keyboard";
 import { installDriver } from "./driver";
@@ -39,6 +41,7 @@ async function boot() {
   startWatch().catch((e) => toastError(e, "Could not start file watching"));
   await restoreTabs();
   startScratch();
+  startCanvas().catch((e) => toastError(e, "Could not listen for canvas cards"));
 }
 
 export default function App() {
@@ -55,7 +58,10 @@ export default function App() {
       <main className="relative flex min-w-0 flex-1 flex-col">
         <TabRail />
         <Scratchpad />
-        <TerminalArea />
+        <div className="flex min-h-0 flex-1">
+          <TerminalArea />
+          <CanvasPane />
+        </div>
         <OverlayHost />
       </main>
       <ToastHost />

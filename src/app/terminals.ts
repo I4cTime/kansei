@@ -400,6 +400,7 @@ export async function spawnTab(key: string): Promise<void> {
       rows: dims.rows,
       tabKey: key,
       hookEvents: hooked.hookEvents,
+      canvasId: tab.canvas,
     });
     if (!getTab(key) || !entries.has(key)) {
       // Closed while spawning (a pty that is already gone needs no kill).

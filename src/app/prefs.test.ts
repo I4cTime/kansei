@@ -160,6 +160,24 @@ describe("sanitizePrefs scratchpad", () => {
   });
 });
 
+describe("sanitizePrefs canvas", () => {
+  it("defaults to 480 px, opening when a card arrives", () => {
+    expect([DEFAULT_PREFS.canvasWidth, DEFAULT_PREFS.canvasAutoOpen]).toEqual([480, true]);
+    expect(sanitizePrefs({}).canvasWidth).toBe(480);
+    expect(sanitizePrefs({}).canvasAutoOpen).toBe(true);
+  });
+
+  it("keeps canvasWidth from 320 to 4000, rounded, and type-checks canvasAutoOpen", () => {
+    expect(sanitizePrefs({ canvasWidth: 612.4 }).canvasWidth).toBe(612);
+    expect(sanitizePrefs({ canvasWidth: 10 }).canvasWidth).toBe(320);
+    expect(sanitizePrefs({ canvasWidth: 99999 }).canvasWidth).toBe(4000);
+    expect(sanitizePrefs({ canvasWidth: "500" }).canvasWidth).toBe(480);
+    expect(sanitizePrefs({ canvasWidth: Number.NaN }).canvasWidth).toBe(480);
+    expect(sanitizePrefs({ canvasAutoOpen: false }).canvasAutoOpen).toBe(false);
+    expect(sanitizePrefs({ canvasAutoOpen: "no" }).canvasAutoOpen).toBe(true);
+  });
+});
+
 describe("defaultWorkspaceRoot", () => {
   it("is <home>/Develop for the normal data dir", () => {
     expect(defaultWorkspaceRoot({ home: "/home/me", appDataOverride: false })).toBe("/home/me/Develop");

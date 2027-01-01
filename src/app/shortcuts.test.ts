@@ -34,6 +34,12 @@ describe("shortcuts", () => {
     expect(matchShortcut(key("KeyL", { ctrlKey: true, key: "l" }))).toBeNull();
   });
 
+  it("maps Ctrl+Shift+G to the canvas and leaves Ctrl+G to the terminal", () => {
+    expect(matchShortcut(key("KeyG"))).toEqual({ type: "toggleCanvas" });
+    expect(matchShortcut(key("KeyG", { ctrlKey: true, key: "g" }))).toBeNull();
+    expect(matchShortcut(key("KeyG", { ctrlKey: true, shiftKey: true, altKey: true }))).toBeNull();
+  });
+
   it("maps Ctrl+Shift+N to the new tab with options sheet and leaves Ctrl+N to the terminal", () => {
     expect(matchShortcut(key("KeyN"))).toEqual({ type: "newTabWithOptions" });
     expect(matchShortcut(key("KeyN", { ctrlKey: true, key: "n" }))).toBeNull();

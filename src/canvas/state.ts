@@ -1,0 +1,246 @@
+// Canvas, live state (CONTRACT.md "Canvas"): the cards of every open tab's
+// canvas, the unseen ones, the expanded card and the Clear question, plus the
+// actions of the pane, the rail, the palette, the keyboard and the driver. The
+// pure rules are in model.ts, the pane in CanvasPane.tsx.
+//
+// Whether the pane is open belongs to the tab (Tab.canvasOpen, tabs.json).
+// Nothing here moves the keyboard focus to the pane: a card that opens it must
+// not take the terminal's input. Closing the pane from inside it gives the
+// focus back to the terminal.
+import { atom } from "jotai";
+import { canvas } from "../lib/ipc";
+import { prefsAtom } from "../app/prefs";
+import { store, toastError, toastInfo } from "../app/store";
+import { streaks } from "../app/streaks";
+import { activeTabAtom, tabsAtom, updateTab } from "../app/tabState";
+import { focusTerminal } from "../app/terminals";
+import { arrivedIds, copyActions, nextUnseen, sortCards, type CanvasCard, type CopyAction } from "./model";
+
+/** Cards per canvas id, newest first; a canvas not read yet has no entry. */
+export const cardsAtom = atom<Record<string, CanvasCard[]>>({});
+/** Ids of the cards that arrived while their canvas was not on screen, per canvas id (memory only). */
+const unseenIdsAtom = atom<Record<string, string[]>>({});
+/** Unseen cards per canvas id; canvases without any are absent. */
+export const unseenAtom = atom((get) => {
+  const out: Record<string, number> = {};
+  for (const [id, ids] of Object.entries(get(unseenIdsAtom))) if (ids.length > 0) out[id] = ids.length;
+  return out;
+});
+/** The expanded card per canvas id. */
+export const expandedAtom = atom<Record<string, string>>({});
+/** The canvas whose header asks "Clear N cards?", or null. */
+export const clearConfirmAtom = atom<string | null>(null);
+/** The active tab's canvas id, null without a tab. */
+export const canvasIdAtom = atom((get) => get(activeTabAtom)?.canvas ?? null);
+/** The pane is open (the active tab's canvasOpen). */
+export const canvasOpenAtom = atom((get) => get(activeTabAtom)?.canvasOpen ?? false);
+
+/** `map` without `key`; the same object when it has none. */
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in map)) return map;
+  const next = { ...map };
+  delete next[key];
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// reading cards
+
+/** The canvases of the open tabs: when each was first followed, and its newest read. */
+const followed = new Map<string, { since: number; seq: number }>();
+
+function setUnseen(id: string, ids: string[]) {
+  const map = store.get(unseenIdsAtom);
+  if (ids.length === 0) store.set(unseenIdsAtom, without(map, id));
+  else store.set(unseenIdsAtom, { ...map, [id]: ids });
+}
+
+/** Read a canvas again; cards that arrived open the pane or count as unseen. */
+export async function loadCards(id: string): Promise<void> {
+  const f = followed.get(id);
+  if (!f) return;
+  const seq = ++f.seq;
+  const streak = `canvas:${id}`;
+  let next: CanvasCard[];
+  try {
+    next = sortCards(await canvas.list(id));
+  } catch (e) {
+    if (followed.get(id) === f && streaks.fail(streak)) toastError(e, "Could not read the canvas");
+    return;
+  }
+  streaks.ok(streak);
+  // The tab closed meanwhile, or a newer read is on its way.
+  if (followed.get(id) !== f || seq !== f.seq) return;
+
+  const arrived = arrivedIds(store.get(cardsAtom)[id] ?? null, next, f.since);
+  store.set(cardsAtom, { ...store.get(cardsAtom), [id]: next });
+  const expanded = store.get(expandedAtom)[id];
+  if (expanded && !next.some((c) => c.id === expanded)) expandCard(null, id);
+  if (next.length === 0 && store.get(clearConfirmAtom) === id) store.set(clearConfirmAtom, null);
+
+  const tab = store.get(activeTabAtom);
+  const active = tab?.canvas === id ? tab : null;
+  const opens = !!active && !active.canvasOpen && arrived.length > 0 && store.get(prefsAtom).canvasAutoOpen;
+  setUnseen(id, nextUnseen(store.get(unseenIdsAtom)[id] ?? [], next, arrived, !!active && (active.canvasOpen || opens)));
+  if (active && opens) updateTab(active.key, { canvasOpen: true });
+}
+
+let watched = "";
+
+/** Follow the canvases of the open tabs: tell the poll thread, read new ones, forget closed ones. */
+function syncTabs() {
+  const ids = [...new Set(store.get(tabsAtom).map((t) => t.canvas))];
+  const key = ids.join("\n");
+  if (key === watched) return;
+  watched = key;
+  for (const id of [...followed.keys()]) {
+    if (ids.includes(id)) continue;
+    followed.delete(id);
+    streaks.drop(`canvas:${id}`);
+    store.set(cardsAtom, without(store.get(cardsAtom), id));
+    store.set(expandedAtom, without(store.get(expandedAtom), id));
+    setUnseen(id, []);
+  }
+  const fresh = ids.filter((id) => !followed.has(id));
+  for (const id of fresh) followed.set(id, { since: Date.now(), seq: 0 });
+  // Watch first, then read, so a card that lands in between is reported.
+  void canvas
+    .watch(ids)
+    .then(
+      () => streaks.ok("canvas-watch"),
+      (e) => {
+        if (streaks.fail("canvas-watch")) toastError(e, "Could not watch the canvas");
+      },
+    )
+    .then(() => Promise.all(fresh.map(loadCards)));
+}
+
+let shownTab: string | null = null;
+
+/** The active tab, or its open state, changed: switching to unseen cards opens the pane, and an open pane has seen them. */
+function syncActive() {
+  const tab = store.get(activeTabAtom);
+  const switched = (tab?.key ?? null) !== shownTab;
+  shownTab = tab?.key ?? null;
+  if (switched) store.set(clearConfirmAtom, null);
+  if (!tab || !store.get(unseenIdsAtom)[tab.canvas]) return;
+  if (tab.canvasOpen) setUnseen(tab.canvas, []);
+  else if (switched && store.get(prefsAtom).canvasAutoOpen) openCanvas();
+}
+
+let started = false;
+/** Follow the open tabs and their cards (once, at boot, after the tabs are restored). */
+export async function startCanvas(): Promise<void> {
+  if (started) return;
+  started = true;
+  try {
+    await canvas.onChanged((id) => void loadCards(id));
+  } finally {
+    store.sub(tabsAtom, syncTabs);
+    store.sub(activeTabAtom, syncActive);
+    syncTabs();
+    syncActive();
+    // Housekeeping only: canvases no tab owns stay on disk until the next start.
+    canvas.gc(store.get(tabsAtom).map((t) => t.canvas)).catch((e) => console.warn("canvas_gc failed", e));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// the pane
+
+/** Show the active tab's canvas. The keyboard focus stays where it is. False without a tab. */
+export function openCanvas(): boolean {
+  const tab = store.get(activeTabAtom);
+  if (!tab) {
+    toastInfo("No tab open");
+    return false;
+  }
+  if (!tab.canvasOpen) updateTab(tab.key, { canvasOpen: true });
+  setUnseen(tab.canvas, []);
+  return true;
+}
+
+/** Hide it; the terminal gets the focus when it was in the pane (or nowhere). */
+export function closeCanvas() {
+  const tab = store.get(activeTabAtom);
+  if (!tab?.canvasOpen) return;
+  const at = document.activeElement;
+  const give = !at || at === document.body || !!at.closest("[data-canvas-pane]");
+  store.set(clearConfirmAtom, null);
+  updateTab(tab.key, { canvasOpen: false });
+  if (give) focusTerminal(tab.key);
+}
+
+/** Ctrl+Shift+G, the palette and the rail's button. */
+export function toggleCanvas() {
+  if (store.get(canvasOpenAtom)) closeCanvas();
+  else openCanvas();
+}
+
+/** Show one card alone, or the list again with null. */
+export function expandCard(cardId: string | null, id: string | null = store.get(canvasIdAtom)) {
+  if (!id) return;
+  const map = store.get(expandedAtom);
+  store.set(expandedAtom, cardId ? { ...map, [id]: cardId } : without(map, id));
+}
+
+// ---------------------------------------------------------------------------
+// cards
+
+/** Delete one card of the active tab's canvas (or of `id`). */
+export async function removeCard(cardId: string, id: string | null = store.get(canvasIdAtom)): Promise<void> {
+  if (!id) return;
+  try {
+    await canvas.remove(id, cardId);
+  } catch (e) {
+    toastError(e, "Could not delete the card");
+  }
+  await loadCards(id);
+}
+
+/** Delete every card of the active tab's canvas (or of `id`), without asking. */
+export async function clearCanvas(id: string | null = store.get(canvasIdAtom)): Promise<void> {
+  if (!id) return;
+  store.set(clearConfirmAtom, null);
+  try {
+    await canvas.clear(id);
+  } catch (e) {
+    toastError(e, "Could not clear the canvas");
+  }
+  await loadCards(id);
+}
+
+/** Ask "Clear N cards?" in the pane's header (opening the pane when it is closed). */
+export function requestClear() {
+  const id = store.get(canvasIdAtom);
+  if (!id || !store.get(cardsAtom)[id]?.length) {
+    toastInfo(id ? "The canvas is empty" : "No tab open");
+    return;
+  }
+  if (openCanvas()) store.set(clearConfirmAtom, id);
+}
+
+/** Run a copy action of a card (its first one by default) and say so. False, with a toast, when it failed. */
+export async function copyCard(card: CanvasCard, canvasId: string, action: CopyAction["id"] | undefined = copyActions(card)[0]?.id): Promise<boolean> {
+  if (!action || !copyActions(card).some((a) => a.id === action)) return false;
+  try {
+    if (action === "image") await canvas.copyImage(canvasId, card.id);
+    else if (action === "source") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
+    else await navigator.clipboard.writeText(card.origin ?? "");
+    toastInfo("Copied");
+    return true;
+  } catch (e) {
+    toastError(e);
+    return false;
+  }
+}
+
+/** Esc in the pane: cancel the Clear question, else leave the expanded card. False when there was nothing to do. */
+export function escapeCanvas(): boolean {
+  const id = store.get(canvasIdAtom);
+  if (!id) return false;
+  if (store.get(clearConfirmAtom) === id) store.set(clearConfirmAtom, null);
+  else if (store.get(expandedAtom)[id]) expandCard(null, id);
+  else return false;
+  return true;
+}

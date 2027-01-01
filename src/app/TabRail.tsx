@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue } from "jotai";
-import { ChevronDown, Columns2, Pencil, Plus, X } from "lucide-react";
+import { ChevronDown, Columns2, PanelRight, Pencil, Plus, X } from "lucide-react";
 import { CLAUDE, activateTab, activeKeyAtom, closeTab, newTabWithPicker, renameRequestAtom, renameTab, tabsAtom, type Tab } from "./tabs";
 import { activityAtom, dotFor, gaugeFor, isExtended, tabActivity, type DotLook } from "./activity";
 import { prefsAtom } from "./prefs";
@@ -8,6 +8,8 @@ import { draggedTabAtom, effectiveRight, splitAtom, splitWith, unsplit } from ".
 import { accentVar } from "./accents";
 import { accentOfAtom, accentsOnAtom } from "./accentState";
 import { scratchOpenAtom, toggleScratch } from "./scratchState";
+import { canvasIdAtom, canvasOpenAtom, toggleCanvas, unseenAtom } from "../canvas/state";
+import { unseenText } from "../canvas/model";
 import { store } from "./store";
 import { IconButton } from "./ui";
 import { launchChips } from "./launch";
@@ -67,10 +69,43 @@ export function TabRail() {
           className={scratchOpen ? "text-accent hover:text-accent" : ""}
           onClick={toggleScratch}
         />
+        <CanvasButton />
       </div>
       <div className="flex-1" />
       {menu && <TabMenu menu={menu} isRight={menu.key === right} canSplit={tabs.length > 1} onClose={closeMenu} />}
     </div>
+  );
+}
+
+/** Opens or closes the active tab's canvas; shows its unseen cards as a count. */
+function CanvasButton() {
+  const open = useAtomValue(canvasOpenAtom);
+  const id = useAtomValue(canvasIdAtom);
+  const unseen = useAtomValue(unseenAtom)[id ?? ""] ?? 0;
+  return (
+    <span className="relative flex">
+      <IconButton
+        icon={PanelRight}
+        label={`${open ? "Close" : "Open"} the canvas (Ctrl+Shift+G)${unseen > 0 ? `, ${unseen} new` : ""}`}
+        size="sm"
+        disabled={!id}
+        aria-pressed={open}
+        data-canvas-toggle
+        data-canvas-unseen={unseen}
+        className={open ? "text-accent hover:text-accent" : ""}
+        onMouseDown={(e) => e.preventDefault()} // the terminal keeps the keyboard focus
+        onClick={toggleCanvas}
+      />
+      {unseen > 0 && (
+        <span
+          aria-hidden
+          data-canvas-badge
+          className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] leading-none font-semibold text-accent-fg tabular-nums"
+        >
+          {unseenText(unseen)}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -154,6 +189,7 @@ function TabItem({ tab, active, right, onMenu }: { tab: Tab; active: boolean; ri
     setEditing(false);
   };
 
+  const unseen = useAtomValue(unseenAtom)[tab.canvas] ?? 0;
   const dead = tab.status === "dead";
   const act = tabActivity(tab, useAtomValue(activityAtom));
   const contextWindow = useAtomValue(prefsAtom).contextWindow;
@@ -240,6 +276,9 @@ function TabItem({ tab, active, right, onMenu }: { tab: Tab; active: boolean; ri
           </div>
         )}
       </div>
+      {unseen > 0 && (
+        <span data-tab-canvas={unseen} className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" title={`${unseen} new in the canvas`} />
+      )}
       <button
         type="button"
         aria-label={`Close ${tab.title}`}

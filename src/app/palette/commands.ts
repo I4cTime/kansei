@@ -57,6 +57,10 @@ export type PaletteActions = {
   toggleSidebar: () => void;
   /** Open or close the prompt scratchpad drawer. */
   toggleScratch: () => void;
+  /** Open or close the active tab's canvas pane. */
+  toggleCanvas: () => void;
+  /** Ask in the pane's header whether to delete every card of the active tab's canvas. */
+  clearCanvas: () => void;
   /** claude in `path`, in a new tab titled `name`. */
   openProject: (path: string, name: string) => void;
   /** The Projects panel's Open with... sheet, related projects checked. */
@@ -167,6 +171,32 @@ export function tabCommands(tabs: Tab[], activeKey: string | null, home: string 
     out.push({ id: "split:close", group: "Tabs", title: "Close the right pane", hint: rightTab.title, keywords: ["unsplit"], run: () => act.unsplit() });
   }
   return out;
+}
+
+/** The active tab's canvas as the palette sees it; null without a tab. */
+export type CanvasState = { open: boolean; cards: number };
+
+/** Open (or Close) canvas and Clear canvas, for the active tab. */
+export function canvasCommands(state: CanvasState | null, act: PaletteActions): Command[] {
+  return [
+    {
+      id: "canvas:toggle",
+      group: "Panels",
+      title: state?.open ? "Close canvas" : "Open canvas",
+      hint: "Ctrl+Shift+G",
+      keywords: ["images", "charts", "cards", "pane"],
+      disabled: state ? undefined : NO_TAB,
+      run: () => act.toggleCanvas(),
+    },
+    {
+      id: "canvas:clear",
+      group: "Panels",
+      title: "Clear canvas",
+      keywords: ["delete", "cards"],
+      disabled: !state ? NO_TAB : state.cards === 0 ? "The canvas is empty" : undefined,
+      run: () => act.clearCanvas(),
+    },
+  ];
 }
 
 /** "Open <label>" per panel in nav order (hint: its shortcut), then Toggle sidebar and Open (or Close) scratchpad. */
@@ -370,6 +400,8 @@ export type PaletteInput = {
   presets: Pick<Preset, "id" | "name">[];
   /** The prompt scratchpad drawer is open (prefs.scratchOpen). */
   scratchOpen?: boolean;
+  /** The active tab's canvas; null or absent without a tab. */
+  canvas?: CanvasState | null;
 };
 
 /** Every command, groups in order (Tabs, Panels, Projects, Sessions, Board, Themes). */
@@ -377,6 +409,7 @@ export function buildCommands(input: PaletteInput, act: PaletteActions): Command
   return [
     ...tabCommands(input.tabs, input.activeKey, input.home, act, input.rightKey ?? null),
     ...panelCommands(input.panels, act, input.scratchOpen ?? false),
+    ...canvasCommands(input.canvas ?? null, act),
     ...projectCommands(input.tree, input.registry, act),
     ...sessionCommands(input.sessions, input.now, input.home, act),
     ...boardCommands(input.boardConnected, input.snapshot, act),

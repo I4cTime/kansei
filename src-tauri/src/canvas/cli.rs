@@ -1,0 +1,242 @@
+//! `kansei show [--kind <kind>] [--title <text>] <path | ->`: add a card to
+//! the canvas of the tab it runs in.
+//!
+//! Runs without GTK or Tauri. Exit codes: 0 with the card id on stdout, 1 for
+//! a rejected card, 2 for a usage error or when there is no canvas; messages
+//! are one line on stderr.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use super::store::{self, Input, Kind, NewCard, Source};
+
+const USAGE: &str = "usage: kansei show [--kind <kind>] [--title <text>] <path | ->";
+
+#[derive(Debug, PartialEq, Eq)]
+struct Show {
+    kind: Kind,
+    title: Option<String>,
+    /// None reads stdin.
+    path: Option<PathBuf>,
+}
+
+/// The kind a file name's extension stands for, in any letter case.
+fn kind_of(path: &Path) -> Option<Kind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" => Kind::Image,
+        "html" | "htm" => Kind::Page,
+        "md" | "markdown" => Kind::Document,
+        "json" => Kind::Chart,
+        "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" => Kind::Media,
+        "mp4" | "m4v" | "webm" | "mkv" | "mov" => Kind::Media,
+        _ => return None,
+    })
+}
+
+fn parse_kind(s: &OsStr) -> Result<Kind, String> {
+    Kind::ALL
+        .into_iter()
+        .find(|k| s == k.as_str())
+        .ok_or_else(|| {
+            format!(
+                "unknown kind {:?}: use {}",
+                s.to_string_lossy(),
+                Kind::ALL.map(Kind::as_str).join(", ")
+            )
+        })
+}
+
+/// Parse what follows `show`. `--` ends the options, for a file whose name
+/// starts with a dash.
+fn parse(args: &[OsString]) -> Result<Show, String> {
+    let (mut kind, mut title, mut target) = (None, None, None);
+    let mut options = true;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut value = || {
+            it.next()
+                .ok_or_else(|| format!("{} needs a value; {USAGE}", arg.to_string_lossy()))
+        };
+        match arg.to_str() {
+            Some("--") if options => options = false,
+            Some("--kind") if options => kind = Some(parse_kind(value()?)?),
+            Some("--title") if options => title = Some(value()?.to_string_lossy().into_owned()),
+            Some(s) if options && s.starts_with('-') && s != "-" => {
+                return Err(format!("unknown option {s}; {USAGE}"));
+            }
+            _ if target.is_some() => return Err(format!("only one file at a time; {USAGE}")),
+            _ => target = Some((arg, options && arg == "-")),
+        }
+    }
+    let Some((target, stdin)) = target.filter(|(t, _)| !t.is_empty()) else {
+        return Err(USAGE.into());
+    };
+    if stdin {
+        return match kind {
+            Some(Kind::Media) => Err("media needs a file, not stdin".into()),
+            Some(kind) => Ok(Show {
+                kind,
+                title,
+                path: None,
+            }),
+            None => Err("reading stdin needs --kind".into()),
+        };
+    }
+    let path = PathBuf::from(target);
+    let kind = kind.or_else(|| kind_of(&path)).ok_or_else(|| {
+        format!(
+            "cannot tell the kind of {} from its name: pass --kind",
+            path.display()
+        )
+    })?;
+    Ok(Show {
+        kind,
+        title,
+        path: Some(path),
+    })
+}
+
+/// The exit code and what to print: the id for 0, else the message.
+fn show(
+    args: &[OsString],
+    root: Result<PathBuf, String>,
+    canvas: Option<OsString>,
+) -> (i32, String) {
+    let target = parse(args).and_then(|s| Ok((s, super::canvas_from_env(&root?, canvas)?)));
+    let (show, canvas) = match target {
+        Ok(t) => t,
+        Err(e) => return (2, e),
+    };
+    let new = NewCard {
+        kind: show.kind,
+        title: show.title,
+        source: Source::Cli,
+        input: match show.path {
+            Some(p) => Input::File(p),
+            None => Input::Inline(Box::new(io::stdin())),
+        },
+    };
+    match store::add(&canvas, new) {
+        Ok(card) => (0, card.id),
+        Err(e) => (1, e),
+    }
+}
+
+/// Run `kansei show` with the arguments after `show`; returns the exit code.
+pub fn run(args: &[OsString]) -> i32 {
+    let (code, text) = show(args, super::root(), std::env::var_os(super::ENV));
+    // Not println!: it panics when the reader is gone, and the card is stored.
+    let _ = if code == 0 {
+        writeln!(io::stdout(), "{text}")
+    } else {
+        writeln!(io::stderr(), "kansei: {}", text.replace(['\n', '\r'], " "))
+    };
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::store::tests::PNG;
+    use super::*;
+    use std::fs;
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(Into::into).collect()
+    }
+
+    fn ok(args: &[&str]) -> (Kind, Option<String>, Option<PathBuf>) {
+        let s = parse(&os(args)).unwrap();
+        (s.kind, s.title, s.path)
+    }
+
+    fn err(args: &[&str]) -> String {
+        parse(&os(args)).unwrap_err()
+    }
+
+    #[test]
+    fn infers_the_kind_from_the_extension() {
+        for (kind, exts) in [
+            (Kind::Image, "png jpg jpeg gif webp avif svg PNG"),
+            (Kind::Page, "html htm"),
+            (Kind::Document, "md markdown"),
+            (Kind::Chart, "json"),
+            (Kind::Media, "mp3 wav ogg oga opus flac m4a aac"),
+            (Kind::Media, "mp4 m4v webm mkv mov"),
+        ] {
+            for ext in exts.split(' ') {
+                assert_eq!(ok(&[&format!("a/b.{ext}")]).0, kind, "{ext}");
+            }
+        }
+        for name in ["a/b.txt", "png", ".png", "a.png/b"] {
+            assert!(err(&[name]).contains("pass --kind"), "{name}");
+        }
+        assert_eq!(ok(&["--kind", "image", "b.txt"]).0, Kind::Image);
+        assert_eq!(ok(&["--kind", "document", "b.html"]).0, Kind::Document);
+    }
+
+    #[test]
+    fn parses_options_in_any_order() {
+        let want = (Kind::Page, Some("My page".into()), Some("x".into()));
+        assert_eq!(ok(&["--kind", "page", "--title", "My page", "x"]), want);
+        assert_eq!(ok(&["x", "--title", "My page", "--kind", "page"]), want);
+        assert_eq!(ok(&["--", "-a.png"]).2, Some("-a.png".into()));
+        assert_eq!(ok(&["--title", "--kind", "a.png"]).1, Some("--kind".into()));
+        // stdin, and a file called "-".
+        assert_eq!(ok(&["--kind", "image", "-"]).2, None);
+        assert_eq!(ok(&["--kind", "image", "--", "-"]).2, Some("-".into()));
+    }
+
+    #[test]
+    fn usage_errors() {
+        assert_eq!(err(&[]), USAGE);
+        assert_eq!(err(&[""]), USAGE);
+        assert_eq!(err(&["--title", "x"]), USAGE);
+        assert!(err(&["--kind"]).starts_with("--kind needs a value"));
+        assert!(err(&["a.png", "--title"]).starts_with("--title needs a value"));
+        assert!(err(&["--kind", "picture", "a"]).starts_with("unknown kind \"picture\""));
+        assert!(err(&["--help"]).starts_with("unknown option --help"));
+        assert!(err(&["a.png", "b.png"]).starts_with("only one file"));
+        assert_eq!(err(&["-"]), "reading stdin needs --kind");
+        assert_eq!(
+            err(&["--kind", "media", "-"]),
+            "media needs a file, not stdin"
+        );
+    }
+
+    #[test]
+    fn exit_codes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("canvas");
+        let canvas = root.join("tab-1");
+        let png = tmp.path().join("a.png");
+        let html = tmp.path().join("a.html");
+        fs::write(&png, PNG).unwrap();
+        fs::write(&html, "<p>").unwrap();
+        let env = || Some(canvas.clone().into_os_string());
+        let go = |p: &Path, env| show(&[p.into()], Ok(root.clone()), env);
+
+        let (code, id) = go(&png, env());
+        assert_eq!(code, 0);
+        let (cards, _) = store::list(&canvas).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!((&cards[0].id, cards[0].source), (&id, Source::Cli));
+
+        assert_eq!(
+            go(&html, env()),
+            (1, "page cards are not supported yet".into())
+        );
+        assert_eq!(go(&tmp.path().join("nope.png"), env()).0, 1);
+        assert_eq!(
+            go(&png, None),
+            (
+                2,
+                "Not inside a Kansei tab: KANSEI_CANVAS is not set".into()
+            )
+        );
+        assert_eq!(go(&png, Some(tmp.path().into())).0, 2);
+        assert_eq!(show(&[], Ok(root.clone()), env()).0, 2);
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 1);
+    }
+}

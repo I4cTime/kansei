@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BoardItem, BoardSnapshot, SearchHit, Session, WorkspaceNode } from "../../lib/ipc";
 import type { Tab } from "../tabState";
-import { boardCommands, buildCommands, panelCommands, projectCommands, sessionCommands, tabCommands, themeCommands, transcriptCommands, type PaletteActions, type PaletteInput } from "./commands";
+import { boardCommands, buildCommands, canvasCommands, panelCommands, projectCommands, sessionCommands, tabCommands, themeCommands, transcriptCommands, type PaletteActions, type PaletteInput } from "./commands";
 import { GROUP_ORDER, pushRecent, rank } from "./fuzzy";
 
 const act = (): PaletteActions => ({
@@ -19,6 +19,8 @@ const act = (): PaletteActions => ({
   openPanel: vi.fn(),
   toggleSidebar: vi.fn(),
   toggleScratch: vi.fn(),
+  toggleCanvas: vi.fn(),
+  clearCanvas: vi.fn(),
   openProject: vi.fn(),
   openProjectWith: vi.fn(),
   resumeSession: vi.fn(),
@@ -43,6 +45,8 @@ const tab = (key: string, title: string, cwd: string, status: Tab["status"] = "a
   pid: null,
   sessionId: null,
   resumeSession: null,
+  canvas: `canvas-${key}`,
+  canvasOpen: false,
 });
 
 describe("tabCommands", () => {
@@ -134,6 +138,30 @@ describe("panelCommands", () => {
     void list[14].run();
     expect(a.toggleScratch).toHaveBeenCalled();
     expect(panelCommands(panels, a, true)[14]).toMatchObject({ id: "scratch:toggle", title: "Close scratchpad" });
+  });
+});
+
+describe("canvasCommands", () => {
+  const rows = (state: Parameters<typeof canvasCommands>[0]) => canvasCommands(state, act()).map((c) => [c.id, c.title, c.disabled ?? null]);
+
+  it("opens or closes the pane with its shortcut as the hint, and clears", () => {
+    const a = act();
+    const [toggle, clear] = canvasCommands({ open: false, cards: 2 }, a);
+    expect(toggle).toMatchObject({ id: "canvas:toggle", group: "Panels", title: "Open canvas", hint: "Ctrl+Shift+G" });
+    expect(clear).toMatchObject({ id: "canvas:clear", group: "Panels", title: "Clear canvas" });
+    void toggle.run();
+    void clear.run();
+    expect(a.toggleCanvas).toHaveBeenCalledOnce();
+    expect(a.clearCanvas).toHaveBeenCalledOnce();
+    expect(rows({ open: true, cards: 2 })).toEqual([
+      ["canvas:toggle", "Close canvas", null],
+      ["canvas:clear", "Clear canvas", null],
+    ]);
+  });
+
+  it("is disabled without a tab, and Clear without cards", () => {
+    expect(rows(null).map((r) => r[2])).toEqual(["No tab open", "No tab open"]);
+    expect(rows({ open: true, cards: 0 }).map((r) => r[2])).toEqual([null, "The canvas is empty"]);
   });
 });
 

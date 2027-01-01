@@ -1,0 +1,48 @@
+// An image card's body (CONTRACT.md "Canvas", Card bodies): the stored image in
+// an <img> (an SVG too: there it runs no script and loads nothing), contained
+// on the sunken background, and a footer with the pixel and byte sizes.
+import { useState } from "react";
+import { ImageOff } from "lucide-react";
+import { canvas } from "../../lib/ipc";
+import { IMAGE_MAX_SHARE, cardBytes, cardTitle, isSvg, pixelSize, type CanvasCard } from "../model";
+
+/** `listHeight`: the visible height of the list, for the in-list cap (0 = not measured yet). */
+export function ImageCard({ card, canvasId, expanded, listHeight }: { card: CanvasCard; canvasId: string; expanded: boolean; listHeight: number }) {
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const pixels = pixelSize(size);
+
+  const picture = failed ? (
+    <div data-canvas-image-error className="flex items-center gap-2 py-6 text-xs text-fg-muted">
+      <ImageOff size={14} strokeWidth={1.75} className="shrink-0" />
+      The image could not be shown
+    </div>
+  ) : (
+    <img
+      src={canvas.url(canvasId, card.id)}
+      alt={cardTitle(card)}
+      draggable={false}
+      onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+      onError={() => setFailed(true)}
+      // An expanded SVG fills the pane (it scales without loss); pixels are never blown up.
+      className={`block min-w-0 object-contain ${expanded ? (isSvg(card) ? "h-full w-full" : "max-h-full max-w-full") : "max-w-full"}`}
+      style={expanded ? undefined : { maxHeight: listHeight > 0 ? Math.round(listHeight * IMAGE_MAX_SHARE) : "60vh" }}
+    />
+  );
+
+  return (
+    <>
+      {expanded ? (
+        <div className="relative min-h-0 flex-1 bg-bg-sunken">
+          <div className="absolute inset-2 flex items-center justify-center">{picture}</div>
+        </div>
+      ) : (
+        <div className={`flex items-center justify-center bg-bg-sunken ${size || failed ? "" : "min-h-24"}`}>{picture}</div>
+      )}
+      <div data-canvas-image-footer className="flex shrink-0 items-center gap-3 border-t border-border px-2 py-1 text-[11px] text-fg-muted tabular-nums">
+        {pixels && <span>{pixels}</span>}
+        <span>{cardBytes(card.bytes)}</span>
+      </div>
+    </>
+  );
+}

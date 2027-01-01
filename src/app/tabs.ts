@@ -1,7 +1,8 @@
 // Tab store API (atoms re-exported from tabState.ts) and persistence to
-// <appData>/tabs.json: { version: 1, active: number, tabs: { title, cwd, command, args, sessionId? }[],
+// <appData>/tabs.json: { version: 1, active: number, tabs: { title, cwd, command, args, sessionId?, canvas?, canvasOpen? }[],
 // split: { right: number | null, ratio } } (split.ts; right is an index into tabs;
-// sessionId is the tab's newest Claude session, resumed on restore, see resume.ts).
+// sessionId is the tab's newest Claude session, resumed on restore, see resume.ts;
+// canvas is the tab's canvas id and canvasOpen its pane, see src/canvas/state.ts).
 // Claude tabs keep command "claude" there (never the resolved path), so a later
 // prefs.claudeCommand change applies to restored tabs too.
 import { open } from "@tauri-apps/plugin-dialog";
@@ -24,6 +25,10 @@ export type TabSpec = {
   title?: string;
   /** Restore only: the remembered Claude session, resumed on the first spawn when it still has a transcript. */
   sessionId?: string | null;
+  /** Restore only: the remembered canvas id; a new one without it. */
+  canvas?: string;
+  /** Restore only: the canvas pane was open. */
+  canvasOpen?: boolean;
 };
 
 let homeDir: string | null = null;
@@ -61,6 +66,8 @@ function makeTab(spec: TabSpec): Tab {
     pid: null,
     sessionId: spec.sessionId ?? null,
     resumeSession: spec.sessionId ?? null,
+    canvas: spec.canvas ?? uuid(),
+    canvasOpen: spec.canvasOpen ?? false,
   };
 }
 
@@ -194,6 +201,8 @@ export async function restoreTabs(): Promise<void> {
   if (restoreStarted) return;
   restoreStarted = true;
   let path: string | null = null;
+  /** tabs.json was read and has entries without a canvas id (written before the canvas). */
+  let newIds = false;
   try {
     const paths = await getPaths();
     homeDir = paths.home;
@@ -206,8 +215,9 @@ export async function restoreTabs(): Promise<void> {
         toastError(e, "Could not read tabs.json");
       }
     }
+    newIds = !!file && file.tabs.some((t) => !t.canvas);
     if (!file) file = { version: 1, active: 0, tabs: [{ title: "", cwd: paths.home, command: CLAUDE, args: [] }] };
-    const tabs = file.tabs.map((t) => makeTab({ cwd: t.cwd, command: t.command, args: t.args, title: t.title, sessionId: t.sessionId }));
+    const tabs = file.tabs.map((t) => makeTab({ cwd: t.cwd, command: t.command, args: t.args, title: t.title, sessionId: t.sessionId, canvas: t.canvas, canvasOpen: t.canvasOpen }));
     store.set(tabsAtom, tabs);
     const activeIndex = Math.min(Math.max(0, file.active), tabs.length - 1);
     const active = tabs[activeIndex];
@@ -221,6 +231,8 @@ export async function restoreTabs(): Promise<void> {
   if (!path) return;
   const target = path;
   let lastWritten = serialize();
+  // Keep the canvas ids just made: without another change the next start would make new ones and lose the cards.
+  if (newIds) files.writeText(target, lastWritten).catch((e) => toastError(e, "Could not save tabs.json"));
   const persist = debounce(() => {
     const text = serialize();
     if (text === lastWritten) return;

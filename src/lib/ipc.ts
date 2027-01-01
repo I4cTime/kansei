@@ -1,6 +1,7 @@
 // Typed wrappers over Tauri invoke/listen. Shared contract, see CONTRACT.md.
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { cardUrl, type CanvasCard } from "../canvas/model";
 
 export type Paths = {
   home: string;
@@ -202,9 +203,10 @@ export type ActivityDay = { date: string; projects: Record<string, number> };
 export const pty = {
   /**
    * tabKey sets KANSEI_TAB in the child's env; hookEvents (with a tabKey) adds KANSEI_EVENTS, for a spawn whose args
-   * carry Kansei's hook settings (CONTRACT.md "Tab status and context gauge").
+   * carry Kansei's hook settings (CONTRACT.md "Tab status and context gauge"); canvasId sets KANSEI_CANVAS to that
+   * canvas's dir, which it creates (CONTRACT.md "Canvas").
    */
-  spawn: (a: { cwd: string; command: string; args: string[]; cols: number; rows: number; tabKey?: string; hookEvents?: boolean }) =>
+  spawn: (a: { cwd: string; command: string; args: string[]; cols: number; rows: number; tabKey?: string; hookEvents?: boolean; canvasId?: string }) =>
     invoke<{ id: string; pid?: number | null }>("pty_spawn", a),
   write: (id: string, data: string) => invoke<null>("pty_write", { id, data }),
   resize: (id: string, cols: number, rows: number) => invoke<null>("pty_resize", { id, cols, rows }),
@@ -625,6 +627,25 @@ export const activity = {
     listen<TabActivity[]>("tabs:activity", (ev) => cb(ev.payload)),
   /** Desktop notification (omarchy-notification-send, else notify-send); false when neither exists. */
   notify: (a: { title: string; body: string }) => invoke<boolean>("notify", a),
+};
+
+/** The canvas (CONTRACT.md "Canvas"); a canvas id is a tab's `Tab.canvas`. */
+export const canvas = {
+  /** The canvases of the open tabs; a change in one of them fires canvas:changed. */
+  watch: (ids: string[]) => invoke<null>("canvas_watch", { ids }),
+  /** Newest first. */
+  list: (canvasId: string) => invoke<CanvasCard[]>("canvas_list", { canvasId }),
+  /** The stored text of a card (an SVG image's source). */
+  text: (canvasId: string, cardId: string) => invoke<string>("canvas_text", { canvasId, cardId }),
+  remove: (canvasId: string, cardId: string) => invoke<null>("canvas_delete", { canvasId, cardId }),
+  clear: (canvasId: string) => invoke<null>("canvas_clear", { canvasId }),
+  /** Remove canvases not in `keep` that are older than 14 days. */
+  gc: (keep: string[]) => invoke<null>("canvas_gc", { keep }),
+  /** Put the stored image on the clipboard under its own MIME type. */
+  copyImage: (canvasId: string, cardId: string) => invoke<null>("canvas_copy_image", { canvasId, cardId }),
+  /** The card's content URL on the kcanvas protocol. */
+  url: (canvasId: string, cardId: string, name?: "asset" | "media") => cardUrl(convertFileSrc("", "kcanvas"), canvasId, cardId, name),
+  onChanged: (cb: (canvasId: string) => void): Promise<UnlistenFn> => listen<{ canvasId: string }>("canvas:changed", (ev) => cb(ev.payload.canvasId)),
 };
 
 /** Decode a base64 pty chunk to bytes for term.write(). */

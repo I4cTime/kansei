@@ -31,6 +31,10 @@ export type Tab = {
    * resume (terminals.ts). Not persisted.
    */
   resumeSession: string | null;
+  /** The tab's canvas id (CONTRACT.md "Canvas"), made with the tab and persisted, so its cards survive a restart. */
+  canvas: string;
+  /** The canvas pane shows while this tab is active. Persisted. */
+  canvasOpen: boolean;
 };
 
 export const tabsAtom = atom<Tab[]>([]);

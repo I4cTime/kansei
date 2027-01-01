@@ -4,9 +4,10 @@
 // per tab; terminals.ts asks session_resumable and merges `--resume <id>` into
 // the spawn args of a restored Claude tab. The persisted args never change.
 //
-// Type imports only, so the tests need no Tauri.
+// Type imports and pure modules only, so the tests need no Tauri.
 import type { TabActivity } from "../lib/ipc";
 import type { Tab } from "./tabState";
+import { canvasIdOf } from "../canvas/model";
 
 /** The logical Claude command (prefs.ts CLAUDE; repeated here to keep this module free of Tauri imports). */
 const CLAUDE = "claude";
@@ -19,10 +20,13 @@ export function sessionIdOf(v: unknown): string | null {
   return typeof v === "string" && SESSION_ID_RE.test(v) ? v : null;
 }
 
-/** One entry of tabs.json `tabs`. `sessionId` is absent when the tab has none (and in files written before it). */
-export type TabEntry = { title: string; cwd: string; command: string; args: string[]; sessionId?: string };
+/**
+ * One entry of tabs.json `tabs`. `sessionId` is absent when the tab has none (and in files written before it);
+ * `canvas` (the tab's canvas id) in files written before the canvas, `canvasOpen` while the pane is closed.
+ */
+export type TabEntry = { title: string; cwd: string; command: string; args: string[]; sessionId?: string; canvas?: string; canvasOpen?: boolean };
 
-/** Parse one tabs.json entry; null when it lacks a string cwd or command. A malformed sessionId is dropped. */
+/** Parse one tabs.json entry; null when it lacks a string cwd or command. A malformed sessionId or canvas id is dropped. */
 export function parseTabEntry(raw: unknown): TabEntry | null {
   if (!raw || typeof raw !== "object") return null;
   const t = raw as Record<string, unknown>;
@@ -35,13 +39,18 @@ export function parseTabEntry(raw: unknown): TabEntry | null {
   };
   const id = sessionIdOf(t.sessionId);
   if (id) entry.sessionId = id;
+  const canvas = canvasIdOf(t.canvas);
+  if (canvas) entry.canvas = canvas;
+  if (t.canvasOpen === true) entry.canvasOpen = true;
   return entry;
 }
 
-/** The tabs.json entry for a tab; `sessionId` only when the tab has one. */
-export function tabEntry(tab: Pick<Tab, "title" | "cwd" | "command" | "args" | "sessionId">): TabEntry {
+/** The tabs.json entry for a tab; `sessionId` only when the tab has one, `canvasOpen` only when it is open. */
+export function tabEntry(tab: Pick<Tab, "title" | "cwd" | "command" | "args" | "sessionId"> & Partial<Pick<Tab, "canvas" | "canvasOpen">>): TabEntry {
   const entry: TabEntry = { title: tab.title, cwd: tab.cwd, command: tab.command, args: tab.args };
   if (tab.sessionId) entry.sessionId = tab.sessionId;
+  if (tab.canvas) entry.canvas = tab.canvas;
+  if (tab.canvasOpen) entry.canvasOpen = true;
   return entry;
 }
 

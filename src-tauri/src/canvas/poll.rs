@@ -1,0 +1,184 @@
+//! The `canvas-poll` thread: notices cards that other processes added.
+//!
+//! Adding or removing a card renames a dir inside `cards/`, which moves the
+//! modification time of `cards/`, so one `stat` per open tab is the whole
+//! check. The data dir is outside `watch.rs` on purpose.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use tauri::{AppHandle, Manager};
+
+const TICK: Duration = Duration::from_millis(250);
+/// File times move in steps of a few ms. A dir changed less than this ago can
+/// change again without its time moving, so it is looked at again next tick.
+const SETTLE: Duration = Duration::from_millis(20);
+
+struct Watched {
+    cards: PathBuf,
+    /// The time last reported; None while the dir does not exist.
+    seen: Option<SystemTime>,
+    /// Read before it settled: report once it has.
+    unsettled: bool,
+}
+
+/// The canvases of the open tabs, by id.
+#[derive(Default)]
+pub struct CanvasState {
+    watched: Mutex<BTreeMap<String, Watched>>,
+}
+
+fn mtime(cards: &Path) -> Option<SystemTime> {
+    fs::metadata(cards).and_then(|m| m.modified()).ok()
+}
+
+fn is_settled(t: Option<SystemTime>, now: SystemTime) -> bool {
+    // A time in the future counts as settled, or it would never be reported.
+    t.is_none_or(|t| now.duration_since(t).map_or(true, |age| age >= SETTLE))
+}
+
+impl CanvasState {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Watched>> {
+        self.watched.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Replace the watched set. A canvas that stays keeps its state, a new one
+    /// starts from what is on disk now.
+    pub fn watch(&self, root: &Path, ids: &[String]) -> Result<(), String> {
+        let dirs = ids
+            .iter()
+            .map(|id| Ok((id, super::canvas_dir(root, id)?.join("cards"))))
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut watched = self.lock();
+        let mut old = std::mem::take(&mut *watched);
+        for (id, cards) in dirs {
+            let w = old.remove(id).unwrap_or_else(|| {
+                let seen = mtime(&cards);
+                Watched {
+                    unsettled: !is_settled(seen, SystemTime::now()),
+                    cards,
+                    seen,
+                }
+            });
+            watched.insert(id.clone(), w);
+        }
+        Ok(())
+    }
+
+    /// The canvases that changed since the last call.
+    fn changed(&self, now: SystemTime) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, w) in self.lock().iter_mut() {
+            let t = mtime(&w.cards);
+            if !is_settled(t, now) {
+                w.unsettled = true;
+            } else if w.unsettled || t != w.seen {
+                w.unsettled = false;
+                w.seen = t;
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+}
+
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    let spawned = thread::Builder::new()
+        .name("canvas-poll".into())
+        .spawn(move || {
+            loop {
+                thread::sleep(TICK);
+                for id in app.state::<CanvasState>().changed(SystemTime::now()) {
+                    super::emit_changed(&app, &id);
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        crate::watchdog::note(&format!("canvas: could not start poller: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::store;
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A moment at which everything written so far has settled.
+    fn later() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(1)
+    }
+
+    fn set_mtime(dir: &Path, t: SystemTime) {
+        fs::File::open(dir).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn reports_added_and_deleted_cards_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let state = CanvasState::default();
+        state.watch(root, &ids(&["a", "b"])).unwrap();
+        assert!(state.changed(later()).is_empty());
+
+        // The first card also creates cards/.
+        let add = || store::add(&root.join("b"), store::tests::inline(store::tests::PNG)).unwrap();
+        let card = add();
+        assert_eq!(state.changed(later()), ["b"]);
+        assert!(state.changed(later()).is_empty());
+
+        set_mtime(&root.join("b/cards"), SystemTime::UNIX_EPOCH);
+        assert_eq!(state.changed(later()), ["b"]);
+        store::delete(&root.join("b"), &card.id).unwrap();
+        assert_eq!(state.changed(later()), ["b"]);
+
+        // Watching again keeps the state; an unwatched canvas is silent.
+        state.watch(root, &ids(&["b"])).unwrap();
+        assert!(state.changed(later()).is_empty());
+        add();
+        state.watch(root, &ids(&["b"])).unwrap();
+        assert_eq!(state.changed(later()), ["b"]);
+        state.watch(root, &[]).unwrap();
+        add();
+        assert!(state.changed(later()).is_empty());
+    }
+
+    #[test]
+    fn a_fresh_change_waits_until_it_settles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cards = tmp.path().join("a/cards");
+        fs::create_dir_all(&cards).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(60);
+        set_mtime(&cards, t);
+        let state = CanvasState::default();
+        state.watch(tmp.path(), &ids(&["a"])).unwrap();
+
+        let moved = t + Duration::from_secs(1);
+        set_mtime(&cards, moved);
+        assert!(state.changed(moved + Duration::from_millis(5)).is_empty());
+        assert_eq!(state.changed(moved + Duration::from_millis(255)), ["a"]);
+        // Watched within the step of a change: reported once, in case more
+        // came in the same step.
+        set_mtime(&cards, SystemTime::now() + Duration::from_secs(60));
+        let now = mtime(&cards).unwrap();
+        assert!(!is_settled(Some(now), now));
+        assert!(is_settled(Some(now), now - Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_bad_id_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = CanvasState::default();
+        state.watch(tmp.path(), &ids(&["a"])).unwrap();
+        assert!(state.watch(tmp.path(), &ids(&["b", "../c"])).is_err());
+        assert_eq!(state.lock().keys().collect::<Vec<_>>(), ["a"]);
+    }
+}

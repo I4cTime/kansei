@@ -1,0 +1,137 @@
+// Canvas (CONTRACT.md "Canvas"): pure rules, tested in model.test.ts. Cards and
+// their order, which cards count as unseen, the pane width clamp, the texts a
+// card shows, its copy actions and its content URL. The live atoms are in
+// state.ts, the pane in CanvasPane.tsx.
+//
+// No Tauri imports, so the tests need no Tauri.
+import { formatSize, relativeTime } from "../panels/shared/format";
+import { basename } from "../panels/shared/paths";
+
+export type CardKind = "image" | "chart" | "document" | "page" | "media";
+
+/** One card.json, as canvas_list returns it. */
+export type CanvasCard = {
+  v: number;
+  /** "<13 digit epoch ms>-<8 hex>": sorting the ids sorts by time. */
+  id: string;
+  kind: CardKind;
+  title: string;
+  createdMs: number;
+  source: "cli" | "mcp" | "hook";
+  mime: string;
+  bytes: number;
+  /** Images only. */
+  sha256: string | null;
+  /** Absolute path the content was read from; null for inline content. */
+  origin: string | null;
+  media: "audio" | "video" | null;
+};
+
+/** Pane width in px: the default, the least, and the most prefs.json keeps. */
+export const CANVAS_DEFAULT = 480;
+export const CANVAS_MIN = 320;
+export const CANVAS_PREF_MAX = 4000;
+/** The pane takes at most this share of the row it shares with the terminal area. */
+export const CANVAS_MAX_SHARE = 0.6;
+/** An image in the list is at most this share of the list's height. */
+export const IMAGE_MAX_SHARE = 0.6;
+
+/** A canvas id follows the tab key rule (Rust `valid_tab_key`). */
+const CANVAS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** `v` when it is a canvas id, else null. */
+export function canvasIdOf(v: unknown): string | null {
+  return typeof v === "string" && CANVAS_ID_RE.test(v) ? v : null;
+}
+
+/** The pane width for a wanted width and the row's width (0 = not measured yet). */
+export function clampCanvasWidth(w: number, row: number): number {
+  const want = Number.isFinite(w) ? w : CANVAS_DEFAULT;
+  const max = row > 0 ? Math.max(CANVAS_MIN, Math.floor(row * CANVAS_MAX_SHARE)) : CANVAS_PREF_MAX;
+  return Math.round(Math.min(max, Math.max(CANVAS_MIN, want)));
+}
+
+/** Newest first, by id; the given array is not changed. */
+export function sortCards(cards: readonly CanvasCard[]): CanvasCard[] {
+  return [...cards].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+}
+
+/**
+ * The cards of `next` that just arrived: those not in `prev`, or, on the first
+ * read of a canvas (`prev` null), those made since the app began to follow it
+ * (`since`, epoch ms). Cards from before a restart are therefore not new.
+ */
+export function arrivedIds(prev: readonly CanvasCard[] | null, next: readonly CanvasCard[], since: number): string[] {
+  if (!prev) return next.filter((c) => c.createdMs >= since).map((c) => c.id);
+  const had = new Set(prev.map((c) => c.id));
+  return next.filter((c) => !had.has(c.id)).map((c) => c.id);
+}
+
+/**
+ * The unseen card ids after a change: none while the canvas is on screen, else
+ * the earlier ones that still exist plus the arrived ones.
+ */
+export function nextUnseen(unseen: readonly string[], cards: readonly CanvasCard[], arrived: readonly string[], visible: boolean): string[] {
+  if (visible) return [];
+  const want = new Set([...unseen, ...arrived]);
+  return cards.filter((c) => want.has(c.id)).map((c) => c.id);
+}
+
+/** The count on the rail button: "99+" past 99. */
+export function unseenText(n: number): string {
+  return n > 99 ? "99+" : String(n);
+}
+
+/** "just now", "5 min ago", ...: the app's relative time. */
+export function cardAge(createdMs: number, now: number): string {
+  return relativeTime(createdMs, now);
+}
+
+/** "512 B", "3.4 KB", ...: the app's sizes. */
+export function cardBytes(bytes: number): string {
+  return formatSize(bytes);
+}
+
+/** "1280 x 720", or null when the image has no pixel size (some SVGs). */
+export function pixelSize(size: { w: number; h: number } | null): string | null {
+  return size && size.w > 0 && size.h > 0 ? `${size.w} x ${size.h}` : null;
+}
+
+const KIND_LABEL: Record<CardKind, string> = { image: "Image", chart: "Chart", document: "Document", page: "Page", media: "Media" };
+
+/** The kind's name; "Card" for a kind this version does not know. */
+export function kindLabel(kind: string): string {
+  return (KIND_LABEL as Record<string, string | undefined>)[kind] ?? "Card";
+}
+
+/** The card's title, else the file name of its origin, else the kind's name. */
+export function cardTitle(card: Pick<CanvasCard, "title" | "origin" | "kind">): string {
+  return card.title.trim() || (card.origin ? basename(card.origin) : "") || kindLabel(card.kind);
+}
+
+export function isSvg(card: Pick<CanvasCard, "mime">): boolean {
+  return card.mime.split(";")[0].trim().toLowerCase() === "image/svg+xml";
+}
+
+export type CopyAction = { id: "image" | "source" | "path"; label: string };
+
+/**
+ * What Copy offers for a card, the main action first. Images only for now: the
+ * picture (for an SVG its text), and the path when the card came from a file.
+ */
+export function copyActions(card: Pick<CanvasCard, "kind" | "mime" | "origin">): CopyAction[] {
+  if (card.kind !== "image") return [];
+  const out: CopyAction[] = [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }];
+  if (card.origin) out.push({ id: "path", label: "Copy path" });
+  return out;
+}
+
+/** A card's content URL under the kcanvas base ("kcanvas://localhost/"); the slashes stay as they are. */
+export function cardUrl(base: string, canvasId: string, cardId: string, name: "asset" | "media" = "asset"): string {
+  return `${base.replace(/\/+$/, "")}/${canvasId}/${cardId}/${name}`;
+}
+
+/** "Clear 1 card?", "Clear 12 cards?" */
+export function clearQuestion(n: number): string {
+  return `Clear ${n} ${n === 1 ? "card" : "cards"}?`;
+}

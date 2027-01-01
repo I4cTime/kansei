@@ -11,6 +11,7 @@ export type ShortcutAction =
   | { type: "palette" }
   | { type: "toggleSplit" }
   | { type: "toggleScratch" }
+  | { type: "toggleCanvas" }
   | { type: "find" };
 
 /**
@@ -58,6 +59,8 @@ export function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
       return { type: "toggleSplit" };
     case "Space":
       return { type: "toggleScratch" };
+    case "KeyG":
+      return { type: "toggleCanvas" };
     case "KeyF":
       return { type: "find" };
   }

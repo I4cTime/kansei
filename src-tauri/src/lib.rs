@@ -1,6 +1,7 @@
 mod activity;
 mod board;
 mod breakdown;
+mod canvas;
 mod context;
 mod files;
 mod hook_events;
@@ -24,21 +25,39 @@ use tauri::{Manager, RunEvent};
 
 mod driver;
 
+/// Run the subcommand named by the first argument and return its exit code, or
+/// None to start the app. Nothing here may initialise GTK or Tauri.
+pub fn headless(args: &[std::ffi::OsString]) -> Option<i32> {
+    let (name, rest) = args.split_first()?;
+    match name.to_str()? {
+        "show" => Some(canvas::cli::run(rest)),
+        _ => None,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     files::migrate_legacy_dirs();
+    let hook_events = hook_events::HookEvents::setup();
+    canvas::setup();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(pty::PtyState::default())
-        .manage(hook_events::HookEvents::setup())
+        .manage(hook_events)
         .manage(driver::DriverState::default())
         .manage(watch::WatchState::default())
+        .manage(canvas::poll::CanvasState::default())
+        .register_asynchronous_uri_scheme_protocol(
+            canvas::protocol::SCHEME,
+            canvas::protocol::handle,
+        )
         .setup(|app| {
             driver::start(app.handle());
             watchdog::start(app.handle());
             theme::start(app.handle());
             activity::start(app.handle());
+            canvas::poll::start(app.handle());
             board::startup_render();
             Ok(())
         })
@@ -100,6 +119,13 @@ pub fn run() {
             activity::notify,
             hook_events::hook_events_info,
             hook_events::hook_events_status,
+            canvas::canvas_watch,
+            canvas::canvas_list,
+            canvas::canvas_text,
+            canvas::canvas_delete,
+            canvas::canvas_clear,
+            canvas::canvas_gc,
+            canvas::canvas_copy_image,
             watch::watch_configure,
             watch::watch_status,
         ])

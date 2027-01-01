@@ -53,6 +53,24 @@ describe("parseTabEntry / tabEntry", () => {
   });
 });
 
+describe("tabs.json canvas fields", () => {
+  const base = { title: "t", cwd: "/w", command: "claude", args: [] };
+
+  it("round-trips the canvas id and the open pane", () => {
+    const open = tabEntry({ ...base, sessionId: null, canvas: "c-1", canvasOpen: true });
+    expect(open).toEqual({ ...base, canvas: "c-1", canvasOpen: true });
+    expect(parseTabEntry(JSON.parse(JSON.stringify(open)))).toEqual(open);
+    const closed = tabEntry({ ...base, sessionId: A, canvas: "c-1", canvasOpen: false });
+    expect(closed).toEqual({ ...base, sessionId: A, canvas: "c-1" });
+    expect(parseTabEntry(JSON.parse(JSON.stringify(closed)))).toEqual(closed);
+  });
+
+  it("leaves the id out for an old or malformed entry, so the restore makes a new one", () => {
+    expect(parseTabEntry(base)).toEqual(base);
+    for (const canvas of ["../etc", "a/b", "", 7, null]) expect(parseTabEntry({ ...base, canvas, canvasOpen: "yes" })).toEqual(base);
+  });
+});
+
 describe("withResume", () => {
   it("puts --resume <id> first on plain args", () => {
     expect(withResume([], A)).toEqual(["--resume", A]);
