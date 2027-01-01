@@ -4771,3 +4771,124 @@ Accepted limits: the sizes are what the file states, so picture data that is
 larger than its header says is left to the decoder; there is no limit on
 frames times pixels (GIF, animated WebP, APNG); one very long path with an
 ordinary dash is still plain.
+
+### Page cards in a window of their own (design, 2027-01-01; kansei#63)
+
+A page card is HTML that Kansei stores but never draws in its own webview.
+The card in the pane has a title, the size and two actions: "Open page" and
+"Copy source". "Open page" starts a helper process, `kansei page-view`, that
+owns one window with one bare WebKitWebView. Nothing of the app is in that
+process: no wry, no Tauri, no message handler, no app URI scheme.
+
+Why a helper and not a view inside the app's process (read in the sources
+of tauri 2.13.1, wry 0.58.2, webkit2gtk 3.1.0 and WebKitGTK 2.54.3): a view
+in the app's process shares the app's network process even with a fresh
+ephemeral context; several WebKit failures end in `g_error`, which would end
+Kansei and its terminals; WebKit's own memory limit is a timer in the page's
+process that a loop which never yields does not reach, and a kernel limit
+cannot be put on a child that WebKit starts itself; and the page's window
+would share the GTK main thread with the terminals.
+
+Store, producers:
+
+- `page` is a supported kind: UTF-8 text by the document's text check, at
+  most 4 MiB, stored as given, mime `text/html; charset=utf-8`, no `render`,
+  `sha256: null`. `kansei show report.html` (`html`, `htm`), `--kind page`
+  with a path or `-`.
+- Tool `page { html | path, title? }`, allowed by its exact name: the page
+  does nothing until the user opens it, and then runs outside the app. A
+  `path` must name a `.html` or `.htm` file, not hidden, inside the roots,
+  by the rule of the `document` tool. The description says: a page opens in
+  a window of its own when the user presses "Open page"; it has no network
+  at all, so everything must be inline (styles, scripts, images and fonts
+  as `data:` URLs); scripts run; nothing comes back.
+- The `kcanvas` protocol still serves images only and never `text/html`.
+
+Opening:
+
+- Command `canvas_open_page(canvasId, cardId)` (main window only) checks the
+  card, then starts
+  `systemd-run --user --scope --quiet --collect -p MemoryMax=1G -p
+  MemorySwapMax=0 -p OOMPolicy=kill -p TasksMax=256 -p CPUQuota=150% --
+  <kansei> page-view <card dir>/asset --title <title>`
+  with stdin a pipe that Kansei keeps open, and records the child per
+  (canvas, card). A card that is already open is not opened twice ("This
+  page is already open"). At most 4 page windows at a time ("Close a page
+  window first: 4 are open"). `<kansei>` is `canvas::program()`; inside an
+  AppImage the AppImage's library variables are removed for the child of
+  `systemd-run` as far as that is needed (to verify).
+- Without `systemd-run`, or when the helper cannot enter its namespaces or
+  start WebKit's sandbox, the page is not opened and the card says why. No
+  protection is dropped silently.
+- Events: `canvas:page { canvasId, cardId, open: bool, reason?: string }`
+  when a helper starts and when it ends (`reason` from its exit: closed,
+  stopped for memory, crashed, could not start and why). The card shows
+  "Open" while its window is open and offers "Close page"
+  (`canvas_close_page`).
+- Helpers are ended (stdin closed, then SIGKILL of the scope's processes
+  after 2 s) when their card is deleted, the canvas is cleared or removed,
+  the tab closes, and when the app exits.
+
+The helper, `kansei page-view <file> --title <text>` (dispatched in `main()`
+with the other headless commands, before Tauri):
+
+1. Reads the file (at most 4 MiB + 1) and closes it.
+2. While still single-threaded: `unshare(CLONE_NEWUSER | CLONE_NEWNET)`,
+   writes `setgroups` deny and the uid and gid maps to itself. From here
+   the process and all its children have no network device at all, loopback
+   included. Failure ends the helper with exit 3 and a message.
+3. Applies the NVIDIA workarounds of `main()`.
+4. `glib::set_prgname("kansei-page")` (the window's class on Wayland),
+   `gtk::init`, a plain `gtk::Window` (900 x 700, title "<card title> -
+   page"), and a `webkit2gtk::WebView` on a fresh `WebContext` with an
+   ephemeral `WebsiteDataManager`, `set_sandbox_enabled(true)`, memory
+   pressure settings (limit 512 MB, kill threshold 1.0, poll 1 s), a proxy
+   that leads nowhere (`http://127.0.0.1:9`), a new `UserContentManager`
+   with nothing registered, and `HardwareAccelerationPolicy::Never`.
+5. One policy through `default_content_security_policy` (it replaces every
+   policy the page brings): `sandbox allow-scripts; default-src 'none';
+   script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:
+   blob:; font-src data:; media-src data: blob:; base-uri 'none';
+   form-action 'none'`.
+6. Settings off: WebGL, WebRTC, media stream, developer extras, local
+   storage and databases, page cache, hyperlink auditing, clipboard access
+   from script, file access from file URLs (both switches), top navigation
+   to data URLs, fullscreen, windows opened by script.
+7. Refused by handlers: every navigation and new-window decision after the
+   first load, `create`, permission requests, downloads, the context menu,
+   printing, file choosers, script dialogs (`alert` and the rest return at
+   once), notifications, fullscreen, HTTP authentication; drops into the
+   view are off.
+8. `load_bytes(html, "text/html", "utf-8", base None)`.
+9. Unresponsive (`is-web-process-responsive` false): a bar above the page,
+   "This page is not responding" with "Stop page"
+   (`terminate_web_process`). `web-process-terminated`: the view is
+   replaced by a plain label ("This page was stopped: it used too much
+   memory" / "This page stopped working") and nothing is reloaded.
+10. Closing the window: `terminate_web_process()`, then quit. The helper
+    also quits when its stdin reaches end of file (Kansei asked, or Kansei
+    is gone). Exit codes: 0 closed, 3 could not isolate, 4 could not start
+    the view, 5 bad arguments or file.
+
+App guard, independent of pages: the invoke handler refuses every command
+whose webview label is not `main` ("not allowed from this window").
+
+To prove live before this ships (a probe page reports into its own body; a
+listener on 127.0.0.1 outside the namespace and a screenshot show the
+result):
+
+- `window.webkit`, `__TAURI_INTERNALS__`, `window.ipc` absent; `self.origin`
+  is "null"; inline scripts run under the policy.
+- Nothing leaves: fetch, img, script, WebSocket, sendBeacon, form submit,
+  `location = ...`, `window.open`, `<link rel=preconnect>`, `dns-prefetch`,
+  `<a ping>`; `file:///etc/passwd` through img, iframe, fetch and
+  navigation fails.
+- An allocator that yields is stopped by WebKit's limit; one that does not
+  is ended by the kernel limit; `while(true){}` gets the bar, "Stop page"
+  works, and the window closes at once either way. Kansei stays responsive
+  through all three and its watchdog log stays quiet. These three are the
+  only stress inputs allowed, each started by hand, one at a time.
+- The helper ends when Kansei exits and when Kansei is killed.
+- NVIDIA: no protocol error and no stall with the page window on a hidden
+  workspace; the window has class `kansei-page`.
+- Start time and memory per page window.
