@@ -123,12 +123,27 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 pub fn setup(hooks: Option<&crate::hook_events::Paths>) {
     let res = root().and_then(|root| {
         setup_in(&root)
-            .and_then(|()| wiring::write(&root, &std::env::current_exe()?, hooks))
+            .and_then(|()| wiring::write(&root, &program(std::env::var_os("APPIMAGE"))?, hooks))
             .map_err(|e| e.to_string())
     });
     if let Err(e) = res {
         crate::watchdog::note(&format!("canvas: setup failed: {e}"));
     }
+}
+
+/// The program a tab runs for `canvas-mcp` and `canvas-hook`. Inside an
+/// AppImage `current_exe()` is a path in the temporary mount, which is gone
+/// when the app quits and cannot find its bundled libraries from a tab; the
+/// AppImage file itself (`$APPIMAGE`, an absolute path to a regular file)
+/// passes its arguments on, so that is used instead.
+fn program(appimage: Option<std::ffi::OsString>) -> io::Result<PathBuf> {
+    if let Some(p) = appimage.map(PathBuf::from)
+        && p.is_absolute()
+        && p.is_file()
+    {
+        return Ok(p);
+    }
+    std::env::current_exe()
 }
 
 fn setup_in(root: &Path) -> io::Result<()> {
@@ -342,6 +357,20 @@ mod tests {
     }
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    #[test]
+    fn program_prefers_a_real_appimage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = tmp.path().join("Kansei.AppImage");
+        fs::write(&image, "x").unwrap();
+        let own = std::env::current_exe().unwrap();
+        assert_eq!(program(Some(image.clone().into())).unwrap(), image);
+        assert_eq!(program(None).unwrap(), own);
+        // Not a regular file, or not absolute: the running program is used.
+        assert_eq!(program(Some(tmp.path().into())).unwrap(), own);
+        assert_eq!(program(Some("Kansei.AppImage".into())).unwrap(), own);
+        assert_eq!(program(Some(tmp.path().join("gone").into())).unwrap(), own);
+    }
 
     #[test]
     fn card_id_rule() {

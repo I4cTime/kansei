@@ -19,9 +19,9 @@ use super::store::{self, Input, Kind, NewCard, Source};
 
 /// Protocol versions this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/// Names no card kind: the tool list says which ones this build has.
 const INSTRUCTIONS: &str = "The user has a canvas pane next to this terminal. Use these tools to \
-    show what a terminal cannot draw: charts, images, HTML pages, rendered documents, audio and \
-    video. Prefer a card over describing a picture in words.";
+    show what a terminal cannot draw. Prefer a card over describing a picture in words.";
 const NO_CANVAS: &str = "This session is not running inside a Kansei tab, so there is no canvas";
 /// The longest message taken: a page of 4 MiB, escaped as JSON, fits.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
@@ -536,9 +536,7 @@ mod tests {
         );
         let text = result["instructions"].as_str().unwrap();
         assert!(text.starts_with("The user has a canvas pane next to this terminal. Use these"));
-        assert!(
-            text.ends_with("audio and video. Prefer a card over describing a picture in words.")
-        );
+        assert!(text.ends_with("draw. Prefer a card over describing a picture in words."));
         assert!(!text.contains("  "));
     }
 
