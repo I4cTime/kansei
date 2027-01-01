@@ -77,6 +77,7 @@ name with it, and the app moves `~/.local/share/tsukue` to `kansei` on first sta
 - Ctrl+Shift+\ toggles the split terminal (see "Split terminal")
 - Ctrl+Shift+Space toggles the prompt scratchpad (see "Prompt scratchpad")
 - Ctrl+Shift+F finds in the focused terminal's scrollback (see "Find in terminal"); Ctrl+F stays with the terminal
+- Ctrl+Shift+G toggles the canvas pane (see "Canvas")
 - Esc closes the editor sheet, Ctrl+S saves inside it
 
 ## Rust commands (all `#[tauri::command]`, args are camelCase JSON objects)
@@ -87,7 +88,7 @@ Errors are returned as `Err(String)`; the front end shows them in a toast.
 
 | command | args | returns |
 |---|---|---|
-| `pty_spawn` | `{ cwd: string, command: string, args: string[], cols: number, rows: number, tabKey?: string, hookEvents?: boolean }` | `{ id: string, pid: number \| null }` |
+| `pty_spawn` | `{ cwd: string, command: string, args: string[], cols: number, rows: number, tabKey?: string, hookEvents?: boolean, canvasId?: string }` (`canvasId` sets `KANSEI_CANVAS`, see "Canvas") | `{ id: string, pid: number \| null }` |
 | `pty_write` | `{ id, data: string }` | `null` |
 | `pty_resize` | `{ id, cols, rows }` | `null` |
 | `pty_kill` | `{ id }` | `null` |
@@ -204,13 +205,14 @@ in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
   store, persistence, shortcuts, toasts. (Agent B)
 - `src/panels/plugins/**` - the Plugins panel (see "Plugins"); `src-tauri/src/plugins.rs` its command.
 - `src/app/watch.ts` and `src-tauri/src/watch.rs` - file watching (see "File watching").
+- `src/canvas/**` and `src-tauri/src/canvas/**` - the canvas pane, its cards and the `kansei show` command (see "Canvas"; its commands are listed there).
 - `src/panels/**` - the seven panels and the editor sheet. Export
   `PANELS: PanelDef[]` from `src/panels/index.ts`. (Agent C)
 - `src-tauri/**` - Rust. (Agent A)
 
 ## Persistence (app data dir, `~/.local/share/kansei/`)
 
-- `tabs.json`: `{ version: 1, active: number, tabs: { title, cwd, command, args, sessionId? }[], split: { right: number | null, ratio } }`
+- `tabs.json`: `{ version: 1, active: number, tabs: { title, cwd, command, args, sessionId?, canvas?, canvasOpen? }[], split: { right: number | null, ratio } }`
   (`split.right` is an index into `tabs`, see "Split terminal"; files without
   `split` restore unsplit; `sessionId` is the tab's newest Claude session,
   absent until one is seen and in older files, see "Resume on restart") saved on every change, restored at launch (each restored tab re-spawns its
@@ -221,7 +223,8 @@ in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
 - `prefs.json`: `{ newTabCommand: "claude" | "shell", claudeCommand: string, fontSize: number, fontFamily: string, theme: "system" | "dark" | "light",
   sidebarWidth, sidebarCollapsed, sidebarSection, pinnedProjects: string[], hiddenProjects: string[],
   workspaceRoots: string[], collapsedPaths: string[], expandedPaths: string[], scratchOpen: boolean, scratchHeight: number,
-  resumeOnRestart: boolean, hookEvents: boolean, launchMemory: { folder, form }[], watchFiles: boolean }` (see `src/app/prefs.ts`;
+  resumeOnRestart: boolean, hookEvents: boolean, launchMemory: { folder, form }[], watchFiles: boolean, canvasWidth: number, canvasAutoOpen: boolean }` (see `src/app/prefs.ts`;
+  `canvasWidth` and `canvasAutoOpen` see "Canvas"; `canvas` is a tab's canvas id and `canvasOpen` its pane state in `tabs.json`;
   `scratchOpen` and `scratchHeight` are the prompt scratchpad's drawer, see "Prompt scratchpad";
   `resumeOnRestart` see "Resume on restart"; `hookEvents` see "Tab status and context gauge";
   `launchMemory` see "Launch options"; `watchFiles` see "File watching").
@@ -254,6 +257,10 @@ in Plugins" action (puzzle icon) that opens the Plugins panel on that plugin
 - `scratch/`: prompt scratchpad drafts, `<key>.md` per project (the project
   path encoded like Claude's project dirs); an empty draft has no file (see
   "Prompt scratchpad").
+- `canvas/`: `mcp.json`, `settings.json` and `settings-hooks.json` (0600,
+  rewritten at every start) and one dir per tab canvas,
+  `<canvasId>/cards/<cardId>/{card.json, asset}` (see "Canvas"). Not a cache:
+  the cards are the user's until the canvas is 14 days orphaned.
 
 ## Visual language
 
@@ -3768,3 +3775,553 @@ in each panel; `src/panels/shared/draft.ts` (form drafts). `files.rs` gained
 
 README (Panels: a paragraph on live reload; Settings toggle), CHANGELOG under
 Unreleased, the prefs list in Persistence.
+
+## Canvas (added 2026-12-31)
+
+A pane to the right of the terminal where Claude shows what a terminal cannot
+draw: images, charts, rendered documents, HTML pages, audio and video. Claude
+(or any program in the tab) pushes a card; the user looks, copies and pops a
+card out into its own window. One-way in this version: nothing in the pane
+goes back to the session.
+
+### Model
+
+- A tab owns one canvas. `Tab.canvas` is the canvas id, made with `uuid()` in
+  `makeTab`, saved in `tabs.json` (`canvas?: string`) and restored with the
+  tab, so cards survive a restart (the tab key does not). A restored entry
+  without one gets a new id. The id follows the tab key rule
+  (`[A-Za-z0-9_-]{1,128}`, `valid_tab_key`).
+- Disk layout under `<appData>/canvas/` (0700):
+  `<canvasId>/cards/<cardId>/card.json` plus at most one content file named
+  `asset` next to it. A card is added by writing `cards/.tmp-<cardId>/`, then
+  renaming it to `cards/<cardId>/`, so a reader never sees half a card.
+- `cardId` is `<13 digit epoch ms>-<8 hex>` (`^[0-9]{13}-[0-9a-f]{8}$`):
+  sorting the names sorts by time.
+- `card.json`:
+  `{ v: 1, id, kind: "image" | "chart" | "document" | "page" | "media",
+  title: string, createdMs: number, source: "cli" | "mcp" | "hook",
+  mime: string, bytes: number, sha256: string | null, origin: string | null,
+  media: "audio" | "video" | null }`.
+  `origin` is the absolute path the content was read from (null for inline
+  content). `sha256` is set for images only (the hook's duplicate check).
+- Content per kind:
+  - `image`: the file is copied into `asset`. The type comes from the bytes,
+    not the name: PNG, JPEG, GIF, WebP, AVIF by magic number; SVG when the
+    text starts, after an optional BOM, XML declaration, comments and doctype,
+    with `<svg`. Cap 32 MiB.
+  - `chart`: `asset` is the validated chart spec as JSON (see "Chart spec").
+    Cap 2 MiB.
+  - `document`: `asset` is markdown text (UTF-8). Cap 2 MiB.
+  - `page`: `asset` is an HTML document (UTF-8). Cap 4 MiB. An SVG file is an
+    image, not a page.
+  - `media`: no `asset`; the card points at `origin`, which must be an
+    existing regular file with an audio extension (`mp3 wav ogg oga opus flac
+    m4a aac`) or a video extension (`mp4 m4v webm mkv mov`). Video files are
+    large and live in project folders, so they are not copied; a card whose
+    file is gone says so.
+- `title` is trimmed and cut to 200 characters; empty falls back to the file
+  name, else to the kind's name.
+- A canvas keeps its newest 200 cards and at most 1 GiB of content: adding
+  one removes the oldest beyond either limit (the new card always stays).
+- An image is also refused above 64 megapixels (width x height read from the
+  PNG, JPEG, GIF or WebP header, and from an AVIF `ispe` box when there is
+  one): a small file can still decode to gigabytes.
+- Nothing already on disk is trusted. A program in the tab knows the canvas
+  path, so every reader treats `cards/`, a card dir, `card.json` and `asset`
+  as hostile: they must be real directories and regular files (no symlink is
+  followed), files are opened without blocking and read under their cap, and
+  an image card whose `mime` is not one of the six image types is not a
+  card.
+- Closing a tab leaves its canvas on disk. `canvas_gc` (once after the tabs
+  are restored) marks every canvas that no open tab owns with an empty
+  `.orphaned` file the first time it sees it that way, removes a canvas whose
+  mark is older than 14 days, clears the mark of a canvas that has a tab
+  again, and removes any `.tmp-<card id>` older than 60 s. The 14 days
+  therefore count from the first start after the tab was closed, not from
+  the age of its cards.
+
+### Producers (the `kansei` binary, no window)
+
+`main()` looks at `argv[1]` before the NVIDIA workarounds and before Tauri
+starts. `show`, `canvas-mcp` and `canvas-hook` run headless and exit; anything
+else starts the app as before. All three add cards through one function
+(`canvas::store::add`), so the rules above hold for every source, and all
+three work when the app is not running.
+
+The target canvas is `$KANSEI_CANVAS`, the absolute path of the canvas dir.
+It is accepted only when it is a direct child of `<appData>/canvas/` with a
+valid id.
+
+- `kansei show [--kind <kind>] [--title <text>] <path | ->` prints the card id
+  and exits 0. The kind comes from the extension (`png jpg jpeg gif webp avif
+  svg` image; `html htm` page; `md markdown` document; `json` chart; the media
+  extensions above) unless `--kind` is given; `-` reads stdin and needs
+  `--kind` (not `media`). Exit 2 with a one-line message for a usage error or
+  when there is no canvas ("Not inside a Kansei tab: KANSEI_CANVAS is not
+  set"); exit 1 for a rejected card, with the reason.
+- `kansei canvas-mcp` is an MCP server on stdio (JSON-RPC 2.0, one message
+  per line; written by hand on `serde_json`, no new crate). Methods:
+  `initialize` (answers the client's protocol version when it is one of
+  `2025-06-18`, `2025-03-26`, `2024-11-05`, else the newest of those;
+  `capabilities: { tools: {} }`; `serverInfo: { name: "kansei-canvas",
+  version }`; `instructions`), `ping`, `tools/list`, `tools/call`; unknown
+  requests get `-32601`, unknown notifications are ignored. It starts without
+  a canvas too; every tool call then returns an error result ("This session
+  is not running inside a Kansei tab, so there is no canvas").
+  Tools (Claude sees them as `mcp__canvas__<name>`), each with an optional
+  `title`:
+  - `image { path }`
+  - `chart { type, x?, y?, series, stacked?, horizontal? }` (the chart spec)
+  - `document { markdown }` or `document { path }` (exactly one)
+  - `page { html }` or `page { path }` (exactly one)
+  - `media { path }`
+  Success: one text block "Shown in the canvas (card <id>)." A rejected card
+  is an `isError` result with the reason in words the model can act on (which
+  field, which limit). The tool descriptions say what each card is for, that
+  pages must be self-contained (no network: no CDN scripts, web fonts or
+  remote images; inline everything), and that the user can see and copy but
+  nothing comes back. `instructions`: "The user has a canvas pane next to
+  this terminal. Use these tools to show what a terminal cannot draw: charts,
+  images, HTML pages, rendered documents, audio and video. Prefer a card over
+  describing a picture in words."
+- `kansei canvas-hook` is a `PostToolUse` hook command. It reads the hook
+  JSON on stdin and adds an image card only when `tool_name` is `Read`,
+  `tool_input.file_path` is an absolute path to a file that passes the image
+  rule, `canvasAutoImages` in `<appData>/prefs.json` is not `false`, and no
+  card in the canvas has the same `sha256`. Title: the file name. It always
+  exits 0 and prints nothing (a hook's output can reach the model).
+
+### Session wiring
+
+- `pty_spawn` takes `canvasId` (validated like the tab key), creates
+  `<appData>/canvas/<id>/cards` and sets `KANSEI_CANVAS=<that canvas dir>` in
+  the pty environment, for every tab (a shell tab can run `kansei show`).
+- `canvas::setup()` (at every start, after `HookEvents::setup()`) writes
+  three 0600 files in `<appData>/canvas/`, with `<exe>` =
+  `std::env::current_exe()`, so a dev instance's tabs use the dev binary:
+  - `mcp.json`: `{ "mcpServers": { "canvas": { "command": "<exe>", "args":
+    ["canvas-mcp"] } } }`. The server inherits `KANSEI_CANVAS` from claude.
+  - `settings.json`: `{ "permissions": { "allow": ["mcp__canvas"] },
+    "hooks": { "PostToolUse": [{ "matcher": "Read", "hooks": [{ "type":
+    "command", "command": "'<exe>' canvas-hook", "async": true, "timeout":
+    10 }] }] } }`. Showing a card never asks for permission: it writes only
+    into Kansei's own data dir.
+  - `settings-hooks.json`: `hooks/settings.json` plus the two additions
+    above, for tabs that have hook events and the canvas.
+- `sessionArgs` in `src/app/hooks.ts` (replaces `hookArgs`, same conditions:
+  the command is `claude`) builds the front of the argument list:
+  - `--mcp-config <appData>/canvas/mcp.json` when `prefs.canvas` and the
+    tab's args contain neither `--mcp-config` nor `--strict-mcp-config`;
+  - `--settings <file>` when the args have no `--settings`: 
+    `canvas/settings-hooks.json` with `hookEvents` and `canvas`,
+    `canvas/settings.json` with `canvas` only, `hooks/settings.json` with
+    `hookEvents` only, nothing with neither.
+  `~/.claude/settings.json` and `~/.claude.json` are not touched. A pref
+  change applies to tabs started after it.
+
+### `kcanvas` protocol and CSP
+
+- Card content reaches the webview through a custom URI scheme, `kcanvas`
+  (`register_asynchronous_uri_scheme_protocol` in `lib.rs`):
+  `kcanvas://localhost/<canvasId>/<cardId>/asset` and `.../media`. Both ids
+  are validated; nothing else is served (404), only GET and HEAD (405).
+- `asset` answers with the card's `mime`, `X-Content-Type-Options: nosniff`
+  and `Cache-Control: max-age=31536000, immutable` (a card never changes).
+  Every asset that is not a page also carries `Content-Security-Policy:
+  default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`, so
+  an SVG that a frame navigates to as a document still runs nothing. At most
+  four assets are read at a time.
+- `media` streams `origin` and honours `Range: bytes=a-b` (206,
+  `Content-Range`, `Accept-Ranges: bytes`, at most 4 MiB per response), so a
+  long video seeks without being read into memory.
+- A `page` asset is served as `text/html; charset=utf-8` with `PAGE_CSP` as a
+  `Content-Security-Policy` header and also as a `<meta http-equiv>` placed
+  right after `<head ...>` when the document has one, else after
+  `<html ...>`, else after the doctype, else at the very start (never before
+  a doctype: that would switch the page to quirks mode). `PAGE_CSP`:
+  `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';
+  img-src data: blob:; media-src data: blob:; font-src data:; connect-src
+  'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action
+  'none'`. A page can run its own inline scripts and nothing else: no
+  network, no other card.
+- A page is shown in `<iframe sandbox="allow-scripts"
+  referrerpolicy="no-referrer">` with no `allow-same-origin`: its origin is
+  opaque, so it has no storage and no access to the app's DOM or scripts.
+  What keeps it from the app's commands is narrower than an origin check:
+  Tauri treats a registered custom scheme as local, on Linux the IPC reports
+  the top-level page's URL even for a message from a subframe, and this app
+  has no command ACL. The protection is that Tauri's init script and its
+  invoke key exist in the top frame only, and `PAGE_CSP` blocks the `ipc:`
+  fetch route. So a `kcanvas` URL must never become a top-level document
+  (the pop-out window loads the app's own page and frames the card), and no
+  init script may ever run in all frames. Stage 4 proves this from inside a
+  frame before pages ship.
+- `tauri.conf.json`, `csp` and `devCsp`: `img-src` gains `kcanvas:`,
+  `media-src 'self' kcanvas:` is added, `frame-src` becomes `kcanvas:`.
+
+### Rust (`src-tauri/src/canvas/`)
+
+`mod.rs` (paths, ids, `setup`, `gc`), `store.rs` (card types, rules, `add`,
+`list`, `delete`, `clear`), `cli.rs`, `mcp.rs`, `hook.rs`, `protocol.rs`,
+`poll.rs`, `clipboard.rs`. Commands:
+
+- `canvas_watch(ids: string[])`: the canvases of the open tabs. The
+  `canvas-poll` thread checks each one's `cards/` modification time every
+  250 ms (the data dir is outside `watch.rs` on purpose) and emits
+  `canvas:changed { canvasId }` when it moved.
+- `canvas_list(canvasId) -> CanvasCard[]` (the `card.json` objects, newest
+  first; a card dir that does not parse is skipped and logged once).
+- `canvas_text(canvasId, cardId) -> string` (the asset of a chart, document
+  or page; also an SVG image, for "Copy source").
+- `canvas_delete(canvasId, cardId)`, `canvas_clear(canvasId)`; both emit
+  `canvas:changed`.
+- `canvas_gc(keep: string[])`.
+- `canvas_path(canvasId, cardId) -> string`: `origin` when that file still
+  exists, else the stored asset's path (for "Copy path").
+- `canvas_copy_image(canvasId, cardId)`: puts the stored image on the
+  clipboard under its own MIME type. `canvas_copy_png(base64: string)`: the
+  same for a PNG the webview rasterised (charts).
+- `canvas_popout(canvasId, cardId)` (see "Pop-out").
+
+### Pane (`src/canvas/`)
+
+- `App.tsx`: `TerminalArea` and `CanvasPane` sit in a flex row
+  (`flex min-h-0 flex-1`) inside `main`; the pane is outside
+  `[data-terminal-area]` (the split divider and the hidden-terminal fit
+  measure that element). Closed, the pane is not rendered and the terminal
+  area is where it was. Opening, closing and resizing refit the terminals
+  through their ResizeObserver; nothing here may depend on
+  `requestAnimationFrame` (hidden Wayland surfaces get no frames).
+- The pane shows the active tab's canvas. Open state is per tab:
+  `Tab.canvasOpen`, saved in `tabs.json` (`canvasOpen?: boolean`, default
+  false). Width is `prefs.canvasWidth` (px, default 480), set by a 6 px
+  handle on the pane's left edge (pointer capture, like the split divider),
+  clamped to 320 px .. 60 % of the row (measured at pointer down; prefs.json
+  keeps 320..4000); double click resets 480.
+- Header: a PanelRight icon, "Canvas", the card count, "Clear" (asks "Clear
+  N cards?" in place), a close button.
+- Cards newest first in one scrolling column. A card has a header (kind
+  icon, title, age, then Copy, Expand, Pop out, Delete) and a body. Expand
+  shows that card alone, filling the pane; Esc or Back returns to the list.
+- A card arriving while the list is scrolled to the top appears at the top;
+  otherwise a "New card" pill appears and scrolls there on click. While a
+  card is expanded the pill shows over it and returns to the top of the list.
+- Page and media bodies mount only while within one viewport of the visible
+  part of the list (IntersectionObserver) and are replaced by a placeholder
+  of the same height otherwise, so fifty pages are not fifty live frames.
+- Empty: "Nothing here yet. Claude can show charts, images, pages and
+  documents in this pane. From a shell tab: kansei show <file>".
+- Unseen cards: cards that arrive while the pane is closed or the tab is not
+  active are counted per canvas (in memory only). The tab in the rail shows a
+  small accent dot; the rail's canvas button shows the active tab's count.
+  Showing the pane for that tab clears it.
+- `prefs.canvasAutoOpen` (default true): a card for the active tab opens the
+  pane, and switching to a tab with unseen cards opens it. Off: dot and count
+  only. Opening never takes the keyboard focus from the terminal. The pane
+  does not open by itself when the row is narrower than 640 px (the pane's
+  320 px minimum plus 320 px left for the terminal): the dot and count show
+  instead.
+- Toggle: Ctrl+Shift+G (shortcut action `toggleCanvas`), the palette command
+  `canvas:toggle` ("Open canvas" / "Close canvas") with `canvas:clear`
+  ("Clear canvas") next to it, and a PanelRight button at the right end of
+  the tab rail after the scratchpad's Pencil.
+- Live check hooks: `data-canvas-pane`, `data-canvas-card="<id>"`,
+  `data-card-kind`, `data-card-action="copy|expand|popout|delete"`,
+  `data-canvas-unseen="<n>"` on the rail button.
+
+### Card bodies
+
+- Image: `<img>` from the `asset` URL, contained, at most 60 % of the pane
+  height in the list and the whole pane when expanded, on `--bg-sunken`; a
+  footer with the pixel size and the byte size. SVG is shown the same way
+  (an `<img>` runs no script and loads nothing).
+- Chart: an inline SVG drawn by `src/canvas/chart/` from the spec, 16:10 in
+  the list, redrawn on `themeTickAtom`. Hovering shows the nearest point's
+  values. A legend when there is more than one series.
+- Document: markdown rendered to React elements with `react-markdown` and
+  `remark-gfm` (tables, task lists, strikethrough); raw HTML in the markdown
+  is not rendered; links open through the opener only when they are `http`
+  or `https`; images are not loaded (the alt text is shown). At most 480 px
+  in the list with "Show all" (expands the card).
+- Page: the sandboxed frame, 16:10 in the list, the whole pane when
+  expanded.
+- Media: `<audio controls>` or `<video controls>` with `preload="metadata"`
+  from the `media` URL; "File not found: <path>" when `origin` is gone.
+
+### Chart spec
+
+```
+{ type: "line" | "area" | "bar" | "scatter" | "pie",
+  x?: { label?: string, type?: "category" | "number" | "time" },
+  y?: { label?: string, unit?: string, min?: number, max?: number },
+  series: { name: string, data: [x: string | number, y: number | null][] }[],
+  stacked?: boolean, horizontal?: boolean }
+```
+
+- 1 to 12 series, at most 5000 points each. `y` is a finite number, or null
+  for a gap. `x.type` defaults to `number` when every x is a number, `time`
+  when every x is an ISO 8601 date or date-time string, else `category`.
+- `stacked` applies to bar and area, `horizontal` to bar. `pie` takes exactly
+  one series with `y >= 0`; beyond 8 slices the smallest are summed as
+  "Other".
+- Bars start at zero. Line, area and scatter use a rounded extent of the
+  data unless `y.min` / `y.max` say otherwise. Four to six ticks on round
+  numbers; time ticks chosen from the span; numbers through
+  `Intl.NumberFormat` (compact) with `y.unit` appended.
+- Series colours are theme tokens in this order: `--t-blue`, `--t-green`,
+  `--t-yellow`, `--t-magenta`, `--t-cyan`, `--t-red`, then their bright
+  versions (`--t-bblue` ...). Text is `--fg-muted`, grid and axes `--border`.
+- The spec is validated in Rust when the card is added (the error names the
+  field) and parsed defensively again in `src/canvas/chart/spec.ts`. Scales,
+  ticks and layout are pure functions with tests; the component only turns
+  the layout into SVG.
+
+### Copy
+
+Copy is a button for one action and a small menu for several; a toast says
+"Copied".
+
+| Kind | Actions |
+|---|---|
+| image | Copy image (`canvas_copy_image`; for SVG "Copy source", the text), Copy path (`canvas_path`: `origin` when it still exists, else the stored asset) |
+| chart | Copy as image (the SVG rasterised to PNG at 2x in the webview, then `canvas_copy_png`), Copy data (CSV: one x column, one column per series), Copy spec (JSON) |
+| document | Copy text (the markdown) |
+| page | Copy source |
+| media | Copy path |
+
+Text goes through `navigator.clipboard.writeText` as elsewhere. Images go
+through Rust (`clipboard.rs`): the clipboard-manager plugin when it works on
+this compositor, else `wl-copy --type <mime>` on Wayland; which one is
+recorded under "As implemented".
+
+### Pop-out
+
+`canvas_popout` opens a second window (label `canvas-<n>`, 900 x 700, title =
+the card title) on `index.html?popout=<canvasId>/<cardId>`. `src/main.tsx`
+checks the query before anything else and renders only `PopoutCard` in that
+case: no tabs, no ptys, no watchers, and it never writes `tabs.json` or
+`prefs.json`. It applies the current theme once at load. A deleted card
+shows "This card was deleted". `capabilities/canvas.json` covers
+`canvas-*` with `core:default` and `core:event:default` only.
+
+### Prefs, persistence, keyboard
+
+- Prefs: `canvas: boolean` (true; the tool and hook for new Claude tabs),
+  `canvasWidth: number` (480), `canvasAutoOpen: boolean` (true),
+  `canvasAutoImages: boolean` (true). Settings, This app gets a "Canvas"
+  group: "Give Claude the canvas tools" (with "applies to tabs started after
+  the change"), "Open the pane when a card arrives", "Show images Claude
+  reads".
+- `tabs.json` tab entries gain `canvas` and `canvasOpen`.
+- `canvas/` joins the Persistence list; Ctrl+Shift+G joins Keyboard.
+
+### Tests
+
+- Rust: id and path rules (no traversal through `KANSEI_CANVAS` or the
+  protocol path), the image sniffer, every cap, `add` atomicity and the
+  200-card trim, `gc`, chart validation messages, the CSP meta position for
+  each document shape, range parsing, the MCP exchange (initialize versions,
+  tools/list, each tool, error results, no canvas), hook input cases
+  (not Read, not an image, pref off, duplicate), the merged settings file.
+- vitest: `src/canvas/model.test.ts` (sorting, unseen counts, width clamp,
+  CSV), `chart/*.test.ts` (type inference, extents, ticks, stacking, pie
+  grouping), `hooks.test.ts` (`sessionArgs` for the four pref combinations
+  and the user-flag exceptions), `prefs.test.ts`, `shortcuts.test.ts`,
+  `palette/commands.test.ts`, `resume.test.ts` (the `canvas` fields round
+  trip; an old file gets ids).
+
+### Dev driver
+
+`t.canvas.{cardsAtom, openAtom, unseenAtom, toggle, open, close, list,
+expand, popout, remove, clear, copy, canvasId, url}` (`canvasId()` of the
+active tab; `url(cardId, name)` the `kcanvas` URL).
+
+### Docs
+
+README (a Canvas section with the `kansei show` usage and the tool names;
+Keyboard), CHANGELOG under Unreleased, the prefs.ts doc comment, this file's
+Keyboard, Rust commands, module ownership and Persistence sections.
+
+### Stages
+
+1. Core (kansei#50): store, `kansei show`, argument dispatch, `kcanvas` (asset), CSP,
+   the tab's canvas id and env, polling, the pane, image cards, copy, delete
+   and clear, prefs, shortcut, palette, rail button, unseen and auto open,
+   gc.
+2. Tools for Claude (kansei#51): `canvas-mcp`, the session wiring,
+   `canvas-hook`.
+3. Chart cards (kansei#52).
+4. Document and page cards (kansei#53).
+5. Pop-out (kansei#54).
+6. Media cards (kansei#55).
+
+Not in this version: diagrams from mermaid fences in documents (Claude can
+send a diagram as SVG or as a page meanwhile), a snapshot image of a page,
+clicking a card to answer Claude, a setting that lets pages use the network,
+save as, a browser view for sessions outside Kansei.
+
+### To verify in the dev instance (record the result under "As implemented")
+
+- A server from `--mcp-config` starts without an approval prompt, inherits
+  `KANSEI_CANVAS`, and `mcp__canvas` in `permissions.allow` covers all five
+  tools.
+- A page card cannot reach the app or the network: from inside the frame,
+  `window.__TAURI_INTERNALS__` calls, `fetch` to any URL, a remote `<img>`
+  and a remote `<script>` all fail, with both the header and the meta CSP in
+  force.
+- WebKitGTK plays and seeks audio and video through `kcanvas` range
+  responses. If it does not, media alone may be served from a loopback HTTP
+  listener with a per-start token instead; nothing else moves off the
+  protocol.
+- A copied image pastes into another app (`wl-paste --list-types` shows the
+  image type).
+- A second window does not bring back the NVIDIA stalls (watchdog log stays
+  quiet while a pop-out is open on a hidden workspace).
+
+### As implemented (stage 1, 2026-12-31)
+
+Checked in a scratch dev instance (`KANSEI_DATA_DIR`, shell tabs): `kansei
+show` from a tab's environment, the pane opening without taking the focus,
+cards and pane state across a restart, an old `tabs.json` gaining ids, copy
+(the clipboard image's sha256 equals the file's), unseen dot and count,
+expand, delete, clear, the width limits, and the protocol refusing every path
+that is not a card's `asset`.
+
+Rust (`src-tauri/src/canvas/`: `mod.rs`, `store.rs`, `image.rs`, `cli.rs`,
+`protocol.rs`, `poll.rs`, `clipboard.rs`; dispatch in `lib.rs`
+`headless(args) -> Option<i32>`, called first in `main()`):
+
+- Card id time is the later of now and the newest existing id + 1 ms,
+  ignoring ids more than a day ahead; `createdMs` equals it. Arrival order
+  survives cards in the same millisecond and a clock set back.
+- Limits: 200 cards and 1 GiB, counted from the `asset` sizes on disk. Ids
+  over a day ahead go first, then the oldest, and only when a limit is
+  exceeded. 64 megapixels means 64,000,000 pixels; a PNG, JPEG, GIF or WebP
+  whose size cannot be read is refused ("could not read the size of the
+  image: the file is damaged"); AVIF uses its largest `ispe` box or passes
+  without one; SVG is not checked. The limit applies when the card is added.
+- Hostile files: the canvas dir, `cards/` and card dirs must be real
+  directories (`real_cards`, `create_cards`); `card.json` (64 KiB) and `asset`
+  are opened with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` and checked on the
+  open handle (`open_regular`, `read_capped`). A symlinked `cards/` makes the
+  commands return an error; a bad card is skipped and logged once. The checks
+  go by path, so a program swapping a directory between check and use could
+  still win; it already runs as the user. The file given to `kansei show` may
+  be a symlink but must be a regular file.
+- `origin`: the parent dir is resolved and the file's own name kept (a
+  symlink keeps its name); null when the path is not UTF-8.
+- Delete renames the card to `.tmp-<id>` and then removes it; deleting a
+  missing card succeeds. `.tmp-<valid card id>` older than 60 s is removed by
+  `gc` in every canvas and by `add` in its own; other `.tmp-*` names are
+  never touched.
+- `gc`: the orphan mark is a regular 0600 file checked and created without
+  following symlinks; anything else at that name leaves the canvas alone for
+  that round. Names that are not canvas ids are left alone.
+- `KANSEI_CANVAS`: a symlink is refused; a missing dir is accepted and
+  created by `add`. `pty_spawn`: an invalid `canvasId` is an error; when the
+  canvas dir cannot be used that is logged and the tab starts without
+  `KANSEI_CANVAS`; an inherited `KANSEI_CANVAS` is always dropped.
+- CLI: `--` ends the options; an unknown option or a kind that cannot be
+  inferred is exit 2; messages on stderr start with `kansei: `; there is no
+  `--help` or `--kind=x`. Kinds other than `image` answer "<kind> cards are
+  not supported yet" (exit 1) until their stage.
+- Poll: a changed time is emitted on the next tick, and once more after it
+  settles when it was under 20 ms old (file times move in steps of a few
+  ms), so one add can fire `canvas:changed` more than once; delete and clear
+  fire it from the command and again from the poll. `canvas_watch` replaces
+  the whole set and does not announce existing cards; one invalid id rejects
+  the call and keeps the old set.
+- Protocol: four worker threads read and answer (WebKitGTK calls the handler
+  on the GTK main thread; an async semaphore would have needed tokio as a
+  direct dependency). 405 carries `Allow: GET, HEAD`. Only `image` cards are
+  served until the other stages, so a page cannot be served without its CSP.
+  The host part and the query string are ignored. Registration is on the
+  `Builder`; the handler sees `kcanvas://localhost/<canvasId>/<cardId>/asset`.
+- Clipboard: `wl-copy --type <mime>` when `WAYLAND_DISPLAY` is set and the
+  tool is on PATH, else `xclip -selection clipboard -t <mime>`, else "Copying
+  an image needs wl-clipboard or xclip"; the stored file is the tool's stdin;
+  the foreground process is waited on for up to 10 s, then killed and reaped;
+  AppImage variables are stripped from its environment. No clipboard plugin.
+- `canvas_path` returns `origin` while it exists and is a plain absolute path
+  without control characters (a line break in a pasted path could run a
+  command in a shell), else the stored asset's path; "This card was deleted"
+  when the card is gone. `canvas_text` and `canvas_copy_image` answer the
+  same for a missing card.
+- New crate: `sha2` (already in the lock file as a transitive dependency).
+
+Front end (`src/canvas/`: `model.ts` pure, `state.ts` atoms and actions,
+`CanvasPane.tsx`, `Card.tsx`, `cards/ImageCard.tsx`):
+
+- Restore: an entry without a canvas id, with a malformed one, or repeating
+  an earlier tab's id gets a new one, and the file is then saved at once
+  (except when an entry was dropped, so that entry is not erased before the
+  user changes anything). `restoreTabs` resolves to true only when
+  `tabs.json` was read with no entry dropped or does not exist; otherwise
+  `canvas_gc` is skipped for that start. A failed gc only logs to the
+  console.
+- Arrival: on the first read of a canvas only cards created since Kansei
+  began following it count as arrived, so restored cards are never unseen.
+  Unseen is tracked by card id, so deletes and trims lower the count.
+  Visible means the active tab with its pane open; a split's right tab does
+  not count.
+- Reads are numbered and a result is dropped only when a newer read has
+  worked. A failure keeps the cards already shown, toasts once per failure
+  streak and shows an error row with Retry (`data-canvas-error`,
+  `data-canvas-retry`) until a later read works. `canvas_watch` calls run one
+  at a time, before the new canvases are read; after a failure the next tab
+  change sends the set again and every canvas is re-read.
+- Auto open needs the pref and a row of at least 640 px, measured at that
+  moment (`[data-canvas-row]`); widening the window later does not open the
+  pane, the next card or tab switch does.
+- Width includes the 6 px handle; the 320 px minimum wins over the 60 % cap.
+  The pane continues the terminal area's 2 px accent top border.
+- The expanded card overlays the list, which stays mounted but invisible to
+  keep its scroll position (from stage 4 the hidden list's page and media
+  bodies must unmount). It carries `data-canvas-expanded="<id>"` instead of
+  `data-canvas-card`, with `data-canvas-back`.
+- Scrolled list: the first visible card is held in place by adjusting
+  `scrollTop` (no scroll anchoring in WebKitGTK); the pill shows for an
+  arrival at any scroll position above 0. Over an expanded card the pill sits
+  under that card's header for any arrival while it was expanded.
+- Focus: opening never moves it; buttons that disappear on click (Delete,
+  Clear, Keep, a copy menu item, Retry, the pill) hand their focus to the
+  pane; Esc acts only while the focus is in the pane (copy menu, then the
+  Clear question, then the expanded card), so Claude's Esc is never taken;
+  closing the pane focuses the terminal only if the focus was in the pane or
+  nowhere.
+- Images are never scaled up, except an expanded SVG, which fills the pane.
+  List images load lazily (`loading="lazy"`, `decoding="async"`). An SVG's
+  footer says "SVG" and the byte size, because its loaded size can be the
+  browser's default.
+- Copy: image cards always have two actions, so Copy is a menu placed in the
+  viewport so the list does not clip it. `navigator.clipboard.writeText`
+  after an awaited command works in WebKitGTK.
+- Palette: "Clear canvas" opens the pane and asks in its header; disabled
+  with no tab or no cards. Rail: the button is disabled without a tab; the
+  tab's canvas dot (`data-tab-canvas="<n>"`) sits before the close X, apart
+  from the status dot. Pop out is disabled ("Pop-out arrives in a later
+  build"); other kinds show "This card type arrives in a later build".
+- More hooks: `data-canvas-toggle`, `data-canvas-badge`, `data-canvas-count`,
+  `data-canvas-clear`, `data-canvas-confirm`, `data-canvas-keep`,
+  `data-canvas-clear-confirm`, `data-canvas-close`, `data-canvas-handle`,
+  `data-canvas-list`, `data-canvas-new`, `data-canvas-empty`,
+  `data-card-title`, `data-card-copy-menu`,
+  `data-card-copy="image|source|path"`, `data-card-unsupported`,
+  `data-canvas-image-footer`, `data-canvas-image-error`,
+  `data-canvas-settings`. `data-canvas-unseen` is always present (0
+  included).
+- Dev driver as built: atoms `cardsAtom`, `openAtom`, `unseenAtom`,
+  `expandedAtom`, `freshAtom`, `errorsAtom`; `toggle`, `open`, `close`,
+  `expand(cardId | null)`, `requestClear`, `list(id?)`, `remove`, `clear`
+  (does not ask), `copy(cardId, action?)`, `path`, `url(cardId, name?)`,
+  `reload` (same as Retry), `canvasId`, `model`; the raw commands under
+  `t.ipc.canvas`.
+- Prefs in this stage: `canvasWidth` and `canvasAutoOpen`; `canvas` and
+  `canvasAutoImages` arrive with stage 2.
+
+Open after stage 1: an unreadable `tabs.json` is still overwritten by the
+next tab change (as before Canvas), after which the lost tabs' canvases are
+ordinary orphans; keeping a copy of the bad file would close that. The 404
+and 405 answers are covered by Rust tests but could not be observed from
+inside the webview (`kcanvas:` is not in `connect-src`, so `fetch` fails for
+every URL).

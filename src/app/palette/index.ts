@@ -16,6 +16,7 @@ import { store, toastError } from "../store";
 import { activateTab, activeKeyAtom, closeTab, newTabWithPicker, openTab, requestRename, restartTab, SHELL_COMMAND, tabsAtom } from "../tabs";
 import { rightKey, splitWith, unsplit } from "../split";
 import { toggleScratch } from "../scratchState";
+import { canvasIdAtom, canvasOpenAtom, cardsAtom, requestClear, toggleCanvas } from "../../canvas/state";
 import { openLaunchSheet } from "../LaunchSheet";
 import { openFind } from "../findState";
 import { PRESETS } from "../theme/presets";
@@ -73,6 +74,8 @@ export const actions: PaletteActions = {
   openPanel: (id) => setPrefs({ sidebarSection: id, sidebarCollapsed: false }),
   toggleSidebar: () => setPrefs({ sidebarCollapsed: !store.get(prefsAtom).sidebarCollapsed }),
   toggleScratch,
+  toggleCanvas,
+  clearCanvas: requestClear,
   openProject: (path, name) => void openTab({ cwd: path, command: CLAUDE, title: name }),
   openProjectWith: (ref, related) =>
     void openWithSheet({ path: ref.node.path, label: ref.node.name, items: pickItems(store.get(treeAtom) ?? [], homeDir), exclude: [ref.node.path], related, home: homeDir }),
@@ -92,6 +95,7 @@ export const actions: PaletteActions = {
 /** The palette's input from the store; `sessions` is the palette's own fetch when the Sessions panel has none. */
 export function liveInput(sessions: PaletteInput["sessions"] = null): PaletteInput {
   const prefs = store.get(prefsAtom);
+  const canvasId = store.get(canvasIdAtom);
   return {
     tabs: store.get(tabsAtom),
     activeKey: store.get(activeKeyAtom),
@@ -107,6 +111,7 @@ export function liveInput(sessions: PaletteInput["sessions"] = null): PaletteInp
     theme: { theme: prefs.theme, effects: prefs.effects, claudeTheme: prefs.claudeTheme },
     presets: PRESETS,
     scratchOpen: prefs.scratchOpen,
+    canvas: canvasId ? { open: store.get(canvasOpenAtom), cards: store.get(cardsAtom)[canvasId]?.length ?? 0 } : null,
   };
 }
 

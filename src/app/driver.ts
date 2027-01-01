@@ -56,6 +56,9 @@ import * as pluginsModel from "../panels/plugins/model";
 import { areaVersionsAtom, lastAreaChange, nextAreaChange, reconfigure as watchReconfigure, refreshWatchStatus, reloadsRun, watchStatusAtom } from "./watch";
 import { watch as watchIpc, type WatchArea } from "../lib/ipc";
 import { focusAtom as pluginsFocusAtom, loadPlugins, reportAtom as pluginsReportAtom, setEnabled as pluginsSetEnabled, showPlugin } from "../panels/plugins/state";
+import * as canvasState from "../canvas/state";
+import * as canvasModel from "../canvas/model";
+import { canvas as canvasIpc } from "../lib/ipc";
 import { graphHash as memoryGraphHash, layout as memoryGraphLayout, layoutCached as memoryGraphLayoutCached } from "../panels/memory/graph";
 
 declare global {
@@ -80,7 +83,7 @@ export function installDriver() {
     dismissOverlay,
     invoke,
     listen,
-    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, plugins: pluginsIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc },
+    ipc: { activity: activityIpc, hookEvents: hookEventsIpc, pty, files, memory, mcp, mcpHealth: mcpHealthIpc, plugins: pluginsIpc, projects: projectsIpc, sessions: sessionsIpc, project: projectIpc, workspace: workspaceIpc, board: boardIpc, schedule: scheduleIpc, canvas: canvasIpc },
     /**
      * Board atoms and pure helpers (boardConfigAtom, snapshotAtom, ghStatusAtom, laneGroups, areaProject...) and its
      * actions (configureBoard, disconnectBoard, refreshBoard, setItemField: writes to GitHub).
@@ -422,6 +425,51 @@ export function installDriver() {
      * (groupByMarketplace, searchPlugins, switchState, applyEnabled, cliCommand, contentSummary, sourceLabel).
      */
     plugins: { load: loadPlugins, show: showPlugin, setEnabled: pluginsSetEnabled, reportAtom: pluginsReportAtom, focusAtom: pluginsFocusAtom, model: pluginsModel },
+    /**
+     * Canvas: cardsAtom (canvas id -> cards, newest first), openAtom (the active tab's pane), unseenAtom (canvas id ->
+     * count), expandedAtom (canvas id -> card id), freshAtom (canvas id -> true while a card that arrived under an
+     * expanded one has not been looked at), errorsAtom (canvas id -> why its last read failed); toggle(), open(), close(); canvasId() of the active tab; list(id?)
+     * (canvas_list); expand(cardId | null); remove(cardId); clear() (no question), requestClear() (the header's question);
+     * copy(cardId, "image" | "source" | "path") (the card's first action by default; false when it failed or the card does
+     * not offer it); path(cardId) (canvas_path); url(cardId, "asset" | "media") the kcanvas URL; reload() reads the cards again (as Retry); model is the pure rules.
+     * All act on the active tab's canvas.
+     */
+    canvas: {
+      cardsAtom: canvasState.cardsAtom,
+      openAtom: canvasState.canvasOpenAtom,
+      unseenAtom: canvasState.unseenAtom,
+      expandedAtom: canvasState.expandedAtom,
+      freshAtom: canvasState.freshAtom,
+      errorsAtom: canvasState.errorsAtom,
+      toggle: canvasState.toggleCanvas,
+      open: canvasState.openCanvas,
+      close: canvasState.closeCanvas,
+      canvasId: () => store.get(canvasState.canvasIdAtom),
+      list: async (id: string | null = store.get(canvasState.canvasIdAtom)) => (id ? canvasIpc.list(id) : []),
+      expand: (cardId: string | null) => canvasState.expandCard(cardId),
+      remove: (cardId: string) => canvasState.removeCard(cardId),
+      clear: () => canvasState.clearCanvas(),
+      requestClear: canvasState.requestClear,
+      copy: async (cardId: string, action?: canvasModel.CopyAction["id"]) => {
+        const id = store.get(canvasState.canvasIdAtom);
+        const card = id ? store.get(canvasState.cardsAtom)[id]?.find((c) => c.id === cardId) : undefined;
+        if (!id || !card) throw new Error(`no card ${cardId} in the active tab's canvas`);
+        return canvasState.copyCard(card, id, action);
+      },
+      path: async (cardId: string) => {
+        const id = store.get(canvasState.canvasIdAtom);
+        return id ? canvasIpc.path(id, cardId) : null;
+      },
+      url: (cardId: string, name?: "asset" | "media") => {
+        const id = store.get(canvasState.canvasIdAtom);
+        return id ? canvasIpc.url(id, cardId, name) : null;
+      },
+      reload: async () => {
+        const id = store.get(canvasState.canvasIdAtom);
+        if (id) await canvasState.loadCards(id);
+      },
+      model: canvasModel,
+    },
     /** querySelector that throws a readable error when nothing matches. */
     q(sel: string): HTMLElement {
       const el = document.querySelector<HTMLElement>(sel);

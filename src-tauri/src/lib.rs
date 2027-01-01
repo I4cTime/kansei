@@ -1,6 +1,7 @@
 mod activity;
 mod board;
 mod breakdown;
+mod canvas;
 mod context;
 mod files;
 mod hook_events;
@@ -24,21 +25,39 @@ use tauri::{Manager, RunEvent};
 
 mod driver;
 
+/// Run the subcommand named by the first argument and return its exit code, or
+/// None to start the app. Nothing here may initialise GTK or Tauri.
+pub fn headless(args: &[std::ffi::OsString]) -> Option<i32> {
+    let (name, rest) = args.split_first()?;
+    match name.to_str()? {
+        "show" => Some(canvas::cli::run(rest)),
+        _ => None,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     files::migrate_legacy_dirs();
+    let hook_events = hook_events::HookEvents::setup();
+    canvas::setup();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(pty::PtyState::default())
-        .manage(hook_events::HookEvents::setup())
+        .manage(hook_events)
         .manage(driver::DriverState::default())
         .manage(watch::WatchState::default())
+        .manage(canvas::poll::CanvasState::default())
+        .register_asynchronous_uri_scheme_protocol(
+            canvas::protocol::SCHEME,
+            canvas::protocol::handle,
+        )
         .setup(|app| {
             driver::start(app.handle());
             watchdog::start(app.handle());
             theme::start(app.handle());
             activity::start(app.handle());
+            canvas::poll::start(app.handle());
             board::startup_render();
             Ok(())
         })
@@ -100,6 +119,14 @@ pub fn run() {
             activity::notify,
             hook_events::hook_events_info,
             hook_events::hook_events_status,
+            canvas::canvas_watch,
+            canvas::canvas_list,
+            canvas::canvas_text,
+            canvas::canvas_delete,
+            canvas::canvas_clear,
+            canvas::canvas_gc,
+            canvas::canvas_copy_image,
+            canvas::canvas_path,
             watch::watch_configure,
             watch::watch_status,
         ])
@@ -111,4 +138,34 @@ pub fn run() {
                 app.state::<pty::PtyState>().kill_all();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::headless;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn only_a_known_first_argument_runs_headless() {
+        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        // No file named: a usage error, whatever the environment.
+        assert_eq!(headless(&os(&["show"])), Some(2));
+        assert_eq!(headless(&os(&["show", "--nope"])), Some(2));
+        for app in [
+            &[][..],
+            &[""],
+            &["Show"],
+            &["--show"],
+            &["show "],
+            &["/some/file.png"],
+            &["--flag", "show"],
+        ] {
+            assert_eq!(headless(&os(app)), None, "{app:?}");
+        }
+        let not_utf8 = OsString::from_vec(b"show\xff".to_vec());
+        assert_eq!(headless(std::slice::from_ref(&not_utf8)), None);
+        // After show it is an argument like any other.
+        assert_eq!(headless(&["show".into(), not_utf8]), Some(2));
+    }
 }

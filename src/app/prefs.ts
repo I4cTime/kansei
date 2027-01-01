@@ -61,6 +61,11 @@
 //   watchFiles:       boolean              panels reload when the files they show change on disk (one inotify watcher in
 //                                          the Rust core, see src/app/watch.ts); off, Projects and Sessions refresh every
 //                                          15 s and the rest on Refresh (default true)
+//   canvasWidth:      number               the canvas pane's width in px (default 480; 320..4000 here; drawn at most
+//                                          60 % of the row it shares with the terminal, see src/canvas/model.ts)
+//   canvasAutoOpen:   boolean              a card for the active tab opens the canvas pane, and so does switching to a
+//                                          tab with unseen cards; off, only the dot and the count show them (default
+//                                          true, see src/canvas/state.ts)
 //
 // Usage from a panel:
 //   const prefs = useAtomValue(prefsAtom);
@@ -73,6 +78,7 @@ import { files, projects, type BoardConfig, type Paths } from "../lib/ipc";
 import { debounce, getPaths, joinPath, store, toastError } from "./store";
 import { findPreset } from "./theme/presets";
 import { SCRATCH_DEFAULT, SCRATCH_MIN, SCRATCH_PREF_MAX } from "./scratch";
+import { CANVAS_DEFAULT, CANVAS_MIN, CANVAS_PREF_MAX } from "../canvas/model";
 import { sanitizeLaunchMemory, type LaunchMemoryEntry } from "./launch";
 
 export type NewTabCommand = "claude" | "shell";
@@ -109,6 +115,8 @@ export type Prefs = {
   hookEvents: boolean;
   launchMemory: LaunchMemoryEntry[];
   watchFiles: boolean;
+  canvasWidth: number;
+  canvasAutoOpen: boolean;
 };
 
 export type MemoryView = "list" | "graph";
@@ -153,6 +161,8 @@ export const DEFAULT_PREFS: Prefs = {
   hookEvents: true,
   launchMemory: [],
   watchFiles: true,
+  canvasWidth: CANVAS_DEFAULT,
+  canvasAutoOpen: true,
 };
 
 export const prefsAtom = atom<Prefs>(DEFAULT_PREFS);
@@ -252,6 +262,11 @@ export function sanitizePrefs(raw: unknown): Prefs {
     hookEvents: typeof r.hookEvents === "boolean" ? r.hookEvents : d.hookEvents,
     launchMemory: sanitizeLaunchMemory(r.launchMemory),
     watchFiles: typeof r.watchFiles === "boolean" ? r.watchFiles : d.watchFiles,
+    canvasWidth:
+      typeof r.canvasWidth === "number" && Number.isFinite(r.canvasWidth)
+        ? Math.round(Math.min(CANVAS_PREF_MAX, Math.max(CANVAS_MIN, r.canvasWidth)))
+        : d.canvasWidth,
+    canvasAutoOpen: typeof r.canvasAutoOpen === "boolean" ? r.canvasAutoOpen : d.canvasAutoOpen,
   };
 }
 

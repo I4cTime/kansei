@@ -192,20 +192,32 @@ pub const CLAUDE_SESSION_VARS: [&str; 11] = [
     "CLAUDE_EFFORT",
 ];
 
+/// Call `drop_var` for each variable of [`APPIMAGE_VARS`] when Kansei runs from
+/// an AppImage: for any host program it starts.
+pub(crate) fn drop_appimage_vars(mut drop_var: impl FnMut(&str)) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some() && std::env::var_os("APPIMAGE").is_some() {
+        APPIMAGE_VARS.iter().for_each(|var| drop_var(var));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = &mut drop_var;
+}
+
 fn sanitize_env(cmd: &mut CommandBuilder) {
     // Only the session markers are dropped; user-level CLAUDE_CODE_* settings
     // (for example provider switches) stay.
     for var in CLAUDE_SESSION_VARS {
         cmd.env_remove(var);
     }
+    // Set again below for this tab; inherited, it is the canvas of the tab
+    // Kansei itself was started from.
+    cmd.env_remove(crate::canvas::ENV);
+    drop_appimage_vars(|var| cmd.env_remove(var));
 
     #[cfg(target_os = "linux")]
     if let Some(appdir) =
         std::env::var_os("APPDIR").filter(|_| std::env::var_os("APPIMAGE").is_some())
     {
-        for var in APPIMAGE_VARS {
-            cmd.env_remove(var);
-        }
         // Drop the bundle's own entries from list-style variables.
         let appdir = Path::new(&appdir).to_path_buf();
         for var in ["PATH", "XDG_DATA_DIRS"] {
@@ -227,9 +239,9 @@ pub enum PtyEvent<'a> {
     Exit { id: &'a str, code: Option<i64> },
 }
 
-/// Optional `pty_spawn` arguments for the hook events (CONTRACT.md "Tab status
-/// and context gauge"): the tab's key, set as `KANSEI_TAB`, and whether this
-/// spawn got Kansei's `--settings`, which adds `KANSEI_EVENTS`.
+/// What a spawn adds to the plain command: the tab's key, and extra environment
+/// (`KANSEI_TAB` and `KANSEI_EVENTS`, CONTRACT.md "Tab status and context
+/// gauge"; `KANSEI_CANVAS`, CONTRACT.md "Canvas").
 #[derive(Default)]
 pub struct SpawnOptions {
     pub tab_key: Option<String>,
@@ -252,20 +264,31 @@ pub async fn pty_spawn(
     rows: u16,
     tab_key: Option<String>,
     hook_events: Option<bool>,
+    canvas_id: Option<String>,
 ) -> Result<SpawnResult, String> {
     if let Some(key) = &tab_key
         && !crate::hook_events::valid_tab_key(key)
     {
         return Err("tabKey must be 1 to 128 letters, digits, - or _".into());
     }
-    let opts = SpawnOptions {
-        env: crate::hook_events::pty_env(
-            tab_key.as_deref(),
-            hook_events == Some(true),
-            hooks.paths().map(|p| p.spool.as_path()),
-        ),
-        tab_key,
-    };
+    if let Some(id) = &canvas_id
+        && !crate::canvas::valid_canvas_id(id)
+    {
+        return Err("canvasId must be 1 to 128 letters, digits, - or _".into());
+    }
+    let mut env = crate::hook_events::pty_env(
+        tab_key.as_deref(),
+        hook_events == Some(true),
+        hooks.paths().map(|p| p.spool.as_path()),
+    );
+    if let Some(id) = &canvas_id {
+        // A terminal without a canvas beats no terminal.
+        match crate::canvas::root().and_then(|root| crate::canvas::pty_env(&root, id)) {
+            Ok(var) => env.push(var),
+            Err(e) => crate::watchdog::note(&format!("pty spawn without a canvas: {e}")),
+        }
+    }
+    let opts = SpawnOptions { env, tab_key };
     let root = std::path::PathBuf::from(&cwd);
     let hooked = if opts.env.iter().any(|(k, _)| k == "KANSEI_EVENTS") {
         " (hook events)"
@@ -614,18 +637,20 @@ mod tests {
     }
 
     #[test]
-    fn hook_env_reaches_child_and_live_tabs_has_the_key() {
+    fn tab_env_reaches_child_and_live_tabs_has_the_key() {
         let state = PtyState::default();
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let env = crate::hook_events::pty_env(Some("tab-1"), true, Some(Path::new("/spool")));
+        let mut env = crate::hook_events::pty_env(Some("tab-1"), true, Some(Path::new("/spool")));
+        env.push((crate::canvas::ENV.into(), "/canvas/c1".into()));
         let id = spawn(
             &state,
             "/tmp".into(),
             "sh".into(),
             vec![
                 "-c".into(),
-                "printf '%s|%s' \"$KANSEI_TAB\" \"$KANSEI_EVENTS\"; sleep 2".into(),
+                "printf '%s|%s|%s' \"$KANSEI_TAB\" \"$KANSEI_EVENTS\" \"$KANSEI_CANVAS\"; sleep 2"
+                    .into(),
             ],
             80,
             24,
@@ -649,7 +674,7 @@ mod tests {
         assert_eq!(live[0].1.as_deref(), Some("tab-1"));
         let (out, _) = drain(&rx, &id);
         let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("tab-1|/spool"), "{text}");
+        assert!(text.contains("tab-1|/spool|/canvas/c1"), "{text}");
         assert!(state.live_tabs().is_empty());
     }
 

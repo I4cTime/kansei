@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTabEntry, resumeCandidate, sessionIdOf, sessionUpdates, spawnArgs, tabEntry, withResume } from "./resume";
+import { parseTabEntry, resumeCandidate, sessionIdOf, sessionUpdates, spawnArgs, tabEntry, uniqueCanvases, withResume } from "./resume";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -50,6 +50,31 @@ describe("parseTabEntry / tabEntry", () => {
     const withId = tabEntry({ ...base, sessionId: A });
     expect(withId).toEqual({ ...base, sessionId: A });
     expect(parseTabEntry(JSON.parse(JSON.stringify(withId)))).toEqual(withId);
+  });
+});
+
+describe("tabs.json canvas fields", () => {
+  const base = { title: "t", cwd: "/w", command: "claude", args: [] };
+
+  it("round-trips the canvas id and the open pane", () => {
+    const open = tabEntry({ ...base, sessionId: null, canvas: "c-1", canvasOpen: true });
+    expect(open).toEqual({ ...base, canvas: "c-1", canvasOpen: true });
+    expect(parseTabEntry(JSON.parse(JSON.stringify(open)))).toEqual(open);
+    const closed = tabEntry({ ...base, sessionId: A, canvas: "c-1", canvasOpen: false });
+    expect(closed).toEqual({ ...base, sessionId: A, canvas: "c-1" });
+    expect(parseTabEntry(JSON.parse(JSON.stringify(closed)))).toEqual(closed);
+  });
+
+  it("leaves the id out for an old or malformed entry, so the restore makes a new one", () => {
+    expect(parseTabEntry(base)).toEqual(base);
+    for (const canvas of ["../etc", "a/b", "", 7, null]) expect(parseTabEntry({ ...base, canvas, canvasOpen: "yes" })).toEqual(base);
+  });
+});
+
+describe("uniqueCanvases", () => {
+  it("keeps an id on its first tab only and the rest of a repeated entry", () => {
+    const e = (title: string, canvas?: string) => ({ title, cwd: "/w", command: "claude", args: [], ...(canvas ? { canvas } : {}) });
+    expect(uniqueCanvases([e("a", "c1"), e("b", "c1"), e("c", "c2"), e("d"), e("f", "c1")])).toEqual([e("a", "c1"), e("b"), e("c", "c2"), e("d"), e("f")]);
   });
 });
 

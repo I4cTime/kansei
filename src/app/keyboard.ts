@@ -8,6 +8,7 @@ import { closeActiveTab, cycleTab, newTabWithPicker } from "./tabs";
 import { togglePalette } from "./palette";
 import { toggleSplit } from "./split";
 import { toggleScratch } from "./scratchState";
+import { toggleCanvas } from "../canvas/state";
 import { openLaunchSheet } from "./LaunchSheet";
 import { openFind } from "./findState";
 
@@ -43,6 +44,9 @@ function run(a: ShortcutAction) {
     case "toggleScratch":
       toggleScratch();
       return;
+    case "toggleCanvas":
+      toggleCanvas();
+      return;
     case "find":
       openFind();
       return;
@@ -70,7 +74,7 @@ export function installShortcuts(): () => void {
     if (!action) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.repeat && (action.type === "newTab" || action.type === "newTabWithOptions" || action.type === "closeTab" || action.type === "palette" || action.type === "toggleSplit" || action.type === "toggleScratch" || action.type === "find")) return;
+    if (e.repeat && (action.type === "newTab" || action.type === "newTabWithOptions" || action.type === "closeTab" || action.type === "palette" || action.type === "toggleSplit" || action.type === "toggleScratch" || action.type === "toggleCanvas" || action.type === "find")) return;
     run(action);
   };
   window.addEventListener("keydown", onKey, true);

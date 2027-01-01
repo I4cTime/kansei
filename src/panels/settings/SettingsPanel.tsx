@@ -395,6 +395,16 @@ function AppSettings() {
           <span className="text-[11px] text-fg-muted">Five seconds after Kansei starts, each MCP server gets an initialize handshake (8 s at most, then it is stopped). The MCPs panel shows which ones start.</span>
         </div>
       </div>
+      <SectionHeader title="Canvas" />
+      <div className="flex flex-col gap-2.5 px-3 py-1" data-canvas-settings>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-fg-muted">Open the pane when a card arrives</span>
+            <Toggle label="Open the pane when a card arrives" checked={prefs.canvasAutoOpen} onChange={(v) => save({ canvasAutoOpen: v })} />
+          </div>
+          <span className="text-[11px] text-fg-muted">A card for the active tab opens the canvas, and so does switching to a tab with new cards. Off, a dot on the tab and a count on the canvas button show them.</span>
+        </div>
+      </div>
       <Appearance prefs={prefs} save={save} />
       <Note>Saved to ~/.local/share/kansei/prefs.json. Terminals pick up font and theme changes live.</Note>
       <div className="h-3" />

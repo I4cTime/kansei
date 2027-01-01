@@ -48,7 +48,7 @@ export function TerminalArea() {
       data-terminal-area
       data-split={right ? "" : undefined}
       data-accent={activeAccent?.accent}
-      className="relative min-h-0 flex-1 bg-bg"
+      className="relative min-h-0 min-w-0 flex-1 bg-bg"
       // The tab rail's bottom edge: 2 px in the active tab's accent, the border colour without one.
       style={{ borderTop: `2px solid ${activeAccent ? accentVar(activeAccent.accent) : "var(--border)"}` }}
       onDragOver={(e) => {
