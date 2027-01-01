@@ -16,7 +16,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{create_private_dir, image, older_than, valid_card_id};
@@ -106,6 +106,25 @@ pub enum Media {
     Video,
 }
 
+/// Whether the pane may draw an image as soon as it has the card.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Render {
+    Auto,
+    /// Only when the user asks for it: an SVG that may cost too much to draw.
+    #[default]
+    Ask,
+}
+
+/// Anything but "auto" is `Ask`, so an odd value costs a click and not the
+/// card.
+impl<'de> Deserialize<'de> for Render {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let auto = serde_json::Value::deserialize(d)? == "auto";
+        Ok(if auto { Render::Auto } else { Render::Ask })
+    }
+}
+
 /// `card.json`, and what `canvas_list` returns.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +142,10 @@ pub struct CanvasCard {
     /// The absolute path the content was read from; null for inline content.
     pub origin: Option<String>,
     pub media: Option<Media>,
+    /// Decided when the card is added. Cards from before this field have none;
+    /// [`read_card`] settles what it means for the type.
+    #[serde(default)]
+    pub render: Render,
 }
 
 /// Where a new card's content comes from.
@@ -273,6 +296,21 @@ fn origin_of(p: &Path) -> Option<String> {
     clean.to_str().map(str::to_owned)
 }
 
+/// Control characters, line breaks, and the marks that turn the direction of
+/// text around: with those a title can read as something it is not.
+fn unprintable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 fn title_of(given: Option<&str>, path: Option<&Path>, kind: Kind) -> String {
     let name = path
         .and_then(Path::file_name)
@@ -280,9 +318,9 @@ fn title_of(given: Option<&str>, path: Option<&Path>, kind: Kind) -> String {
     [given, name.as_deref()]
         .into_iter()
         .flatten()
-        .map(str::trim)
+        .map(|t| t.replace(unprintable, "").trim().to_owned())
         .find(|t| !t.is_empty())
-        .unwrap_or(kind.as_str())
+        .unwrap_or_else(|| kind.as_str().to_owned())
         .chars()
         .take(MAX_TITLE_CHARS)
         .collect()
@@ -299,7 +337,15 @@ struct Checked {
     source: Source,
     mime: &'static str,
     sha256: String,
+    render: Render,
     content: Content,
+}
+
+/// What [`add_once`] did.
+pub enum Added {
+    New(CanvasCard),
+    /// The id of the card that has the same content.
+    Already(String),
 }
 
 /// Read the content and check it against its kind's rule.
@@ -311,13 +357,23 @@ fn check(new: NewCard) -> Result<Checked, String> {
     let content = read_content(new.input, kind.cap())?;
     let mime = image::sniff(&content.bytes)
         .ok_or("not an image Kansei can show (PNG, JPEG, GIF, WebP, AVIF or SVG)")?;
+    if new.source == Source::Hook && mime == image::SVG_MIME {
+        // Claude read its text, it did not look at a picture.
+        return Err("the image hook adds no SVG".into());
+    }
     image::check_size(mime, &content.bytes)?;
+    let render = if mime != image::SVG_MIME || image::is_plain_svg(&content.bytes) {
+        Render::Auto
+    } else {
+        Render::Ask
+    };
     Ok(Checked {
         kind,
         title: title_of(new.title.as_deref(), content.path.as_deref(), kind),
         source: new.source,
         mime,
         sha256: hex(&Sha256::digest(&content.bytes)),
+        render,
         content,
     })
 }
@@ -336,17 +392,17 @@ pub fn add(canvas: &Path, new: NewCard) -> Result<CanvasCard, String> {
     store(canvas, check(new)?, now_ms(), &LIMITS)
 }
 
-/// [`add`], unless a card of the canvas has the same content: then None.
-pub fn add_once(canvas: &Path, new: NewCard) -> Result<Option<CanvasCard>, String> {
+/// [`add`], unless a card of the canvas has the same content.
+pub fn add_once(canvas: &Path, new: NewCard) -> Result<Added, String> {
     let checked = check(new)?;
-    let shown = list(canvas)?
+    let same = list(canvas)?
         .0
-        .iter()
-        .any(|c| c.sha256.as_deref() == Some(&checked.sha256));
-    if shown {
-        return Ok(None);
+        .into_iter()
+        .find(|c| c.sha256.as_deref() == Some(&checked.sha256));
+    match same {
+        Some(card) => Ok(Added::Already(card.id)),
+        None => store(canvas, checked, now_ms(), &LIMITS).map(Added::New),
     }
-    store(canvas, checked, now_ms(), &LIMITS).map(Some)
 }
 
 fn store(canvas: &Path, new: Checked, now_ms: u64, limits: &Limits) -> Result<CanvasCard, String> {
@@ -376,6 +432,7 @@ fn store(canvas: &Path, new: Checked, now_ms: u64, limits: &Limits) -> Result<Ca
         sha256: Some(new.sha256),
         origin: new.content.path.as_deref().and_then(origin_of),
         media: None,
+        render: new.render,
     };
     write_card(&cards, &card, Some(&new.content.bytes)).map_err(fail)?;
     trim(&cards, &card.id, now_ms, limits);
@@ -481,7 +538,7 @@ fn read_card(dir: &Path, id: &str) -> Result<CanvasCard, String> {
     let json = open_plain(&dir.join("card.json"), MAX_CARD_JSON)
         .and_then(|f| read_capped(f, MAX_CARD_JSON))
         .map_err(|e| e.to_string())?;
-    let card: CanvasCard = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    let mut card: CanvasCard = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
     if card.v != 1 {
         return Err(format!("unknown card version {}", card.v));
     }
@@ -491,6 +548,10 @@ fn read_card(dir: &Path, id: &str) -> Result<CanvasCard, String> {
     // The webview is told this type, so it is one that runs nothing.
     if card.kind == Kind::Image && !image::MIMES.contains(&card.mime.as_str()) {
         return Err(format!("not an image type: {:?}", card.mime));
+    }
+    // Only an SVG has to be asked for.
+    if card.mime != image::SVG_MIME {
+        card.render = Render::Auto;
     }
     Ok(card)
 }
@@ -710,6 +771,7 @@ pub(super) mod tests {
                 "createdMs": 1_798_675_200_000u64, "source": "cli",
                 "mime": "image/png", "bytes": PNG.len(),
                 "sha256": card.sha256, "origin": null, "media": null,
+                "render": "auto",
             })
         );
     }
@@ -725,6 +787,59 @@ pub(super) mod tests {
             title_of(Some(&long), None, Kind::Image).chars().count(),
             200
         );
+    }
+
+    #[test]
+    fn titles_lose_control_and_direction_characters() {
+        let p = Path::new("/a/b\n\u{202e}gnp.exe");
+        let bidi = "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\
+                    \u{200e}\u{200f}\u{61c}";
+        let given = format!(" \0a\r\n\x1b[1mb\u{85}\u{2028}\u{2029}{bidi}\u{e9} \t");
+        assert_eq!(title_of(Some(&given), None, Kind::Image), "a[1mb\u{e9}");
+        // Nothing left: the file name, then the kind, by the same rule.
+        assert_eq!(title_of(Some(bidi), Some(p), Kind::Image), "bgnp.exe");
+        let p = Path::new("/a/\u{202e}");
+        assert_eq!(title_of(Some("\n"), Some(p), Kind::Image), "image");
+    }
+
+    #[test]
+    fn an_svg_that_is_not_plain_has_to_be_asked_for() {
+        const USE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"#a\"/></svg>";
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path();
+        // The card as added, and as read back with its stored `render`
+        // replaced (None removes it).
+        let check = |content: &[u8], added: Render, stored: &[(Option<&str>, Render)]| {
+            let card = add(canvas, inline(content)).unwrap();
+            assert_eq!(card.render, added);
+            assert_eq!(get(canvas, &card.id).unwrap().0, card);
+            let file = canvas.join("cards").join(&card.id).join("card.json");
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            for (value, want) in stored {
+                match value {
+                    Some(json) => v["render"] = serde_json::from_str(json).unwrap(),
+                    None => drop(v.as_object_mut().unwrap().remove("render")),
+                }
+                fs::write(&file, v.to_string()).unwrap();
+                let (cards, skipped) = list(canvas).unwrap();
+                assert!(skipped.is_empty(), "{skipped:?}");
+                assert_eq!(cards[0].id, card.id);
+                assert_eq!(cards[0].render, *want, "{value:?}");
+            }
+        };
+        let (auto, ask) = (Render::Auto, Render::Ask);
+        let odd = [
+            Some("\"ask\""),
+            Some("\"Auto\""),
+            Some("7"),
+            Some("null"),
+            None,
+        ];
+        check(PNG, auto, &odd.map(|v| (v, auto)));
+        check(SVG.as_bytes(), auto, &odd.map(|v| (v, ask)));
+        check(SVG.as_bytes(), auto, &[(Some("\"auto\""), auto)]);
+        check(USE.as_bytes(), ask, &[(None, ask)]);
     }
 
     #[test]

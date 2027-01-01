@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasMcpFlag, hasSettingsFlag, sessionArgs, sessionFiles } from "./hooks";
+import { hasMcpFlag, hasSettingsFlag, isConfined, sessionArgs, sessionFiles } from "./hooks";
 import { spawnArgs } from "./resume";
 
 const DATA = "/home/me/.local/share/kansei";
@@ -26,6 +26,17 @@ describe("hasMcpFlag", () => {
       expect(hasMcpFlag(["--model", "opus", ...args]), args[0]).toBe(true);
     }
     for (const args of [[], ["--mcp-debug"], ["--", "--mcp-config", "x"]]) expect(hasMcpFlag(args)).toBe(false);
+  });
+});
+
+describe("isConfined", () => {
+  it("finds the three flags in both spellings, also after --", () => {
+    for (const flag of ["--restricted", "--safe-mode", "--bare"]) {
+      expect(isConfined(["--model", "opus", flag]), flag).toBe(true);
+      expect(isConfined([`${flag}=true`]), flag).toBe(true);
+      expect(isConfined(["--append-system-prompt", "--", flag]), flag).toBe(true);
+    }
+    for (const args of [[], ["--model", "opus"], ["--barely"], ["--name=--bare"], ["bare"]]) expect(isConfined(args), args[0]).toBe(false);
   });
 });
 
@@ -74,35 +85,59 @@ describe("sessionArgs", () => {
     expect(sessionArgs({ ...base, command: "/bin/bash", args: ["-l"] })).toEqual({ args: ["-l"], hookEvents: false });
   });
 
-  it("never lets --mcp-config swallow a word of the tab's args", () => {
+  it("gives a confined tab no canvas: the hook events alone, or nothing", () => {
+    for (const flag of ["--restricted", "--safe-mode", "--bare", "--restricted=true"]) {
+      const args = ["--model", "opus", flag];
+      expect(sessionArgs({ ...base, args }), flag).toEqual({ args: ["--settings", HOOKS, ...args], hookEvents: true });
+      expect(sessionArgs({ ...base, hookEvents: false, args }), flag).toEqual({ args, hookEvents: false });
+      const own = [flag, "--settings", "/mine.json"];
+      expect(sessionArgs({ ...base, args: own }), flag).toEqual({ args: own, hookEvents: false });
+    }
+  });
+
+  it("puts --mcp-config at the very front, before a long flag, or leaves it out", () => {
     const own = ["--settings", "/mine.json"];
-    const cases: string[][] = [
-      [],
-      ["fix it"],
-      ["-"],
-      [""],
-      ["--", "fix it"],
-      ["-c", "fix it"],
-      ["fix it", ...own],
-      ["-", ...own],
-      ["", ...own],
-      ["fix it", "--settings={}", "--", "more"],
-      [...own, "fix it"],
-      ["--model", "opus", ...own, "--", "fix it"],
-      ["fix it", "--", ...own],
+    // The tab's args, and whether it gets the canvas server.
+    const cases: [string[], boolean][] = [
+      [[], true],
+      [["fix it"], true],
+      [["-"], true],
+      [[""], true],
+      [["--", "fix it"], true],
+      [["-c", "fix it"], true],
+      [["fix it", ...own], false],
+      [["-", ...own], false],
+      [["", ...own], false],
+      [["fix it", "--settings={}", "--", "more"], false],
+      [[...own, "fix it"], true],
+      [["--model", "opus", ...own, "--", "fix it"], true],
+      [["fix it", "--", ...own], true],
+      [["-c", ...own], false],
+      [["-5", ...own], false],
+      [["fix", "--append-system-prompt", "--settings=x"], false],
+      [["--append-system-prompt", "--", ...own], true],
     ];
-    for (const args of cases) {
+    for (const [args, server] of cases) {
       for (const hookEvents of [true, false]) {
         const out = sessionArgs({ ...base, hookEvents, args }).args;
-        const i = out.indexOf("--mcp-config");
-        expect(out[i + 1]).toBe(MCP);
-        // The next word is a flag, and the tab's own words keep their order.
-        expect(out[i + 2], JSON.stringify(args)).toMatch(/^--?[a-z]/);
-        const rest = out.filter((_, n) => n !== i && n !== i + 1);
-        expect(rest.slice(rest.length - args.length)).toEqual(args);
+        const at = JSON.stringify(args);
+        expect(out.includes("--mcp-config"), at).toBe(server);
+        // The tab's own words stay together and in order, at the end.
+        expect(out.slice(out.length - args.length), at).toEqual(args);
+        if (!server) {
+          expect(out, at).toEqual(args);
+          continue;
+        }
+        expect(out.slice(0, 2), at).toEqual(["--mcp-config", MCP]);
+        expect(out[2], at).toMatch(/^--[a-z]/);
       }
     }
-    expect(sessionArgs({ ...base, args: ["fix it", ...own] }).args).toEqual(["fix it", "--mcp-config", MCP, ...own]);
+  });
+
+  it("passes Kansei's settings when a -- hides the tab's own", () => {
+    // The scan stops at any --, also one that is a flag's value. The placement is still safe.
+    const args = ["--append-system-prompt", "--", "--settings", "/m"];
+    expect(sessionArgs({ ...base, args })).toEqual({ args: ["--mcp-config", MCP, "--settings", BOTH, ...args], hookEvents: true });
   });
 
   it("never changes the array it was given", () => {

@@ -4,6 +4,7 @@ import {
   canvasIdOf,
   cardAge,
   cardBytes,
+  cardRender,
   cardTitle,
   cardUrl,
   clampCanvasWidth,
@@ -142,6 +143,24 @@ describe("card texts", () => {
 
   it("asks about one or several cards", () => {
     expect([clearQuestion(1), clearQuestion(12)]).toEqual(["Clear 1 card?", "Clear 12 cards?"]);
+  });
+});
+
+describe("cardRender", () => {
+  const SVG = "image/svg+xml";
+  it("is what Rust says", () => {
+    for (const mime of ["image/png", SVG]) {
+      for (const render of ["auto", "ask"] as const) expect(cardRender({ mime, render })).toBe(render);
+    }
+  });
+
+  it("asks for an SVG only, when the value is missing or unknown", () => {
+    for (const render of [undefined, null, "later"] as unknown as undefined[]) {
+      expect(cardRender({ mime: "image/png", render })).toBe("auto");
+      expect(cardRender({ mime: "image/avif", render })).toBe("auto");
+      expect(cardRender({ mime: SVG, render })).toBe("ask");
+      expect(cardRender({ mime: "Image/SVG+XML; charset=utf-8", render })).toBe("ask");
+    }
   });
 });
 

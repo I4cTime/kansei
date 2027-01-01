@@ -32,6 +32,8 @@ export const expandedAtom = atom<Record<string, string>>({});
 export const freshAtom = atom<Record<string, true>>({});
 /** Why the newest read of a canvas failed, per canvas id; cleared by a later read that works. */
 export const errorsAtom = atom<Record<string, string>>({});
+/** Card ids the user chose to draw although cardRender says "ask" (memory only: a restart asks again). */
+export const approvedAtom = atom<Record<string, true>>({});
 /** The canvas whose header asks "Clear N cards?", or null. */
 export const clearConfirmAtom = atom<string | null>(null);
 /** The active tab's canvas id, null without a tab. */
@@ -45,6 +47,18 @@ function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   const next = { ...map };
   delete next[key];
   return next;
+}
+
+/** Draw a card that asks first ("Render it"), in the list and expanded, until it is deleted or Kansei ends. */
+export function approveCard(cardId: string) {
+  store.set(approvedAtom, { ...store.get(approvedAtom), [cardId]: true });
+}
+
+/** Forget the approvals of the cards of `before` that are not in `now`. */
+function dropApprovals(before: readonly CanvasCard[] | undefined, now: readonly CanvasCard[]) {
+  let map = store.get(approvedAtom);
+  for (const c of before ?? []) if (map[c.id] && !now.some((n) => n.id === c.id)) map = without(map, c.id);
+  store.set(approvedAtom, map);
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +108,7 @@ export async function loadCards(id: string): Promise<void> {
   }
 
   const arrived = arrivedIds(store.get(cardsAtom)[id] ?? null, next, f.since);
+  dropApprovals(store.get(cardsAtom)[id], next);
   store.set(cardsAtom, { ...store.get(cardsAtom), [id]: next });
   const expanded = store.get(expandedAtom)[id];
   if (expanded && !next.some((c) => c.id === expanded)) expandCard(null, id);
@@ -124,6 +139,7 @@ function syncTabs() {
     if (ids.includes(id)) continue;
     followed.delete(id);
     streaks.drop(`canvas:${id}`);
+    dropApprovals(store.get(cardsAtom)[id], []);
     store.set(cardsAtom, without(store.get(cardsAtom), id));
     store.set(expandedAtom, without(store.get(expandedAtom), id));
     store.set(freshAtom, without(store.get(freshAtom), id));

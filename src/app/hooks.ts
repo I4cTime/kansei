@@ -28,6 +28,17 @@ export function hasMcpFlag(args: readonly string[]): boolean {
   return flagIndex(args, "--mcp-config") >= 0 || flagIndex(args, "--strict-mcp-config") >= 0;
 }
 
+const CONFINED = ["--restricted", "--safe-mode", "--bare"];
+
+/**
+ * True when the args ask for a confined Claude (`--restricted`, `--safe-mode`,
+ * `--bare`, also with `=value`). Looks past a `--` too: when unsure, a tab gets
+ * less from Kansei, not more.
+ */
+export function isConfined(args: readonly string[]): boolean {
+  return args.some((a) => CONFINED.includes(a.split("=", 1)[0]));
+}
+
 /** The files Rust writes into the data dir. */
 export function sessionFiles(dataDir: string) {
   const dir = dataDir.replace(/\/+$/, "");
@@ -46,12 +57,13 @@ export function sessionFiles(dataDir: string) {
  *   `--strict-mcp-config`;
  * - `--settings <file>` with `hookEvents`, `canvas` or both, unless the args
  *   have `--settings` (that tab keeps the status poll).
- * `hookEvents` and `canvas` are the pref and its files being there.
+ * `hookEvents` and `canvas` are the pref and its files being there; a confined
+ * tab (isConfined) counts as `canvas` off.
  *
- * `--mcp-config` takes every following word up to the next flag, so a prompt
- * must never come right after it. Kansei's own `--settings` follows it; when
- * the tab has its own, `--mcp-config` goes directly before that one if the
- * args start with something that is not a flag.
+ * `--mcp-config` takes every following word up to the next flag, and anywhere
+ * but the very front it could split one of the user's flags from its value. So
+ * it goes first or not at all: the word after its file must be Kansei's own
+ * `--settings` or a long flag of the user's.
  */
 export function sessionArgs(a: {
   command: string;
@@ -63,14 +75,12 @@ export function sessionArgs(a: {
   const args = [...a.args];
   if (a.command !== CLAUDE) return { args, hookEvents: false };
   const files = sessionFiles(a.dataDir);
-  const mcp = a.canvas && !hasMcpFlag(args) ? ["--mcp-config", files.mcp] : [];
-  const own = flagIndex(args, "--settings");
-  if (own >= 0) {
-    // "-" alone is a word to Claude Code's parser, not a flag.
-    const flagFirst = args[0].length > 1 && args[0].startsWith("-");
-    args.splice(flagFirst ? 0 : own, 0, ...mcp);
-    return { args, hookEvents: false };
+  const canvas = a.canvas && !isConfined(args);
+  const mcp = canvas && !hasMcpFlag(args) ? ["--mcp-config", files.mcp] : [];
+  if (hasSettingsFlag(args)) {
+    const longFlagFirst = args[0].startsWith("--") && args[0] !== "--";
+    return { args: longFlagFirst ? [...mcp, ...args] : args, hookEvents: false };
   }
-  const settings = a.hookEvents ? (a.canvas ? files.canvasHooks : files.hooks) : a.canvas ? files.canvas : null;
+  const settings = a.hookEvents ? (canvas ? files.canvasHooks : files.hooks) : canvas ? files.canvas : null;
   return { args: [...mcp, ...(settings ? ["--settings", settings] : []), ...args], hookEvents: a.hookEvents };
 }

@@ -342,22 +342,30 @@ prints the card's id, and it works in Kansei's tabs only: the tab's
 GIF, WebP, AVIF and SVG, recognised by the file's bytes, not its name (a name
 with another extension needs `--kind image`). An image can have up to 32 MiB
 and 64 megapixels; a tab keeps its newest 200 cards and at most 1 GiB, and the
-oldest go first. Charts, documents, HTML pages, audio and video, and a pop-out
+oldest go first. An SVG made of plain shapes is drawn at once; one that uses
+heavier features (`use`, filters, patterns, embedded styles and the like) or is
+over 1 MiB shows a "Render it" button first, because a small hostile SVG can
+use a great deal of memory. Charts, documents, HTML pages, audio and video, and a pop-out
 window are coming in later builds.
 
-Claude tabs get a `canvas` MCP server with one tool so far, `image`
-(`mcp__canvas__image`), so you can ask Claude to show you a screenshot or a
-plot; it does not ask for permission first. Images Claude opens with its Read
-tool appear as cards on their own, each one once while its card is there. Both
+Claude tabs get a `kansei_canvas` MCP server with one tool so far, `image`
+(`mcp__kansei_canvas__image`), so you can ask Claude to show you a screenshot
+or a plot; it does not ask for permission first. The tool shows files inside
+the tab's folder or the temp folder only; for any other file run `kansei show`
+yourself. Images Claude opens with its Read tool appear as cards on their own
+(not SVGs, which Claude reads as text), each one once while its card is there,
+and Kansei keeps a copy of each until you delete the card. Both
 are toggles in Settings, This app, Canvas: "Give Claude the canvas tools"
 (`canvas` in prefs.json, for tabs started after the change) and "Show images
 Claude reads" (`canvasAutoImages`, needs the first one). Nothing in `~/.claude`
 changes: Kansei keeps the files in its data dir (`canvas/mcp.json`,
 `canvas/settings.json`, `canvas/settings-hooks.json`) and passes them to
 `claude` with `--mcp-config` and `--settings`. A tab with its own `--settings`
-gets the tool but not the permission rule or the automatic images, so Claude may
-ask before it shows a card there. A tab with its own `--mcp-config` or
-`--strict-mcp-config` does not get the tool, only the automatic images. As with
+gets no permission rule and no automatic images, and gets the tool only when
+its arguments begin with a `--` option, so Claude may ask before it shows a
+card there. A tab with its own `--mcp-config` or `--strict-mcp-config` does not
+get the tool, only the automatic images. A tab started with `--restricted`,
+`--safe-mode` or `--bare` gets none of it. As with
 any Claude Code hook, the folder has to be trusted first.
 
 The pane opens by itself when a card arrives in the active tab, or when you

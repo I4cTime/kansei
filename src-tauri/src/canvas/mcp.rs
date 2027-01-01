@@ -9,13 +9,14 @@
 //! model reads and can correct; protocol errors are for messages that are not
 //! valid requests.
 
+use std::fs;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
-use super::store::{self, Input, Kind, NewCard, Source};
+use super::store::{self, Added, Input, Kind, NewCard, Source};
 
 /// Protocol versions this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -25,6 +26,13 @@ const INSTRUCTIONS: &str = "The user has a canvas pane next to this terminal. Us
 const NO_CANVAS: &str = "This session is not running inside a Kansei tab, so there is no canvas";
 /// The longest message taken: a page of 4 MiB, escaped as JSON, fits.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
+/// The most messages in one batch.
+const MAX_BATCH: usize = 64;
+/// The longest string taken as a message's id, which is sent back.
+const MAX_ID: usize = 256;
+/// Says nothing about the file, not even whether it exists.
+const OUTSIDE: &str = "This tool only shows files inside the session's folder or the temp folder. \
+    For any other file, ask the user to run: kansei show <path>";
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -47,7 +55,7 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             json!({
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of a PNG, JPEG, GIF, WebP, AVIF or SVG file",
+                    "description": "Absolute path of a PNG, JPEG, GIF, WebP, AVIF or SVG file; it has to be inside the session's folder or the temp folder",
                 },
             }),
             &["path"],
@@ -129,7 +137,7 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
                 "markdown": { "type": "string", "description": "The markdown text" },
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of a markdown file, instead of markdown",
+                    "description": "Absolute path of a markdown file, instead of markdown; it has to be inside the session's folder or the temp folder",
                 },
             }),
             &[],
@@ -145,7 +153,7 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
                 "html": { "type": "string", "description": "The complete HTML document" },
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of a self-contained HTML file, instead of html",
+                    "description": "Absolute path of a self-contained HTML file, instead of html; it has to be inside the session's folder or the temp folder",
                 },
             }),
             &[],
@@ -158,7 +166,7 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             json!({
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of an audio or video file",
+                    "description": "Absolute path of an audio or video file; it has to be inside the session's folder or the temp folder",
                 },
             }),
             &["path"],
@@ -203,17 +211,72 @@ fn text_arg(args: &mut Map<String, Value>, name: &str) -> Result<Option<String>,
     }
 }
 
-fn file_input(path: String) -> Result<Input, String> {
+/// Canonical dirs the tools may read from: where the session runs and the temp
+/// dir. Claude Code asks for nothing before a call (the tools are allowed in
+/// settings.json) and its own Read rules do not cover what a server opens.
+fn roots(session: Option<PathBuf>, temp: &Path) -> Vec<PathBuf> {
+    [session, temp.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+        // Everything is inside that one.
+        .filter(|dir| dir != Path::new("/"))
+        .collect()
+}
+
+/// The canonical dir the session runs in: the server's working dir. An AppImage
+/// changes that to a dir of its mount (`$APPDIR`) before it starts the program,
+/// and keeps the one it was started in as `$OWD`.
+fn session_dir(
+    cwd: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+    owd: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let cwd = cwd?.canonicalize().ok()?;
+    match appdir.and_then(|dir| dir.canonicalize().ok()) {
+        Some(mount) if cwd.starts_with(&mount) => owd
+            .filter(|dir| dir.is_absolute())?
+            .canonicalize()
+            .ok()
+            .filter(|dir| !dir.starts_with(&mount)),
+        _ => Some(cwd),
+    }
+}
+
+/// The file a `path` argument names. The one place for what a tool may read:
+/// only what is inside one of `roots` with every link resolved.
+fn file_input(path: String, roots: &[PathBuf]) -> Result<Input, String> {
+    let given = Path::new(&path);
     // The server's own directory is not one the model knows.
-    if !Path::new(&path).is_absolute() {
+    if !given.is_absolute() {
         return Err(format!("path must be an absolute path, not {path:?}"));
     }
-    Ok(Input::File(path.into()))
+    let inside = |p: &Path| roots.iter().any(|root| p.starts_with(root));
+    match given.canonicalize() {
+        Ok(real) if inside(&real) => Ok(Input::File(real)),
+        // A missing file inside a root may be called missing. A link that
+        // leads nowhere is not missing: where it points may be outside.
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && given.file_name().is_some()
+                && fs::symlink_metadata(given).is_err()
+                && given
+                    .parent()
+                    .and_then(|dir| dir.canonicalize().ok())
+                    .is_some_and(|dir| inside(&dir)) =>
+        {
+            Err(format!("could not read {path}: {e}"))
+        }
+        _ => Err(OUTSIDE.into()),
+    }
 }
 
 /// Turn the arguments of a tool call into a card for the store, which checks
 /// the content.
-fn new_card(kind: Kind, mut args: Map<String, Value>) -> Result<NewCard, String> {
+fn new_card(
+    kind: Kind,
+    mut args: Map<String, Value>,
+    roots: &[PathBuf],
+) -> Result<NewCard, String> {
     let schema = input_schema(kind);
     if let Some(name) = args.keys().find(|k| schema["properties"].get(k).is_none()) {
         return Err(format!("unknown argument {name:?}"));
@@ -223,14 +286,15 @@ fn new_card(kind: Kind, mut args: Map<String, Value>) -> Result<NewCard, String>
         let text = text_arg(&mut args, inline)?;
         match (text, text_arg(&mut args, "path")?) {
             (Some(text), None) => Ok(Input::Inline(Box::new(Cursor::new(text)))),
-            (None, Some(path)) => file_input(path),
+            (None, Some(path)) => file_input(path, roots),
             _ => Err(format!("pass exactly one of {inline} and path")),
         }
     };
     let input = match kind {
-        Kind::Image | Kind::Media => {
-            file_input(text_arg(&mut args, "path")?.ok_or("path is missing")?)?
-        }
+        Kind::Image | Kind::Media => file_input(
+            text_arg(&mut args, "path")?.ok_or("path is missing")?,
+            roots,
+        )?,
         Kind::Document => one_of("markdown")?,
         Kind::Page => one_of("html")?,
         Kind::Chart => Input::Inline(Box::new(Cursor::new(Value::Object(args).to_string()))),
@@ -254,39 +318,88 @@ fn error_reply(id: Value, (code, message): RpcError) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// JSON-RPC also allows null, MCP does not.
+/// The answer to something that is not a request, so has no id to answer to.
+fn invalid(why: &str) -> Option<Value> {
+    let why = format!("not a valid request: {why}");
+    Some(error_reply(Value::Null, (INVALID_REQUEST, why)))
+}
+
+/// A number or a short string. JSON-RPC also allows null, MCP does not.
 fn valid_id(id: &Value) -> bool {
-    id.is_string() || id.is_number()
+    match id {
+        Value::String(s) => s.len() <= MAX_ID,
+        id => id.is_number(),
+    }
+}
+
+/// The messages of a batch, or None when there are more than [`MAX_BATCH`]:
+/// those over it are skipped and not built.
+struct Batch(Option<Vec<Value>>);
+
+impl<'de> Deserialize<'de> for Batch {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Messages;
+        impl<'de> Visitor<'de> for Messages {
+            type Value = Batch;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a batch of messages")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Batch, A::Error> {
+                let mut messages = Vec::new();
+                while messages.len() < MAX_BATCH {
+                    match seq.next_element()? {
+                        Some(m) => messages.push(m),
+                        None => return Ok(Batch(Some(messages))),
+                    }
+                }
+                let mut over = false;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    over = true;
+                }
+                Ok(Batch((!over).then_some(messages)))
+            }
+        }
+        d.deserialize_seq(Messages)
+    }
 }
 
 struct Server {
     /// The canvas dir, or None outside a Kansei tab.
     canvas: Option<PathBuf>,
+    /// See [`roots`].
+    roots: Vec<PathBuf>,
+    /// The longest line taken, [`MAX_LINE`] outside the tests.
+    max_line: u64,
 }
 
 impl Server {
     /// Handle one line; None when it needs no answer.
     fn line(&self, line: &[u8]) -> Option<Value> {
-        match serde_json::from_slice(line) {
-            Ok(Value::Array(batch)) if !batch.is_empty() => {
-                // 2025-03-26 has batches, the other versions do not send them.
-                let replies: Vec<Value> =
-                    batch.into_iter().filter_map(|m| self.message(m)).collect();
-                (!replies.is_empty()).then_some(Value::Array(replies))
-            }
-            Ok(msg) => self.message(msg),
-            Err(e) => Some(error_reply(
+        let bad_json = |e: serde_json::Error| {
+            Some(error_reply(
                 Value::Null,
                 (PARSE_ERROR, format!("not valid JSON: {e}")),
-            )),
+            ))
+        };
+        if !line.trim_ascii_start().starts_with(b"[") {
+            return serde_json::from_slice(line).map_or_else(bad_json, |msg| self.message(msg));
         }
+        // 2025-03-26 has batches, the other versions do not send them.
+        let batch = match serde_json::from_slice(line) {
+            Ok(Batch(Some(batch))) if batch.is_empty() => return invalid("an empty batch"),
+            Ok(Batch(Some(batch))) => batch,
+            Ok(Batch(None)) => {
+                return invalid(&format!("a batch may hold at most {MAX_BATCH} messages"));
+            }
+            Err(e) => return bad_json(e),
+        };
+        let replies: Vec<Value> = batch.into_iter().filter_map(|m| self.message(m)).collect();
+        (!replies.is_empty()).then_some(Value::Array(replies))
     }
 
     fn message(&self, msg: Value) -> Option<Value> {
-        let invalid = |why: &str| {
-            let why = format!("not a valid request: {why}");
-            Some(error_reply(Value::Null, (INVALID_REQUEST, why)))
-        };
         let Value::Object(mut msg) = msg else {
             return invalid("not an object");
         };
@@ -300,7 +413,9 @@ impl Server {
         // Without an id it is a notification: nothing here acts on one.
         let id = id?;
         if !valid_id(&id) {
-            return invalid("the id must be a string or a number");
+            return invalid(&format!(
+                "the id must be a number or a string of at most {MAX_ID} bytes"
+            ));
         }
         let params = match msg.remove("params") {
             None => Ok(Map::new()),
@@ -354,11 +469,14 @@ impl Server {
             .canvas
             .as_deref()
             .ok_or_else(|| NO_CANVAS.to_owned())
-            .and_then(|canvas| store::add(canvas, new_card(kind, args)?));
+            .and_then(|canvas| store::add_once(canvas, new_card(kind, args, &self.roots)?));
         let content = |text: String| json!([{ "type": "text", "text": text }]);
         Ok(match shown {
-            Ok(card) => json!({
+            Ok(Added::New(card)) => json!({
                 "content": content(format!("Shown in the canvas (card {}).", card.id)),
+            }),
+            Ok(Added::Already(id)) => json!({
+                "content": content(format!("Already in the canvas (card {id}).")),
             }),
             Err(why) => json!({ "content": content(why), "isError": true }),
         })
@@ -370,12 +488,12 @@ impl Server {
         loop {
             line.clear();
             let n = (&mut input)
-                .take(MAX_LINE + 1)
+                .take(self.max_line + 1)
                 .read_until(b'\n', &mut line)?;
             if n == 0 {
                 return Ok(());
             }
-            let reply = if n as u64 > MAX_LINE && !line.ends_with(b"\n") {
+            let reply = if n as u64 > self.max_line && !line.ends_with(b"\n") {
                 too_long(&line, &mut input)?
             } else if line.trim_ascii().is_empty() {
                 None
@@ -413,25 +531,94 @@ impl<R: BufRead> Read for RestOfLine<'_, R> {
     }
 }
 
-/// Skip a message over the limit, of which `start` has been read. Its id may
-/// be at the very end, so the whole line goes through a parser that keeps
-/// nothing else.
-fn too_long(start: &[u8], input: &mut impl BufRead) -> io::Result<Option<Value>> {
-    #[derive(Deserialize)]
-    struct Envelope {
-        id: Option<Value>,
+/// The id of a message of any length.
+#[derive(Debug, PartialEq)]
+enum Id {
+    Missing,
+    /// Not one that [`valid_id`] accepts.
+    Bad,
+    Good(Value),
+}
+
+/// Find the id of the object in `input`, wherever it stands, keeping one short
+/// piece of text at a time. Not a check of the JSON: the message is refused
+/// anyway, and the id only says which one.
+fn find_id(input: impl BufRead) -> io::Result<Id> {
+    /// The text of an id with every byte escaped as `\u00xx`.
+    const MAX_TOKEN: usize = 6 * MAX_ID + 2;
+    /// The key or value being read, or None once it is too long or not plain.
+    fn parsed(token: &Option<Vec<u8>>) -> Option<Value> {
+        serde_json::from_slice(token.as_deref()?).ok()
     }
+
+    let (mut id, mut depth) = (Id::Missing, 0u64);
+    let (mut in_string, mut escaped, mut is_id) = (false, false, false);
+    let mut token = Some(Vec::new());
+    for b in input.bytes() {
+        let b = b?;
+        if in_string {
+            in_string = escaped || b != b'"';
+            escaped = !escaped && b == b'\\';
+        } else {
+            match b {
+                b' ' | b'\t' | b'\r' | b'\n' => continue,
+                b'{' if depth == 0 => {
+                    depth = 1;
+                    continue;
+                }
+                // Not an object.
+                _ if depth == 0 => return Ok(Id::Missing),
+                b':' if depth == 1 => {
+                    is_id = parsed(&token).is_some_and(|key| key == "id");
+                    token = Some(Vec::new());
+                    continue;
+                }
+                b',' | b'}' if depth == 1 => {
+                    if is_id {
+                        id = parsed(&token).filter(valid_id).map_or(Id::Bad, Id::Good);
+                    }
+                    if b == b'}' {
+                        return Ok(id);
+                    }
+                    is_id = false;
+                    token = Some(Vec::new());
+                    continue;
+                }
+                b'{' | b'[' => {
+                    depth += 1;
+                    token = None;
+                }
+                b'}' | b']' => depth -= 1,
+                b'"' => in_string = true,
+                _ => {}
+            }
+        }
+        if depth == 1 {
+            token = token.filter(|t| t.len() < MAX_TOKEN).map(|mut t| {
+                t.push(b);
+                t
+            });
+        }
+    }
+    // Cut off.
+    Ok(Id::Missing)
+}
+
+/// Skip a message over the limit, of which `start` has been read, and answer
+/// it. Its id may be at the very end.
+fn too_long(start: &[u8], input: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut rest = RestOfLine { input, done: false };
-    let found: Result<Envelope, _> =
-        serde_json::from_reader(BufReader::new(start.chain(&mut rest)));
-    // The parser stops early on bad JSON.
+    let id = find_id(BufReader::new(start.chain(&mut rest)))?;
     io::copy(&mut rest, &mut io::sink())?;
     log("skipped a message over the 8 MiB limit");
-    Ok(found
-        .ok()
-        .and_then(|e| e.id)
-        .filter(valid_id)
-        .map(|id| error_reply(id, (INVALID_REQUEST, "message over the 8 MiB limit".into()))))
+    let id = match id {
+        // Maybe a notification, which gets no answer.
+        Id::Missing => return Ok(None),
+        Id::Bad => Value::Null,
+        Id::Good(id) => id,
+    };
+    let why = "message over the 8 MiB limit".to_owned();
+    Ok(Some(error_reply(id, (INVALID_REQUEST, why))))
 }
 
 fn log(what: &str) {
@@ -447,8 +634,12 @@ pub fn run() -> i32 {
     if let Err(why) = &canvas {
         log(why);
     }
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    let session = session_dir(std::env::current_dir().ok(), var("APPDIR"), var("OWD"));
     let server = Server {
         canvas: canvas.ok(),
+        roots: roots(session, &std::env::temp_dir()),
+        max_line: MAX_LINE,
     };
     match server.serve(io::stdin().lock(), io::stdout().lock()) {
         Ok(()) => 0,
@@ -465,15 +656,22 @@ pub fn run() -> i32 {
 mod tests {
     use super::super::store::tests::PNG;
     use super::*;
-    use std::fs;
+    use std::os::unix::fs::symlink;
 
+    /// A server for `canvas` whose session runs in the dir above it.
     fn server(canvas: &Path) -> Server {
         Server {
             canvas: Some(canvas.to_owned()),
+            roots: vec![canvas.parent().unwrap().canonicalize().unwrap()],
+            ..NOWHERE
         }
     }
 
-    const NOWHERE: Server = Server { canvas: None };
+    const NOWHERE: Server = Server {
+        canvas: None,
+        roots: Vec::new(),
+        max_line: 64 * 1024,
+    };
 
     /// Feed `input` to the server and parse every line it writes.
     fn exchange(server: &Server, input: &[u8]) -> Vec<Value> {
@@ -592,6 +790,14 @@ mod tests {
         assert_eq!(cards[0].title, "Hi");
         assert_eq!(cards[0].source, Source::Mcp);
 
+        // The same content is shown once.
+        let (text, failed) = call(&server, "image", json!({ "path": png, "title": "Again" }));
+        assert!(!failed);
+        let id = &cards[0].id;
+        assert_eq!(text, format!("Already in the canvas (card {id})."));
+        assert_eq!(store::list(&canvas).unwrap().0, cards);
+
+        fs::write(&png, [PNG, b"!"].concat()).unwrap();
         call(&server, "image", json!({ "path": png, "title": null }));
         assert_eq!(store::list(&canvas).unwrap().0[0].title, "a.png");
     }
@@ -633,6 +839,99 @@ mod tests {
     }
 
     #[test]
+    fn only_files_inside_the_roots_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        for dir in ["work/sub", "work-2", "temp"] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        for file in [
+            "work/a.png",
+            "work/sub/b.png",
+            "temp/c.png",
+            "work-2/d.png",
+            "e.png",
+        ] {
+            fs::write(base.join(file), PNG).unwrap();
+        }
+        // Links into a root, out of it, and to nothing outside.
+        symlink(base.join("work"), base.join("way-in")).unwrap();
+        symlink(base.join("e.png"), base.join("work/out.png")).unwrap();
+        symlink(base.join("work-2"), base.join("work/dir-out")).unwrap();
+        symlink(base.join("gone.png"), base.join("work/dangling.png")).unwrap();
+        let roots = roots(Some(base.join("work")), &base.join("temp"));
+        let open = |path: &str| {
+            file_input(format!("{}/{path}", base.display()), &roots).map(|input| match input {
+                Input::File(p) => p,
+                Input::Inline(_) => unreachable!(),
+            })
+        };
+
+        for (path, real) in [
+            ("work/a.png", "work/a.png"),
+            ("work/sub/../sub/b.png", "work/sub/b.png"),
+            ("temp/c.png", "temp/c.png"),
+            ("way-in/a.png", "work/a.png"),
+        ] {
+            assert_eq!(open(path), Ok(base.join(real)));
+        }
+        for path in [
+            "e.png",
+            "work/../e.png",
+            "work-2/d.png",
+            "work/out.png",
+            "work/dir-out/d.png",
+            "work/dir-out/gone.png",
+            "work/dangling.png",
+            "gone.png",
+            "gone/gone.png",
+            "work/../gone.png",
+            "work/gone/../../e.png",
+            "work/a.png/x",
+            "work/nope/..",
+        ] {
+            assert_eq!(open(path), Err(OUTSIDE.into()), "{path}");
+        }
+        assert_eq!(file_input("/".into(), &roots).err(), Some(OUTSIDE.into()));
+        let missing = open("work/nope.png").unwrap_err();
+        assert!(missing.starts_with("could not read "), "{missing}");
+        assert!(missing.contains("No such file"), "{missing}");
+        // No roots, no files.
+        let path = base.join("work/a.png").to_str().unwrap().to_owned();
+        assert_eq!(file_input(path, &[]).err(), Some(OUTSIDE.into()));
+    }
+
+    #[test]
+    fn the_roots_are_the_session_dir_and_the_temp_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (work, usr) = (base.join("work"), base.join("mount/usr"));
+        fs::create_dir(&work).unwrap();
+        fs::create_dir_all(&usr).unwrap();
+        symlink(&work, base.join("link")).unwrap();
+        let some = |p: &Path| Some(p.to_path_buf());
+
+        let link = base.join("link");
+        assert_eq!(session_dir(some(&link), None, None), some(&work));
+        assert_eq!(session_dir(None, None, some(&work)), None);
+        assert_eq!(session_dir(some(&base.join("gone")), None, None), None);
+        // From an AppImage; the variables of another one change nothing.
+        let mount = some(&base.join("mount"));
+        let dir = |cwd: &Path, owd| session_dir(some(cwd), mount.clone(), owd);
+        assert_eq!(dir(&usr, some(&link)), some(&work));
+        assert_eq!(dir(&work, some(&base)), some(&work));
+        for owd in [None, some(&usr), some(Path::new("work"))] {
+            assert_eq!(dir(&usr, owd), None);
+        }
+
+        let all = roots(some(&work), &link);
+        assert_eq!(all, [work.clone(), work.clone()]);
+        // `/` would allow everything.
+        assert!(roots(some(Path::new("/")), Path::new("/")).is_empty());
+        assert_eq!(roots(None, &base), [base]);
+    }
+
+    #[test]
     fn no_canvas_is_a_tool_error() {
         let (text, failed) = call(&NOWHERE, "image", json!({ "path": "/a.png" }));
         assert!(failed);
@@ -641,8 +940,12 @@ mod tests {
 
     #[test]
     fn arguments_become_cards_for_every_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = [tmp.path().canonicalize().unwrap()];
+        let file = tmp.path().join("a");
+        fs::write(&file, "a").unwrap();
         let make = |kind, args: Value| match args {
-            Value::Object(args) => new_card(kind, args),
+            Value::Object(args) => new_card(kind, args, &roots),
             _ => unreachable!(),
         };
         let inline = |kind, args| match make(kind, args).unwrap().input {
@@ -664,18 +967,21 @@ mod tests {
             r#"{"type":"bar","series":[]}"#
         );
         for (kind, args) in [
-            (Kind::Document, json!({ "path": "/a.md" })),
-            (Kind::Page, json!({ "path": "/a.html", "html": null })),
-            (Kind::Media, json!({ "path": "/a.mp3" })),
+            (Kind::Document, json!({ "path": file })),
+            (Kind::Page, json!({ "path": file, "html": null })),
+            (Kind::Media, json!({ "path": file })),
         ] {
             let card = make(kind, args).unwrap();
             assert!(matches!(card.input, Input::File(_)));
         }
         for (kind, args) in [
             (Kind::Document, json!({})),
-            (Kind::Document, json!({ "markdown": "a", "path": "/a.md" })),
+            (Kind::Document, json!({ "markdown": "a", "path": file })),
             (Kind::Page, json!({ "path": "a.html" })),
             (Kind::Media, json!({})),
+            (Kind::Document, json!({ "path": "/etc/passwd" })),
+            (Kind::Page, json!({ "path": "/etc/passwd" })),
+            (Kind::Media, json!({ "path": "/etc/passwd" })),
         ] {
             assert!(make(kind, args).is_err());
         }
@@ -706,12 +1012,42 @@ mod tests {
             (json!({ "id": 1, "method": 2 }), INVALID_REQUEST),
             (json!("ping"), INVALID_REQUEST),
             (json!([]), INVALID_REQUEST),
+            (
+                json!({ "id": "x".repeat(MAX_ID + 1), "method": "ping" }),
+                INVALID_REQUEST,
+            ),
         ] {
             let reply = ask(&NOWHERE, msg.clone());
             assert_eq!(error_code(&reply), i64::from(code), "{msg}");
+            if code == INVALID_REQUEST {
+                assert_eq!(reply["id"], Value::Null, "{msg}");
+            }
         }
         let reply = ask(&NOWHERE, json!({ "id": "a", "method": "ping" }));
         assert_eq!((&reply["id"], &reply["result"]), (&json!("a"), &json!({})));
+        let id = json!("x".repeat(MAX_ID));
+        assert_eq!(
+            ask(&NOWHERE, json!({ "id": id, "method": "ping" }))["id"],
+            id
+        );
+    }
+
+    #[test]
+    fn a_batch_has_a_limit() {
+        let batch = |n: usize| ask_raw(&vec![json!({ "id": 1, "method": "ping" }); n]);
+        fn ask_raw(batch: &[Value]) -> Value {
+            let mut replies = exchange(&NOWHERE, format!(" {}\n", json!(batch)).as_bytes());
+            assert_eq!(replies.len(), 1);
+            replies.remove(0)
+        }
+        assert_eq!(batch(MAX_BATCH).as_array().unwrap().len(), MAX_BATCH);
+        let reply = batch(MAX_BATCH + 1);
+        assert_eq!(error_code(&reply), i64::from(INVALID_REQUEST));
+        assert_eq!(reply["id"], Value::Null);
+        assert_eq!(
+            reply["error"]["message"],
+            "not a valid request: a batch may hold at most 64 messages"
+        );
     }
 
     #[test]
@@ -746,15 +1082,17 @@ mod tests {
 
     #[test]
     fn an_over_long_line_is_skipped_and_answered() {
-        let filler = "x".repeat(MAX_LINE as usize);
+        let max = NOWHERE.max_line as usize;
+        let filler = "x".repeat(max);
         let ping = r#"{"id":"next","method":"ping"}"#;
         // Clients put the id first or last.
         for (long, id) in [
-            (format!(r#"{{"id":5,"params":"{filler}"}}"#), Some(5)),
+            (format!(r#"{{"id":5,"params":"{filler}"}}"#), Some(json!(5))),
             (
-                format!(r#"{{"params":{{"id":1,"a":"{filler}"}},"id":6}}"#),
-                Some(6),
+                format!(r#"{{"params":{{"id":1,"a":"{filler}"}},"id":"six"}}"#),
+                Some(json!("six")),
             ),
+            (format!(r#"{{"id":"{filler}"}}"#), Some(Value::Null)),
             (format!(r#"{{"params":"{filler}"}}"#), None),
             (format!(r#"nonsense {filler}"#), None),
         ] {
@@ -770,11 +1108,43 @@ mod tests {
         assert!(exchange(&NOWHERE, filler.repeat(2).as_bytes()).is_empty());
         // At the limit a line is still taken.
         let head = r#"{"id":1,"method":"ping","params":{"a":""#;
-        let fits = format!(
-            "{head}{}\"}}}}\n",
-            "x".repeat(MAX_LINE as usize - head.len() - 3)
-        );
-        assert_eq!(fits.len() as u64, MAX_LINE + 1);
+        let fits = format!("{head}{}\"}}}}\n", "x".repeat(max - head.len() - 3));
+        assert_eq!(fits.len(), max + 1);
         assert_eq!(exchange(&NOWHERE, fits.as_bytes())[0]["result"], json!({}));
+    }
+
+    #[test]
+    fn finds_the_id_of_a_message() {
+        let good = |v: Value| Id::Good(v);
+        let (long, limit) = ("x".repeat(MAX_ID + 1), "x".repeat(MAX_ID));
+        let escaped = "\\u0061".repeat(MAX_ID);
+        for (json, id) in [
+            (r#" { "id" : 7 , "a" : 1 }"#, good(json!(7))),
+            (r#"{"a":"\"}{\\","id":"b\"c"}"#, good(json!("b\"c"))),
+            (r#"{"a":[{"id":1},"]"],"id":-2.5}"#, good(json!(-2.5))),
+            (r#"{"\u0069d":1}"#, good(json!(1))),
+            (r#"{"a":"id","b":{"id":3}}"#, Id::Missing),
+            (r#"{"a":"id"}"#, Id::Missing),
+            (r#"{"id":null}"#, Id::Bad),
+            (r#"{"id":true}"#, Id::Bad),
+            (r#"{"id":{"id":1}}"#, Id::Bad),
+            (r#"{"id":[1]}"#, Id::Bad),
+            (r#"{"id":}"#, Id::Bad),
+            (r#"{"id":1"#, Id::Missing),
+            (r#"[{"id":1}]"#, Id::Missing),
+            ("", Id::Missing),
+            (&format!(r#"{{"id":"{limit}"}}"#), good(json!(limit))),
+            (&format!(r#"{{"id":"{long}"}}"#), Id::Bad),
+            (
+                &format!(r#"{{"id":"{escaped}"}}"#),
+                good(json!("a".repeat(MAX_ID))),
+            ),
+            (
+                &format!(r#"{{"{}":1,"id":2}}"#, long.repeat(20)),
+                good(json!(2)),
+            ),
+        ] {
+            assert_eq!(find_id(json.as_bytes()).unwrap(), id, "{json}");
+        }
     }
 }

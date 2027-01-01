@@ -25,6 +25,8 @@ export type CanvasCard = {
   /** Absolute path the content was read from; null for inline content. */
   origin: string | null;
   media: "audio" | "video" | null;
+  /** "ask": an SVG that may be slow or heavy to draw; the pane draws it only after a click. See cardRender. */
+  render?: "auto" | "ask";
 };
 
 /** Pane width in px: the default, the least, and the most prefs.json keeps. */
@@ -128,6 +130,12 @@ export function cardTitle(card: Pick<CanvasCard, "title" | "origin" | "kind">): 
 
 export function isSvg(card: Pick<CanvasCard, "mime">): boolean {
   return card.mime.split(";")[0].trim().toLowerCase() === "image/svg+xml";
+}
+
+/** Whether the pane may draw the card by itself. Without the field an SVG asks and the other types do not. */
+export function cardRender(card: Pick<CanvasCard, "mime" | "render">): "auto" | "ask" {
+  if (card.render === "auto" || card.render === "ask") return card.render;
+  return isSvg(card) ? "ask" : "auto";
 }
 
 /** The footer's first part: "1280 x 720" once loaded; "SVG" for an SVG, whose loaded size is only the browser's default. */

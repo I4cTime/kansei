@@ -419,7 +419,7 @@ function AppSettings() {
               <Toggle label="Show images Claude reads" checked={prefs.canvasAutoImages} disabled={!prefs.canvas} onChange={(v) => save({ canvasAutoImages: v })} />
             </span>
           </div>
-          <span className="text-[11px] text-fg-muted">An image file Claude opens with its Read tool is added to the canvas.</span>
+          <span className="text-[11px] text-fg-muted">An image file Claude opens with its Read tool is added to the canvas. Kansei keeps a copy of each image in its data folder until you delete the card.</span>
         </div>
       </div>
       <Appearance prefs={prefs} save={save} />

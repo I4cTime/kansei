@@ -12,10 +12,14 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::store;
 use crate::hook_events::{self, sh_quote};
 
-/// The server's name, and so the middle of `mcp__canvas__<tool>`.
-const SERVER: &str = "canvas";
+/// The server's name, and so the middle of `mcp__kansei_canvas__<tool>`. Not a
+/// plain `canvas`: a server of the user's own with that name would be covered
+/// by the permission rules below.
+const SERVER: &str = "kansei_canvas";
+const FILES: [&str; 3] = ["mcp.json", "settings.json", "settings-hooks.json"];
 
 fn mcp_config(exe: &str) -> Value {
     json!({ "mcpServers": { SERVER: { "command": exe, "args": ["canvas-mcp"] } } })
@@ -31,7 +35,7 @@ fn entry<'a>(v: &'a mut Value, key: &str, is: fn(&Value) -> bool, new: Value) ->
     slot
 }
 
-/// Add the canvas's permission rule and image hook to `settings`, an object,
+/// Add the canvas's permission rules, one per tool, and image hook to `settings`, an object,
 /// after whatever it holds already.
 fn add_canvas(mut settings: Value, exe: &str) -> Value {
     let mut append = |outer: &str, list: &str, item: Value| {
@@ -40,7 +44,10 @@ fn add_canvas(mut settings: Value, exe: &str) -> Value {
             items.push(item);
         }
     };
-    append("permissions", "allow", json!(format!("mcp__{SERVER}")));
+    for kind in store::supported_kinds() {
+        let tool = format!("mcp__{SERVER}__{}", kind.as_str());
+        append("permissions", "allow", json!(tool));
+    }
     append(
         "hooks",
         "PostToolUse",
@@ -68,17 +75,30 @@ pub fn write(root: &Path, exe: &Path, hooks: Option<&hook_events::Paths>) -> io:
         )
     })?;
     let events = hooks.map_or(json!({}), |p| hook_events::settings(&p.script));
-    for (name, content) in [
-        ("mcp.json", mcp_config(exe)),
-        ("settings.json", add_canvas(json!({}), exe)),
-        ("settings-hooks.json", add_canvas(events, exe)),
-    ] {
+    let contents = [
+        mcp_config(exe),
+        add_canvas(json!({}), exe),
+        add_canvas(events, exe),
+    ];
+    for (name, content) in FILES.into_iter().zip(contents) {
         let path = root.join(name);
         crate::files::atomic_write(&path, format!("{content:#}\n").as_bytes(), Some(0o600))?;
         // An existing file keeps its mode through the rename.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+/// Remove the three files, as many as possible; the last failure otherwise.
+pub fn remove(root: &Path) -> io::Result<()> {
+    let mut res = Ok(());
+    for name in FILES {
+        match fs::remove_file(root.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => res = Err(e),
+            _ => {}
+        }
+    }
+    res
 }
 
 #[cfg(test)]
@@ -118,13 +138,13 @@ mod tests {
         assert_eq!(
             read("mcp.json"),
             json!({ "mcpServers": {
-                "canvas": { "command": "/opt/kansei", "args": ["canvas-mcp"] }
+                "kansei_canvas": { "command": "/opt/kansei", "args": ["canvas-mcp"] }
             } })
         );
         assert_eq!(
             read("settings.json"),
             json!({
-                "permissions": { "allow": ["mcp__canvas"] },
+                "permissions": { "allow": ["mcp__kansei_canvas__image"] },
                 "hooks": { "PostToolUse": [canvas_group("/opt/kansei")] },
             })
         );
@@ -132,7 +152,10 @@ mod tests {
         // Everything the hook events file has, and the two additions.
         let mut merged = read("settings-hooks.json");
         let events = hook_events::settings(&hooks.script);
-        assert_eq!(merged["permissions"], json!({ "allow": ["mcp__canvas"] }));
+        assert_eq!(
+            merged["permissions"],
+            json!({ "allow": ["mcp__kansei_canvas__image"] })
+        );
         let post = merged["hooks"]["PostToolUse"].as_array_mut().unwrap();
         assert_eq!(post.pop(), Some(canvas_group("/opt/kansei")));
         assert_eq!(merged["hooks"], events["hooks"]);
@@ -158,7 +181,7 @@ mod tests {
         let allow = add_canvas(json!({ "permissions": { "allow": ["Read"] } }), "/k");
         assert_eq!(
             allow["permissions"]["allow"],
-            json!(["Read", "mcp__canvas"])
+            json!(["Read", "mcp__kansei_canvas__image"])
         );
     }
 

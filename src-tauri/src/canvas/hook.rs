@@ -9,9 +9,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::store::{self, CanvasCard, Input, Kind, NewCard, Source};
+use super::store::{self, Added, CanvasCard, Input, Kind, NewCard, Source};
 
 /// The hook input carries what the tool returned, an image as base64. Claude
 /// Code scales images down first (the largest seen was about 0.7 MB), so a
@@ -32,13 +32,14 @@ struct ReadInput {
     file_path: PathBuf,
 }
 
-/// `canvasAutoImages` in prefs.json. Only a plain `false` turns it off: with no
-/// file, or one that cannot be read, the app uses its defaults too.
+/// `canvasAutoImages` in prefs.json, on by default and so without the file. A
+/// file that cannot be made sense of counts as off: it may say so.
 fn auto_images(data_dir: &Path) -> bool {
-    store::read_file(&data_dir.join("prefs.json"), MAX_PREFS)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_none_or(|prefs| prefs["canvasAutoImages"] != false)
+    match store::read_file(&data_dir.join("prefs.json"), MAX_PREFS) {
+        Ok(json) => serde_json::from_slice::<Map<String, Value>>(&json)
+            .is_ok_and(|prefs| prefs.get("canvasAutoImages") != Some(&Value::Bool(false))),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 /// The file an input asks to show.
@@ -59,7 +60,8 @@ fn read_file_path(mut input: impl Read) -> Option<PathBuf> {
         .then_some(path)
 }
 
-/// Add a card when the input is a Read of an image not in the canvas yet.
+/// Add a card when the input is a Read of an image not in the canvas yet. An
+/// SVG is none: Read returns its text, and [`store`] refuses it here.
 fn handle(input: impl Read, data_dir: &Path, canvas: Option<OsString>) -> Option<CanvasCard> {
     let path = read_file_path(input)?;
     let canvas = super::canvas_from_env(&super::root_under(data_dir), canvas).ok()?;
@@ -72,7 +74,10 @@ fn handle(input: impl Read, data_dir: &Path, canvas: Option<OsString>) -> Option
         source: Source::Hook,
         input: Input::File(path),
     };
-    store::add_once(&canvas, new).ok()?
+    match store::add_once(&canvas, new) {
+        Ok(Added::New(card)) => Some(card),
+        Ok(Added::Already(_)) | Err(_) => None,
+    }
 }
 
 /// Run the hook on stdin; always 0.
@@ -151,7 +156,7 @@ mod tests {
         assert!(tab.read(&tab.path("b.png")).is_none());
         assert_eq!(tab.cards(), 1);
         // Changed content is, and so is a card the user deleted.
-        fs::write(tab.path("b.png"), SVG).unwrap();
+        fs::write(tab.path("b.png"), [PNG, b"!"].concat()).unwrap();
         assert!(tab.read(&tab.path("b.png")).is_some());
         store::delete(&tab.canvas(), &card.id).unwrap();
         assert!(tab.read(&tab.path("a.png")).is_some());
@@ -163,12 +168,14 @@ mod tests {
         let tab = Tab::new();
         let png = tab.path("a.png");
         fs::write(tab.path("a.txt"), "text").unwrap();
+        fs::write(tab.path("a.svg"), SVG).unwrap();
         fifo(&tab.path("fifo"));
         for input in [
             payload("PreToolUse", "Read", &png),
             payload("PostToolUse", "Write", &png),
             payload("PostToolUse", "Read", Path::new("a.png")),
             payload("PostToolUse", "Read", &tab.path("a.txt")),
+            payload("PostToolUse", "Read", &tab.path("a.svg")),
             payload("PostToolUse", "Read", &tab.path("nope.png")),
             payload("PostToolUse", "Read", tab.tmp.path()),
             r#"{"hook_event_name":"PostToolUse","tool_name":"Read"}"#.into(),
@@ -219,12 +226,24 @@ mod tests {
             (r#"{"canvasAutoImages":false}"#, false),
             (r#"{"canvasAutoImages":true}"#, true),
             (r#"{"canvas":false}"#, true),
-            ("{ broken", true),
-            ("[]", true),
+            ("{ broken", false),
+            ("[]", false),
+            ("", false),
         ] {
             fs::write(tab.path("prefs.json"), prefs).unwrap();
             assert_eq!(auto_images(tab.tmp.path()), on, "{prefs}");
         }
+        let prefs = tab.path("prefs.json");
+        // Over the cap; sparse, so nothing that size is written.
+        let f = fs::File::create(&prefs).unwrap();
+        f.set_len(MAX_PREFS + 1).unwrap();
+        assert!(!auto_images(tab.tmp.path()));
+        // Not a file that can be read.
+        fs::remove_file(&prefs).unwrap();
+        fs::create_dir(&prefs).unwrap();
+        assert!(!auto_images(tab.tmp.path()));
+        fs::remove_dir(&prefs).unwrap();
+        assert!(auto_images(tab.tmp.path()));
         fs::write(tab.path("prefs.json"), r#"{"canvasAutoImages":false}"#).unwrap();
         assert!(tab.read(&tab.path("a.png")).is_none());
         fs::remove_file(tab.path("prefs.json")).unwrap();

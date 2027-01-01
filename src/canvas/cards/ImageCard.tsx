@@ -1,19 +1,40 @@
 // An image card's body (CONTRACT.md "Canvas", Card bodies): the stored image in
 // an <img> (an SVG too: there it runs no script and loads nothing), contained
 // on the sunken background, and a footer with the pixel size ("SVG" for an SVG) and
-// the byte size.
+// the byte size. An SVG that may be heavy to draw (cardRender "ask") gets no
+// <img>, so nothing fetches it, until the user clicks "Render it".
 import { useState } from "react";
+import { useAtomValue } from "jotai";
 import { ImageOff } from "lucide-react";
+import { Button } from "../../app/ui";
 import { canvas } from "../../lib/ipc";
-import { IMAGE_MAX_SHARE, cardBytes, cardTitle, imageLabel, isSvg, type CanvasCard } from "../model";
+import { IMAGE_MAX_SHARE, cardBytes, cardRender, cardTitle, imageLabel, isSvg, type CanvasCard } from "../model";
+import { approveCard, approvedAtom } from "../state";
 
-/** `listHeight`: the visible height of the list, for the in-list cap (0 = not measured yet). */
-export function ImageCard({ card, canvasId, expanded, listHeight }: { card: CanvasCard; canvasId: string; expanded: boolean; listHeight: number }) {
+type ImageCardProps = {
+  card: CanvasCard;
+  canvasId: string;
+  expanded: boolean;
+  /** The visible height of the list, for the in-list cap (0 = not measured yet). */
+  listHeight: number;
+  /** The clicked "Render it" goes away: the pane takes its focus. */
+  onFocusPane?: () => void;
+};
+
+export function ImageCard({ card, canvasId, expanded, listHeight, onFocusPane }: ImageCardProps) {
+  const approved = useAtomValue(approvedAtom)[card.id] ?? false;
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [failed, setFailed] = useState(false);
   const label = imageLabel(card, size);
 
-  const picture = failed ? (
+  const picture = cardRender(card) === "ask" && !approved ? (
+    <div data-canvas-render-ask className="flex flex-col items-center gap-2 px-3 py-6 text-center text-xs text-fg-muted">
+      This SVG uses features that can be slow or heavy to draw.
+      <Button size="sm" onClick={() => (approveCard(card.id), onFocusPane?.())} data-canvas-render>
+        Render it
+      </Button>
+    </div>
+  ) : failed ? (
     <div data-canvas-image-error className="flex items-center gap-2 py-6 text-xs text-fg-muted">
       <ImageOff size={14} strokeWidth={1.75} className="shrink-0" />
       The image could not be shown

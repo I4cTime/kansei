@@ -64,8 +64,9 @@
 //                                          15 s and the rest on Refresh (default true)
 //   canvas:           boolean              Claude tabs started from now on get the canvas tools
 //                                          (`--mcp-config <data>/canvas/mcp.json`) and the hook that shows images
-//                                          Claude reads; the pane and `kansei show` work either way (default true,
-//                                          see src/app/hooks.ts)
+//                                          Claude reads; the pane and `kansei show` work either way; a tab
+//                                          with --restricted, --safe-mode or --bare gets neither (default true, see
+//                                          src/app/hooks.ts)
 //   canvasWidth:      number               the canvas pane's width in px (default 480; 320..4000 here; drawn at most
 //                                          60 % of the row it shares with the terminal, see src/canvas/model.ts)
 //   canvasAutoOpen:   boolean              a card for the active tab opens the canvas pane, and so does switching to a

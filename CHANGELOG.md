@@ -55,17 +55,22 @@ releases yet; everything so far is on `main` as 0.1.x.
 ### Added
 
 - **Canvas tools for Claude** (2027-01-01). Claude can now show cards itself.
-  Each Claude tab gets a `canvas` MCP server (`kansei canvas-mcp`) through
-  `--mcp-config`, with one tool so far, `image` (`mcp__canvas__image`); the
-  settings file the tab starts with allows `mcp__canvas`, so showing a card does
-  not ask for permission. Images Claude opens with its Read tool appear as cards
-  on their own through a `PostToolUse` hook (`kansei canvas-hook`), and an image
-  whose card is already in the canvas is not added again. Kansei writes
+  Each Claude tab gets a `kansei_canvas` MCP server (`kansei canvas-mcp`)
+  through `--mcp-config`, with one tool so far, `image`
+  (`mcp__kansei_canvas__image`); the settings file the tab starts with allows
+  exactly that tool, so showing a card does not ask for permission. The tool
+  reads only inside the tab's folder or the temp folder. Images Claude opens
+  with its Read tool appear as cards on their own through a `PostToolUse` hook
+  (`kansei canvas-hook`), SVGs excepted, and an image whose card is already in
+  the canvas is not added again. An SVG that is not plain shapes, or is over
+  1 MiB, is drawn only after "Render it" (`render` in card.json). Kansei writes
   `canvas/mcp.json`, `canvas/settings.json` and `canvas/settings-hooks.json`
   (the last one with the tab status hooks too) into its data dir at every
   start; nothing in `~/.claude` is changed. A tab with its own `--settings` gets
-  the tool but not the permission rule or the image hook; a tab with its own
-  `--mcp-config` or `--strict-mcp-config` gets those two but not the tool.
+  no permission rule or image hook, and the tool only when its arguments begin
+  with a `--` option; a tab with its own `--mcp-config` or
+  `--strict-mcp-config` gets those two but not the tool; a tab with
+  `--restricted`, `--safe-mode` or `--bare` gets none of it.
   Settings, This app, Canvas: "Give Claude the canvas tools" (`canvas`, default
   on, for tabs started after the change) and "Show images Claude reads"
   (`canvasAutoImages`, default on, needs the first one).
