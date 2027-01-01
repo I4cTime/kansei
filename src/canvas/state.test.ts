@@ -3,13 +3,20 @@ import type { CanvasCard } from "./model";
 import type { Tab } from "../app/tabState";
 
 // The Rust side is a map of canvas id -> cards; `push` adds one and fires canvas:changed.
-const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[] }));
+const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[], copied: [] as string[], row: 0 }));
+const ipc = vi.hoisted(() => ({ watch: null as null | ((ids: string[]) => Promise<void>), list: null as null | ((id: string) => Promise<unknown[]>), copy: null as null | (() => Promise<string>) }));
 vi.mock("../lib/ipc", () => ({
   files: {},
   projects: {},
   canvas: {
-    watch: async (ids: string[]) => void rust.watch.push(ids),
-    list: async (id: string) => [...(rust.cards[id] ?? [])],
+    watch: async (ids: string[]) => {
+      rust.watch.push(ids);
+      await ipc.watch?.(ids);
+    },
+    list: async (id: string) => (ipc.list ? ipc.list(id) : [...(rust.cards[id] ?? [])]),
+    copyImage: async () => void (ipc.copy ? await ipc.copy() : rust.copied.push("image")),
+    text: async () => (ipc.copy ? ipc.copy() : "<svg/>"),
+    path: async () => (ipc.copy ? ipc.copy() : "/p/shot.png"),
     remove: async (id: string, card: string) => void (rust.cards[id] = rust.cards[id].filter((c) => (c as CanvasCard).id !== card)),
     clear: async (id: string) => void (rust.cards[id] = []),
     gc: async (keep: string[]) => void rust.gc.push(keep),
@@ -19,6 +26,7 @@ vi.mock("../lib/ipc", () => ({
 vi.mock("../app/terminals", () => ({ focusTerminal: (key: string) => rust.focused.push(key) }));
 
 const { store } = await import("../app/store");
+const { toastsAtom } = await import("../lib/overlay");
 const { activeKeyAtom, tabsAtom, updateTab } = await import("../app/tabState");
 const { prefsAtom } = await import("../app/prefs");
 const s = await import("./state");
@@ -37,7 +45,11 @@ const push = async (id: string, createdMs = ++n) => {
 const isOpen = (key: string) => store.get(tabsAtom).find((t) => t.key === key)!.canvasOpen;
 
 beforeEach(async () => {
-  vi.stubGlobal("document", { activeElement: null, body: {} });
+  vi.stubGlobal("document", { activeElement: null, body: {}, querySelector: () => ({ clientWidth: rust.row }) });
+  vi.stubGlobal("navigator", { clipboard: { writeText: async (t: string) => void rust.copied.push(t) } });
+  Object.assign(ipc, { watch: null, list: null, copy: null });
+  Object.assign(rust, { copied: [], row: 1600 });
+  store.set(toastsAtom, []);
   store.set(tabsAtom, []);
   await settle();
   rust.cards = { "c-a": [{ id: "0000000000001-0000000a", createdMs: 1, kind: "image" }] };
@@ -45,7 +57,7 @@ beforeEach(async () => {
   store.set(prefsAtom, { ...store.get(prefsAtom), canvasAutoOpen: true });
   store.set(tabsAtom, [tab("a"), tab("b")]);
   store.set(activeKeyAtom, "a");
-  await s.startCanvas();
+  await s.startCanvas(true);
   await settle();
 });
 
@@ -107,6 +119,7 @@ describe("canvas state", () => {
     store.set(activeKeyAtom, "b");
     store.set(tabsAtom, (tabs) => tabs.filter((t) => t.key !== "a"));
     expect("c-a" in store.get(s.cardsAtom)).toBe(false);
+    await settle();
     expect(rust.watch[rust.watch.length - 1]).toEqual(["c-b"]);
   });
 
@@ -114,5 +127,169 @@ describe("canvas state", () => {
     const before = rust.watch.length;
     updateTab("a", { title: "x" });
     expect(rust.watch.length).toBe(before);
+  });
+
+  it("does not open by itself in a row under 640 px, but does by hand", async () => {
+    rust.row = 639;
+    await push("c-a");
+    await push("c-b");
+    store.set(activeKeyAtom, "b");
+    store.set(activeKeyAtom, "a");
+    expect([isOpen("a"), isOpen("b")]).toEqual([false, false]);
+    expect(store.get(s.unseenAtom)).toEqual({ "c-a": 1, "c-b": 1 });
+    s.openCanvas();
+    expect(isOpen("a")).toBe(true);
+  });
+
+  it("marks an arrival under an expanded card until the list is back", async () => {
+    const id = await push("c-a");
+    expect(store.get(s.freshAtom)).toEqual({});
+    s.expandCard(id);
+    await push("c-a");
+    expect(store.get(s.freshAtom)).toEqual({ "c-a": true });
+    expect(store.get(s.expandedAtom)).toEqual({ "c-a": id });
+    s.escapeCanvas();
+    expect(store.get(s.freshAtom)).toEqual({});
+  });
+});
+
+/** A list call answered by hand. */
+type Call = { ok: (cards: unknown[]) => void; fail: (e: unknown) => void };
+function manualList(): Call[] {
+  const calls: Call[] = [];
+  ipc.list = () => new Promise((ok, fail) => calls.push({ ok, fail }));
+  return calls;
+}
+const ids = (id: string) => store.get(s.cardsAtom)[id]?.map((c) => c.id);
+const at = (id: string) => ({ id, createdMs: 1, kind: "image" });
+const toasts = () => store.get(toastsAtom).map((t) => `${t.kind}: ${t.text}`);
+
+describe("canvas reads", () => {
+  it("drops an older read only once a newer one has worked", async () => {
+    const calls = manualList();
+    void s.loadCards("c-b");
+    void s.loadCards("c-b");
+    calls[1].ok([at("2"), at("1")]);
+    await settle();
+    calls[0].ok([at("1")]);
+    await settle();
+    expect(ids("c-b")).toEqual(["2", "1"]);
+
+    void s.loadCards("c-b");
+    void s.loadCards("c-b");
+    calls[3].fail("disk gone");
+    await settle();
+    calls[2].ok([at("3")]);
+    await settle();
+    expect(ids("c-b")).toEqual(["3"]);
+    // The newest read failed, so Retry stays on offer until one works.
+    expect(store.get(s.errorsAtom)).toEqual({ "c-b": "disk gone" });
+    void s.loadCards("c-b");
+    calls[4].ok([at("4")]);
+    await settle();
+    expect(store.get(s.errorsAtom)).toEqual({});
+    expect(ids("c-b")).toEqual(["4"]);
+  });
+
+  it("keeps the cards on a failure, toasts once, and ignores a late failure of an older read", async () => {
+    const calls = manualList();
+    void s.loadCards("c-a");
+    void s.loadCards("c-a");
+    calls[0].fail(new Error("no"));
+    calls[1].fail(new Error("no"));
+    await settle();
+    expect(store.get(s.errorsAtom)).toEqual({ "c-a": "no" });
+    expect(ids("c-a")).toHaveLength(1);
+    expect(toasts()).toEqual(["error: Could not read the canvas: no"]);
+    void s.loadCards("c-a");
+    void s.loadCards("c-a");
+    calls[3].ok([]);
+    await settle();
+    calls[2].fail("late");
+    await settle();
+    expect(store.get(s.errorsAtom)).toEqual({});
+  });
+
+  it("ignores the answer for a tab closed meanwhile", async () => {
+    const calls = manualList();
+    void s.loadCards("c-b");
+    void s.loadCards("c-b");
+    store.set(tabsAtom, (tabs) => tabs.filter((t) => t.key !== "b"));
+    calls[0].ok([at("1")]);
+    calls[1].fail("gone");
+    await settle();
+    expect("c-b" in store.get(s.cardsAtom)).toBe(false);
+    expect(store.get(s.errorsAtom)).toEqual({});
+    expect(toasts()).toEqual([]);
+  });
+});
+
+describe("canvas watch", () => {
+  it("sends the sets one after the other", async () => {
+    const before = rust.watch.length;
+    const done: (() => void)[] = [];
+    ipc.watch = () => new Promise((r) => done.push(r));
+    store.set(tabsAtom, (tabs) => [...tabs, tab("c")]);
+    store.set(tabsAtom, (tabs) => [...tabs, tab("d")]);
+    await settle();
+    expect(rust.watch.slice(before)).toEqual([["c-a", "c-b", "c-c"]]);
+    done[0]();
+    await settle();
+    expect(rust.watch.slice(before)).toEqual([
+      ["c-a", "c-b", "c-c"],
+      ["c-a", "c-b", "c-c", "c-d"],
+    ]);
+    done[1]();
+    await settle();
+    expect(ids("c-d")).toEqual([]);
+  });
+
+  it("still reads after a rejection, and the next change of the tabs retries and reads what was missed", async () => {
+    ipc.watch = async () => {
+      throw "no poller";
+    };
+    store.set(tabsAtom, (tabs) => [...tabs, tab("c")]);
+    await settle();
+    expect(ids("c-c")).toEqual([]);
+    expect(toasts()).toEqual(["error: Could not watch the canvas: no poller"]);
+    ipc.watch = null;
+    rust.cards["c-b"] = [at("5")];
+    const before = rust.watch.length;
+    updateTab("a", { title: "x" });
+    await settle();
+    expect(rust.watch.slice(before)).toEqual([["c-a", "c-b", "c-c"]]);
+    expect(ids("c-b")).toEqual(["5"]);
+  });
+});
+
+describe("copyCard", () => {
+  const card = (mime: string, kind = "image") => ({ id: "1", kind, mime, origin: null }) as CanvasCard;
+
+  it("copies the image, an SVG's source and the path, and says so", async () => {
+    expect(await s.copyCard(card("image/png"), "c-a")).toBe(true);
+    expect(await s.copyCard(card("image/svg+xml"), "c-a")).toBe(true);
+    expect(await s.copyCard(card("image/png"), "c-a", "path")).toBe(true);
+    expect(rust.copied).toEqual(["image", "<svg/>", "/p/shot.png"]);
+    expect(toasts()).toEqual(["info: Copied", "info: Copied", "info: Copied"]);
+  });
+
+  it("toasts Rust's reason for every action, and a refused clipboard", async () => {
+    ipc.copy = async () => {
+      throw "This card was deleted";
+    };
+    expect(await s.copyCard(card("image/png"), "c-a", "image")).toBe(false);
+    expect(await s.copyCard(card("image/svg+xml"), "c-a", "source")).toBe(false);
+    expect(await s.copyCard(card("image/png"), "c-a", "path")).toBe(false);
+    expect(toasts()).toEqual(Array(3).fill("error: This card was deleted"));
+    ipc.copy = null;
+    vi.stubGlobal("navigator", { clipboard: { writeText: async () => Promise.reject(new Error("denied")) } });
+    expect(await s.copyCard(card("image/png"), "c-a", "path")).toBe(false);
+    expect(toasts()[3]).toBe("error: denied");
+  });
+
+  it("does nothing for an action the card does not offer", async () => {
+    expect(await s.copyCard(card("image/png"), "c-a", "source")).toBe(false);
+    expect(await s.copyCard(card("", "chart"), "c-a")).toBe(false);
+    expect([rust.copied, toasts()]).toEqual([[], []]);
   });
 });

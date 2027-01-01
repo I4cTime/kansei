@@ -427,10 +427,11 @@ export function installDriver() {
     plugins: { load: loadPlugins, show: showPlugin, setEnabled: pluginsSetEnabled, reportAtom: pluginsReportAtom, focusAtom: pluginsFocusAtom, model: pluginsModel },
     /**
      * Canvas: cardsAtom (canvas id -> cards, newest first), openAtom (the active tab's pane), unseenAtom (canvas id ->
-     * count), expandedAtom (canvas id -> card id); toggle(), open(), close(); canvasId() of the active tab; list(id?)
+     * count), expandedAtom (canvas id -> card id), freshAtom (canvas id -> true while a card that arrived under an
+     * expanded one has not been looked at), errorsAtom (canvas id -> why its last read failed); toggle(), open(), close(); canvasId() of the active tab; list(id?)
      * (canvas_list); expand(cardId | null); remove(cardId); clear() (no question), requestClear() (the header's question);
      * copy(cardId, "image" | "source" | "path") (the card's first action by default; false when it failed or the card does
-     * not offer it); url(cardId, "asset" | "media") the kcanvas URL; reload() reads the cards again; model is the pure rules.
+     * not offer it); path(cardId) (canvas_path); url(cardId, "asset" | "media") the kcanvas URL; reload() reads the cards again (as Retry); model is the pure rules.
      * All act on the active tab's canvas.
      */
     canvas: {
@@ -438,6 +439,8 @@ export function installDriver() {
       openAtom: canvasState.canvasOpenAtom,
       unseenAtom: canvasState.unseenAtom,
       expandedAtom: canvasState.expandedAtom,
+      freshAtom: canvasState.freshAtom,
+      errorsAtom: canvasState.errorsAtom,
       toggle: canvasState.toggleCanvas,
       open: canvasState.openCanvas,
       close: canvasState.closeCanvas,
@@ -452,6 +455,10 @@ export function installDriver() {
         const card = id ? store.get(canvasState.cardsAtom)[id]?.find((c) => c.id === cardId) : undefined;
         if (!id || !card) throw new Error(`no card ${cardId} in the active tab's canvas`);
         return canvasState.copyCard(card, id, action);
+      },
+      path: async (cardId: string) => {
+        const id = store.get(canvasState.canvasIdAtom);
+        return id ? canvasIpc.path(id, cardId) : null;
       },
       url: (cardId: string, name?: "asset" | "media") => {
         const id = store.get(canvasState.canvasIdAtom);

@@ -13,7 +13,7 @@ import { store } from "../app/store";
 import { Button, IconButton } from "../app/ui";
 import { Card } from "./Card";
 import { CANVAS_DEFAULT, arrivedIds, clampCanvasWidth, clearQuestion, type CanvasCard } from "./model";
-import { canvasIdAtom, canvasOpenAtom, cardsAtom, clearCanvas, clearConfirmAtom, closeCanvas, escapeCanvas, expandedAtom, requestClear } from "./state";
+import { canvasIdAtom, canvasOpenAtom, cardsAtom, clearCanvas, clearConfirmAtom, closeCanvas, errorsAtom, escapeCanvas, expandCard, expandedAtom, freshAtom, loadCards, requestClear } from "./state";
 
 /** Width handle in px (the hit area; a 1 px line is drawn in it), part of the pane's width. */
 const HANDLE = 6;
@@ -33,6 +33,7 @@ function Pane({ canvasId }: { canvasId: string }) {
   const cards = useAtomValue(cardsAtom)[canvasId];
   const expandedId = useAtomValue(expandedAtom)[canvasId];
   const confirm = useAtomValue(clearConfirmAtom) === canvasId;
+  const error = useAtomValue(errorsAtom)[canvasId];
   const [row, setRow] = useState(0);
   const [now, setNow] = useState(() => Date.now());
 
@@ -86,10 +87,10 @@ function Pane({ canvasId }: { canvasId: string }) {
           {confirm && count > 0 ? (
             <div data-canvas-confirm className="flex min-w-0 items-center gap-1">
               <span className="truncate text-xs text-fg">{clearQuestion(count)}</span>
-              <Button size="sm" onClick={() => store.set(clearConfirmAtom, null)} data-canvas-keep>
+              <Button size="sm" onClick={() => (store.set(clearConfirmAtom, null), focusPane())} data-canvas-keep>
                 Keep
               </Button>
-              <Button size="sm" variant="danger" onClick={() => void clearCanvas(canvasId)} data-canvas-clear-confirm>
+              <Button size="sm" variant="danger" onClick={() => (void clearCanvas(canvasId), focusPane())} data-canvas-clear-confirm>
                 Clear
               </Button>
             </div>
@@ -109,6 +110,16 @@ function Pane({ canvasId }: { canvasId: string }) {
           )}
           <IconButton icon={X} label="Close the canvas (Ctrl+Shift+G)" size="sm" onClick={closeCanvas} data-canvas-close />
         </div>
+        {error !== undefined && (
+          <div data-canvas-error role="alert" className="flex shrink-0 items-center gap-2 border-b border-danger bg-bg-raised py-1 pr-1 pl-2">
+            <span className="min-w-0 flex-1 truncate text-xs text-fg" title={error}>
+              Could not read the canvas: {error}
+            </span>
+            <Button size="sm" onClick={() => (void loadCards(canvasId), focusPane())} data-canvas-retry>
+              Retry
+            </Button>
+          </div>
+        )}
         <div className="relative min-h-0 flex-1">
           {/* The list stays mounted (hidden) under an expanded card, so Back returns to the same place. */}
           {cards && count > 0 && (
@@ -145,13 +156,16 @@ function cardEls(scroller: HTMLElement): HTMLElement[] {
  * The cards in one scrolling column. At the top, a new card simply appears
  * there. Scrolled down, the cards in view stay where they are (WebKitGTK has no
  * scroll anchoring, so the first visible card's shift is added to scrollTop)
- * and the "New card" pill offers the way up.
+ * and the "New card" pill offers the way up. Under an expanded card (`hidden`)
+ * the pill shows over that card for any arrival (freshAtom) and leads back here.
  */
 function CardList({ cards, canvasId, now, hidden, onFocusPane }: { cards: CanvasCard[]; canvasId: string; now: number; hidden: boolean; onFocusPane: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const anchor = useRef<Anchor | null>(null);
   const shown = useRef(cards);
+  const fresh = useAtomValue(freshAtom)[canvasId] ?? false;
+  /** A card arrived while the list was scrolled down. */
   const [pill, setPill] = useState(false);
   const [height, setHeight] = useState(0);
 
@@ -209,7 +223,7 @@ function CardList({ cards, canvasId, now, hidden, onFocusPane }: { cards: Canvas
           ))}
         </div>
       </div>
-      {pill && (
+      {(hidden ? fresh : pill) && (
         <button
           type="button"
           data-canvas-new
@@ -217,8 +231,11 @@ function CardList({ cards, canvasId, now, hidden, onFocusPane }: { cards: Canvas
             if (scroller.current) scroller.current.scrollTop = 0;
             anchor.current = null;
             setPill(false);
+            expandCard(null, canvasId);
+            onFocusPane();
           }}
-          className="absolute top-2 left-1/2 z-10 flex h-6 -translate-x-1/2 cursor-pointer items-center gap-1 rounded-full bg-accent px-2.5 text-xs font-medium text-accent-fg shadow-lg shadow-black/30 hover:brightness-110"
+          // `visible`: shown although the list around it is not. Under an expanded card's header.
+          className={`${hidden ? "visible top-10" : "top-2"} absolute left-1/2 z-10 flex h-6 -translate-x-1/2 cursor-pointer items-center gap-1 rounded-full bg-accent px-2.5 text-xs font-medium text-accent-fg shadow-lg shadow-black/30 hover:brightness-110`}
         >
           <ArrowUp size={12} strokeWidth={2} />
           New card

@@ -20,7 +20,7 @@ export type CardProps = {
   expanded?: boolean;
   /** The visible height of the list in px (0 = not measured yet). */
   listHeight?: number;
-  /** Expand or Back was clicked: that button goes away, so the pane takes its focus (Esc then works). */
+  /** A clicked button goes away (Expand, Back, Delete, a copy menu item): the pane takes its focus, so Esc still works. */
   onFocusPane?: () => void;
 };
 
@@ -32,9 +32,10 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
     <article
       data-canvas-card={expanded ? undefined : card.id}
       data-canvas-expanded={expanded ? card.id : undefined}
+      // No z-index when expanded: a stacking context would put the copy menu under the "New card" pill.
       data-card-kind={card.kind}
       aria-label={title}
-      className={`flex flex-col bg-bg-raised ${expanded ? "absolute inset-0 z-10" : "overflow-hidden rounded-ui border border-border"}`}
+      className={`flex flex-col bg-bg-raised ${expanded ? "absolute inset-0" : "overflow-hidden rounded-ui border border-border"}`}
     >
       <div className={`flex h-8 shrink-0 items-center gap-1.5 border-b border-border pr-1 ${expanded ? "pl-1" : "pl-2"}`}>
         {expanded && (
@@ -58,7 +59,7 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
         </span>
         <div className="flex-1" />
         <div className="flex shrink-0 items-center">
-          <CopyButton card={card} canvasId={canvasId} />
+          <CopyButton card={card} canvasId={canvasId} onFocusPane={onFocusPane} />
           {!expanded && (
             <IconButton
               icon={Maximize2}
@@ -75,7 +76,17 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
           <span className="flex" title="Pop-out arrives in a later build">
             <IconButton icon={PictureInPicture2} label="Pop-out arrives in a later build" size="sm" disabled data-card-action="popout" />
           </span>
-          <IconButton icon={Trash2} label="Delete" size="sm" variant="danger" data-card-action="delete" onClick={() => void removeCard(card.id, canvasId)} />
+          <IconButton
+            icon={Trash2}
+            label="Delete"
+            size="sm"
+            variant="danger"
+            data-card-action="delete"
+            onClick={() => {
+              void removeCard(card.id, canvasId);
+              onFocusPane?.();
+            }}
+          />
         </div>
       </div>
       {card.kind === "image" ? (
@@ -92,7 +103,7 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
 const MENU_WIDTH = 128;
 
 /** Copy: runs the only action, or opens a menu of several. Nothing for a card with no copy action. */
-function CopyButton({ card, canvasId }: { card: CanvasCard; canvasId: string }) {
+function CopyButton({ card, canvasId, onFocusPane }: Pick<CardProps, "card" | "canvasId" | "onFocusPane">) {
   const wrap = useRef<HTMLDivElement>(null);
   /** The open menu's place in the viewport (fixed, so the card and the list do not clip it). */
   const [menu, setMenu] = useState<{ left: number; top: number } | null>(null);
@@ -162,7 +173,10 @@ function CopyButton({ card, canvasId }: { card: CanvasCard; canvasId: string }) 
               type="button"
               role="menuitem"
               data-card-copy={a.id}
-              onClick={() => run(a)}
+              onClick={() => {
+                run(a);
+                onFocusPane?.();
+              }}
               className="cursor-pointer px-3 py-1 text-left text-xs text-fg hover:bg-bg-hover"
             >
               {a.label}

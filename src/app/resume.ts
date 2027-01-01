@@ -54,6 +54,20 @@ export function tabEntry(tab: Pick<Tab, "title" | "cwd" | "command" | "args" | "
   return entry;
 }
 
+/** The entries with a repeated `canvas` id removed after its first tab (a copied entry), so the restore makes a new one. */
+export function uniqueCanvases(entries: readonly TabEntry[]): TabEntry[] {
+  const seen = new Set<string>();
+  return entries.map((e) => {
+    if (!e.canvas) return e;
+    if (!seen.has(e.canvas)) {
+      seen.add(e.canvas);
+      return e;
+    }
+    const { canvas: _repeated, ...rest } = e;
+    return rest;
+  });
+}
+
 /** Flags that pick the conversation; replaced by `--resume <id>`. */
 const RESUME_FLAGS = new Set(["--resume", "-r"]);
 /** Flags that only make sense with the conversation they came with. */

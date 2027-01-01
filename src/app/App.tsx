@@ -39,9 +39,9 @@ async function boot() {
   startCalendar();
   startMcpHealth().catch((e) => toastError(e, "Could not listen for MCP health results"));
   startWatch().catch((e) => toastError(e, "Could not start file watching"));
-  await restoreTabs();
+  const restored = await restoreTabs();
   startScratch();
-  startCanvas().catch((e) => toastError(e, "Could not listen for canvas cards"));
+  startCanvas(restored).catch((e) => toastError(e, "Could not listen for canvas cards"));
 }
 
 export default function App() {
@@ -58,7 +58,7 @@ export default function App() {
       <main className="relative flex min-w-0 flex-1 flex-col">
         <TabRail />
         <Scratchpad />
-        <div className="flex min-h-0 flex-1">
+        <div data-canvas-row className="flex min-h-0 flex-1">
           <TerminalArea />
           <CanvasPane />
         </div>

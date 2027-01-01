@@ -14,7 +14,7 @@ import { store, toastError, toastInfo } from "../app/store";
 import { streaks } from "../app/streaks";
 import { activeTabAtom, tabsAtom, updateTab } from "../app/tabState";
 import { focusTerminal } from "../app/terminals";
-import { arrivedIds, copyActions, nextUnseen, sortCards, type CanvasCard, type CopyAction } from "./model";
+import { arrivedIds, copyActions, nextUnseen, roomToAutoOpen, sortCards, type CanvasCard, type CopyAction } from "./model";
 
 /** Cards per canvas id, newest first; a canvas not read yet has no entry. */
 export const cardsAtom = atom<Record<string, CanvasCard[]>>({});
@@ -28,6 +28,10 @@ export const unseenAtom = atom((get) => {
 });
 /** The expanded card per canvas id. */
 export const expandedAtom = atom<Record<string, string>>({});
+/** Canvases where a card arrived while another one was expanded; expanding or going back clears it. */
+export const freshAtom = atom<Record<string, true>>({});
+/** Why the newest read of a canvas failed, per canvas id; cleared by a later read that works. */
+export const errorsAtom = atom<Record<string, string>>({});
 /** The canvas whose header asks "Clear N cards?", or null. */
 export const clearConfirmAtom = atom<string | null>(null);
 /** The active tab's canvas id, null without a tab. */
@@ -46,8 +50,16 @@ function without<T>(map: Record<string, T>, key: string): Record<string, T> {
 // ---------------------------------------------------------------------------
 // reading cards
 
-/** The canvases of the open tabs: when each was first followed, and its newest read. */
-const followed = new Map<string, { since: number; seq: number }>();
+/**
+ * The canvases of the open tabs: when each was first followed, the number of its
+ * newest read, and the newest reads that worked and that failed.
+ */
+const followed = new Map<string, { since: number; seq: number; done: number; failed: number }>();
+
+/** True when a card may open the pane by itself: the pref, and room for it beside the terminal. */
+function autoOpens(): boolean {
+  return store.get(prefsAtom).canvasAutoOpen && roomToAutoOpen(document.querySelector("[data-canvas-row]")?.clientWidth ?? 0);
+}
 
 function setUnseen(id: string, ids: string[]) {
   const map = store.get(unseenIdsAtom);
@@ -65,27 +77,41 @@ export async function loadCards(id: string): Promise<void> {
   try {
     next = sortCards(await canvas.list(id));
   } catch (e) {
-    if (followed.get(id) === f && streaks.fail(streak)) toastError(e, "Could not read the canvas");
+    // The tab closed meanwhile, or a newer read already worked.
+    if (followed.get(id) !== f || seq < f.done) return;
+    f.failed = Math.max(f.failed, seq);
+    store.set(errorsAtom, { ...store.get(errorsAtom), [id]: e instanceof Error ? e.message : String(e) });
+    if (streaks.fail(streak)) toastError(e, "Could not read the canvas");
     return;
   }
-  streaks.ok(streak);
-  // The tab closed meanwhile, or a newer read is on its way.
-  if (followed.get(id) !== f || seq !== f.seq) return;
+  if (followed.get(id) !== f || seq < f.done) return;
+  f.done = seq;
+  // An older read that works after a newer one failed still shows its cards, but the error stays.
+  if (seq > f.failed) {
+    streaks.ok(streak);
+    store.set(errorsAtom, without(store.get(errorsAtom), id));
+  }
 
   const arrived = arrivedIds(store.get(cardsAtom)[id] ?? null, next, f.since);
   store.set(cardsAtom, { ...store.get(cardsAtom), [id]: next });
   const expanded = store.get(expandedAtom)[id];
   if (expanded && !next.some((c) => c.id === expanded)) expandCard(null, id);
+  else if (expanded && arrived.length > 0) store.set(freshAtom, { ...store.get(freshAtom), [id]: true });
   if (next.length === 0 && store.get(clearConfirmAtom) === id) store.set(clearConfirmAtom, null);
 
   const tab = store.get(activeTabAtom);
   const active = tab?.canvas === id ? tab : null;
-  const opens = !!active && !active.canvasOpen && arrived.length > 0 && store.get(prefsAtom).canvasAutoOpen;
+  const opens = !!active && !active.canvasOpen && arrived.length > 0 && autoOpens();
   setUnseen(id, nextUnseen(store.get(unseenIdsAtom)[id] ?? [], next, arrived, !!active && (active.canvasOpen || opens)));
   if (active && opens) updateTab(active.key, { canvasOpen: true });
 }
 
-let watched = "";
+/** The set last sent to canvas_watch; null after a failure, so the next change of the tabs sends it again. */
+let watched: string | null = "";
+/** One canvas_watch at a time, in order: an older set must never land last. */
+let watching: Promise<unknown> = Promise.resolve();
+/** The last canvas_watch failed, so cards may have been missed since. */
+let watchFailed = false;
 
 /** Follow the canvases of the open tabs: tell the poll thread, read new ones, forget closed ones. */
 function syncTabs() {
@@ -99,20 +125,30 @@ function syncTabs() {
     streaks.drop(`canvas:${id}`);
     store.set(cardsAtom, without(store.get(cardsAtom), id));
     store.set(expandedAtom, without(store.get(expandedAtom), id));
+    store.set(freshAtom, without(store.get(freshAtom), id));
+    store.set(errorsAtom, without(store.get(errorsAtom), id));
     setUnseen(id, []);
   }
   const fresh = ids.filter((id) => !followed.has(id));
-  for (const id of fresh) followed.set(id, { since: Date.now(), seq: 0 });
+  for (const id of fresh) followed.set(id, { since: Date.now(), seq: 0, done: 0, failed: 0 });
   // Watch first, then read, so a card that lands in between is reported.
-  void canvas
-    .watch(ids)
+  watching = watching
+    .then(() => canvas.watch(ids))
     .then(
-      () => streaks.ok("canvas-watch"),
+      () => {
+        streaks.ok("canvas-watch");
+        const reread = watchFailed ? ids : fresh;
+        watchFailed = false;
+        return reread;
+      },
       (e) => {
+        watchFailed = true;
+        if (watched === key) watched = null;
         if (streaks.fail("canvas-watch")) toastError(e, "Could not watch the canvas");
+        return fresh;
       },
     )
-    .then(() => Promise.all(fresh.map(loadCards)));
+    .then((read) => read.forEach((id) => void loadCards(id)));
 }
 
 let shownTab: string | null = null;
@@ -125,12 +161,15 @@ function syncActive() {
   if (switched) store.set(clearConfirmAtom, null);
   if (!tab || !store.get(unseenIdsAtom)[tab.canvas]) return;
   if (tab.canvasOpen) setUnseen(tab.canvas, []);
-  else if (switched && store.get(prefsAtom).canvasAutoOpen) openCanvas();
+  else if (switched && autoOpens()) openCanvas();
 }
 
 let started = false;
-/** Follow the open tabs and their cards (once, at boot, after the tabs are restored). */
-export async function startCanvas(): Promise<void> {
+/**
+ * Follow the open tabs and their cards (once, at boot, after the tabs are restored). `restored`: the open tabs
+ * are all the tabs tabs.json had (restoreTabs); otherwise a missing tab's canvas must not be removed.
+ */
+export async function startCanvas(restored: boolean): Promise<void> {
   if (started) return;
   started = true;
   try {
@@ -141,7 +180,7 @@ export async function startCanvas(): Promise<void> {
     syncTabs();
     syncActive();
     // Housekeeping only: canvases no tab owns stay on disk until the next start.
-    canvas.gc(store.get(tabsAtom).map((t) => t.canvas)).catch((e) => console.warn("canvas_gc failed", e));
+    if (restored) canvas.gc(store.get(tabsAtom).map((t) => t.canvas)).catch((e) => console.warn("canvas_gc failed", e));
   }
 }
 
@@ -181,6 +220,7 @@ export function toggleCanvas() {
 export function expandCard(cardId: string | null, id: string | null = store.get(canvasIdAtom)) {
   if (!id) return;
   const map = store.get(expandedAtom);
+  store.set(freshAtom, without(store.get(freshAtom), id));
   store.set(expandedAtom, cardId ? { ...map, [id]: cardId } : without(map, id));
 }
 
@@ -226,7 +266,7 @@ export async function copyCard(card: CanvasCard, canvasId: string, action: CopyA
   try {
     if (action === "image") await canvas.copyImage(canvasId, card.id);
     else if (action === "source") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
-    else await navigator.clipboard.writeText(card.origin ?? "");
+    else await navigator.clipboard.writeText(await canvas.path(canvasId, card.id));
     toastInfo("Copied");
     return true;
   } catch (e) {

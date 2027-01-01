@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { files, pty } from "../lib/ipc";
 import { markTabSeen } from "./activity";
 import { CLAUDE, prefsAtom } from "./prefs";
-import { parseTabEntry, tabEntry, type TabEntry } from "./resume";
+import { parseTabEntry, tabEntry, uniqueCanvases, type TabEntry } from "./resume";
 import { basename, debounce, getPaths, joinPath, store, toastError, uuid } from "./store";
 import { activeKeyAtom, getTab, renameRequestAtom, tabsAtom, tabsRestoredAtom, updateTab, type Tab } from "./tabState";
 import { disposeTerminal, restartTerminal } from "./terminals";
@@ -116,7 +116,8 @@ export function closeTab(key: string) {
   } else if (split !== store.get(splitAtom)) {
     store.set(splitAtom, split);
   }
-  store.set(tabsAtom, rest);
+  // From the current list: activating the neighbour may have changed it (its canvas opened, canvas/state.ts).
+  store.set(tabsAtom, (cur) => cur.filter((t) => t.key !== key));
   disposeTerminal(key);
 }
 
@@ -188,21 +189,30 @@ function serialize(): string {
   return JSON.stringify(file, null, 2) + "\n";
 }
 
-function parseTabsFile(text: string): TabsFile | null {
+/** The file, and whether every entry in it was kept; null when it has no tab list. */
+function parseTabsFile(text: string): { file: TabsFile; complete: boolean } | null {
   const raw = JSON.parse(text) as Partial<TabsFile>;
   if (!raw || !Array.isArray(raw.tabs)) return null;
   const tabs = (raw.tabs as unknown[]).map(parseTabEntry).filter((t): t is TabEntry => t !== null);
-  return { version: 1, active: typeof raw.active === "number" ? raw.active : 0, tabs, split: raw.split };
+  return {
+    file: { version: 1, active: typeof raw.active === "number" ? raw.active : 0, tabs: uniqueCanvases(tabs), split: raw.split },
+    complete: tabs.length === raw.tabs.length,
+  };
 }
 
 let restoreStarted = false;
-/** Restore tabs.json (or open one claude tab in ~ on first launch), then persist every change. */
-export async function restoreTabs(): Promise<void> {
-  if (restoreStarted) return;
+/**
+ * Restore tabs.json (or open one claude tab in ~ on first launch), then persist every change.
+ * Resolves to whether the open tabs are all the tabs there were: tabs.json was read with no entry
+ * dropped, or does not exist. Otherwise nothing may be deleted for lack of a tab (canvas_gc).
+ */
+export async function restoreTabs(): Promise<boolean> {
+  if (restoreStarted) return false;
   restoreStarted = true;
   let path: string | null = null;
   /** tabs.json was read and has entries without a canvas id (written before the canvas). */
   let newIds = false;
+  let trusted = false;
   try {
     const paths = await getPaths();
     homeDir = paths.home;
@@ -210,11 +220,13 @@ export async function restoreTabs(): Promise<void> {
     let file: TabsFile | null = null;
     if (await files.exists(path)) {
       try {
-        file = parseTabsFile(await files.readText(path));
+        const parsed = parseTabsFile(await files.readText(path));
+        file = parsed?.file ?? null;
+        trusted = parsed?.complete ?? false;
       } catch (e) {
         toastError(e, "Could not read tabs.json");
       }
-    }
+    } else trusted = true;
     newIds = !!file && file.tabs.some((t) => !t.canvas);
     if (!file) file = { version: 1, active: 0, tabs: [{ title: "", cwd: paths.home, command: CLAUDE, args: [] }] };
     const tabs = file.tabs.map((t) => makeTab({ cwd: t.cwd, command: t.command, args: t.args, title: t.title, sessionId: t.sessionId, canvas: t.canvas, canvasOpen: t.canvasOpen }));
@@ -224,15 +236,17 @@ export async function restoreTabs(): Promise<void> {
     store.set(activeKeyAtom, active ? active.key : null);
     store.set(splitAtom, active ? splitFromFile(file.split, tabs.map((t) => t.key), activeIndex) : NO_SPLIT);
   } catch (e) {
+    trusted = false;
     toastError(e, "Could not restore tabs");
   } finally {
     store.set(tabsRestoredAtom, true);
   }
-  if (!path) return;
+  if (!path) return trusted;
   const target = path;
   let lastWritten = serialize();
   // Keep the canvas ids just made: without another change the next start would make new ones and lose the cards.
-  if (newIds) files.writeText(target, lastWritten).catch((e) => toastError(e, "Could not save tabs.json"));
+  // Not when an entry was dropped: that would take it out of the file before the user changed anything.
+  if (newIds && trusted) files.writeText(target, lastWritten).catch((e) => toastError(e, "Could not save tabs.json"));
   const persist = debounce(() => {
     const text = serialize();
     if (text === lastWritten) return;
@@ -246,5 +260,6 @@ export async function restoreTabs(): Promise<void> {
   files.exists(target).then((ok) => {
     // A failed first write is harmless: the next change persists (and reports a failure).
     if (!ok) files.writeText(target, lastWritten).catch(() => {});
-  });
+  }, () => {}); // unknown: leave the file alone
+  return trusted;
 }

@@ -15,14 +15,15 @@ use tauri::{AppHandle, Manager};
 
 const TICK: Duration = Duration::from_millis(250);
 /// File times move in steps of a few ms. A dir changed less than this ago can
-/// change again without its time moving, so it is looked at again next tick.
+/// change again without its time moving, so it is reported once more when it
+/// has settled.
 const SETTLE: Duration = Duration::from_millis(20);
 
 struct Watched {
     cards: PathBuf,
     /// The time last reported; None while the dir does not exist.
     seen: Option<SystemTime>,
-    /// Read before it settled: report once it has.
+    /// Read before it settled: report again once it has.
     unsettled: bool,
 }
 
@@ -33,7 +34,11 @@ pub struct CanvasState {
 }
 
 fn mtime(cards: &Path) -> Option<SystemTime> {
-    fs::metadata(cards).and_then(|m| m.modified()).ok()
+    fs::symlink_metadata(cards)
+        .ok()
+        .filter(|m| m.is_dir())?
+        .modified()
+        .ok()
 }
 
 fn is_settled(t: Option<SystemTime>, now: SystemTime) -> bool {
@@ -74,13 +79,14 @@ impl CanvasState {
         let mut out = Vec::new();
         for (id, w) in self.lock().iter_mut() {
             let t = mtime(&w.cards);
-            if !is_settled(t, now) {
-                w.unsettled = true;
-            } else if w.unsettled || t != w.seen {
-                w.unsettled = false;
+            let settled = is_settled(t, now);
+            // A new time is reported at once, or a steady producer could hold
+            // the pane back for as long as it runs.
+            if t != w.seen || (w.unsettled && settled) {
                 w.seen = t;
                 out.push(id.clone());
             }
+            w.unsettled = !settled;
         }
         out
     }
@@ -152,10 +158,11 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_change_waits_until_it_settles() {
+    fn a_fresh_change_is_reported_at_once_and_again_when_settled() {
         let tmp = tempfile::tempdir().unwrap();
         let cards = tmp.path().join("a/cards");
         fs::create_dir_all(&cards).unwrap();
+        let ms = Duration::from_millis;
         let t = SystemTime::now() - Duration::from_secs(60);
         set_mtime(&cards, t);
         let state = CanvasState::default();
@@ -163,14 +170,39 @@ mod tests {
 
         let moved = t + Duration::from_secs(1);
         set_mtime(&cards, moved);
-        assert!(state.changed(moved + Duration::from_millis(5)).is_empty());
-        assert_eq!(state.changed(moved + Duration::from_millis(255)), ["a"]);
-        // Watched within the step of a change: reported once, in case more
-        // came in the same step.
-        set_mtime(&cards, SystemTime::now() + Duration::from_secs(60));
-        let now = mtime(&cards).unwrap();
-        assert!(!is_settled(Some(now), now));
-        assert!(is_settled(Some(now), now - Duration::from_secs(1)));
+        assert_eq!(state.changed(moved + ms(5)), ["a"]);
+        assert!(state.changed(moved + ms(10)).is_empty());
+        assert_eq!(state.changed(moved + ms(255)), ["a"]);
+        assert!(state.changed(moved + ms(505)).is_empty());
+        // A time in the future still counts as settled.
+        assert!(!is_settled(Some(moved), moved));
+        assert!(is_settled(Some(moved), moved - ms(1)));
+    }
+
+    #[test]
+    fn a_steady_producer_is_reported_on_every_tick() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cards = tmp.path().join("a/cards");
+        fs::create_dir_all(&cards).unwrap();
+        let state = CanvasState::default();
+        state.watch(tmp.path(), &ids(&["a"])).unwrap();
+        // Never settled when looked at: changed 1 ms before each tick.
+        let mut now = SystemTime::now();
+        for _ in 0..20 {
+            now += TICK;
+            set_mtime(&cards, now - Duration::from_millis(1));
+            assert_eq!(state.changed(now), ["a"]);
+        }
+        assert_eq!(state.changed(now + TICK), ["a"]);
+        assert!(state.changed(now + TICK * 2).is_empty());
+    }
+
+    #[test]
+    fn a_link_in_place_of_cards_is_no_canvas() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("a")).unwrap();
+        std::os::unix::fs::symlink("/", tmp.path().join("a/cards")).unwrap();
+        assert_eq!(mtime(&tmp.path().join("a/cards")), None);
     }
 
     #[test]

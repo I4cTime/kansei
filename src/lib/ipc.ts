@@ -639,6 +639,8 @@ export const canvas = {
   text: (canvasId: string, cardId: string) => invoke<string>("canvas_text", { canvasId, cardId }),
   remove: (canvasId: string, cardId: string) => invoke<null>("canvas_delete", { canvasId, cardId }),
   clear: (canvasId: string) => invoke<null>("canvas_clear", { canvasId }),
+  /** The file a card came from while it still exists, else the stored copy. */
+  path: (canvasId: string, cardId: string) => invoke<string>("canvas_path", { canvasId, cardId }),
   /** Remove canvases not in `keep` that are older than 14 days. */
   gc: (keep: string[]) => invoke<null>("canvas_gc", { keep }),
   /** Put the stored image on the clipboard under its own MIME type. */

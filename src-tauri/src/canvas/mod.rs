@@ -12,6 +12,7 @@
 
 pub mod cli;
 mod clipboard;
+mod image;
 pub mod poll;
 pub mod protocol;
 mod store;
@@ -33,12 +34,8 @@ use store::CanvasCard;
 
 /// Set for every pty: the absolute path of the tab's canvas dir.
 pub const ENV: &str = "KANSEI_CANVAS";
-/// Prefix of a card dir that is being written or removed.
-const TMP_PREFIX: &str = ".tmp-";
 /// `gc` keeps the canvas of a closed tab this long after its last card.
 const GC_CANVAS_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
-/// A `.tmp-*` dir older than this was left behind by a producer that died.
-const GC_TMP_AGE: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
 // Paths and ids
@@ -129,8 +126,7 @@ fn setup_in(root: &Path) -> io::Result<()> {
 /// Create the tab's canvas and return its pty env entry.
 pub fn pty_env(root: &Path, id: &str) -> Result<(String, String), String> {
     let dir = canvas_dir(root, id)?;
-    create_private_dir(&dir.join("cards"))
-        .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    store::create_cards(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     Ok((ENV.to_owned(), dir.to_string_lossy().into_owned()))
 }
 
@@ -139,20 +135,21 @@ fn older_than(t: SystemTime, now: SystemTime, age: Duration) -> bool {
 }
 
 /// The newest modification time of a file below `dir`, or of `dir` itself when
-/// it holds no file. Symlinks are not followed.
+/// it holds no file. Symlinks are not followed, and nothing Kansei writes is
+/// deeper than `cards/<cardId>/<file>`.
 fn newest_mtime(dir: &Path) -> Option<SystemTime> {
-    fn files(dir: &Path, newest: &mut Option<SystemTime>) {
+    fn files(dir: &Path, levels: u32, newest: &mut Option<SystemTime>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(meta) = e.metadata() else { continue };
-            if meta.is_dir() {
-                files(&e.path(), newest);
-            } else if let Ok(t) = meta.modified() {
-                *newest = (*newest).max(Some(t));
+            if !meta.is_dir() {
+                *newest = (*newest).max(meta.modified().ok());
+            } else if levels > 0 {
+                files(&e.path(), levels - 1, newest);
             }
         }
     }
     let mut newest = None;
-    files(dir, &mut newest);
+    files(dir, 2, &mut newest);
     newest.or_else(|| fs::metadata(dir).and_then(|m| m.modified()).ok())
 }
 
@@ -176,18 +173,8 @@ fn gc(root: &Path, keep: &HashSet<String>, now: SystemTime) -> usize {
             removed += usize::from(fs::remove_dir_all(&dir).is_ok());
             continue;
         }
-        for c in fs::read_dir(dir.join("cards"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let stale = c.file_name().to_string_lossy().starts_with(TMP_PREFIX)
-                && c.metadata().is_ok_and(|m| {
-                    m.is_dir() && m.modified().is_ok_and(|t| older_than(t, now, GC_TMP_AGE))
-                });
-            if stale {
-                let _ = fs::remove_dir_all(c.path());
-            }
+        if let Ok(Some(cards)) = store::real_cards(&dir) {
+            store::sweep_tmp(&cards, now);
         }
     }
     removed
@@ -286,10 +273,15 @@ pub async fn canvas_gc(keep: Vec<String>) -> Result<(), String> {
 #[tauri::command]
 pub async fn canvas_copy_image(canvas_id: String, card_id: String) -> Result<(), String> {
     blocking(move || {
-        let (mime, asset) = store::image(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
-        clipboard::copy_file(&mime, &asset)
+        let (mime, asset) = store::open_image(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
+        clipboard::copy_file(&mime, asset)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn canvas_path(canvas_id: String, card_id: String) -> Result<String, String> {
+    blocking(move || store::path(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
 }
 
 #[cfg(test)]
@@ -449,6 +441,48 @@ mod tests {
         assert!(fresh.exists());
         assert!(root.join("kept/cards/1798675200000-0a1b2c3d").exists());
         assert_eq!(gc(&tmp.path().join("nope"), &keep, SystemTime::now()), 0);
+    }
+
+    #[test]
+    fn gc_stays_inside_the_canvas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root_under(tmp.path());
+        let project = tmp.path().join("project");
+        // Even a name of our own making is not ours behind a link.
+        let victims = [".tmp-build", ".tmp-1798675200000-0a1b2c3d"].map(|n| project.join(n));
+        let link = |from: &Path| std::os::unix::fs::symlink(&project, from).unwrap();
+        for v in &victims {
+            fs::create_dir_all(v).unwrap();
+            fs::write(v.join("main.rs"), "x").unwrap();
+            age(&v.join("main.rs"), DAY * 99);
+            age(v, DAY * 99);
+        }
+        // cards is a link, in a canvas that stays and in one that goes.
+        for id in ["kept", "old"] {
+            fs::create_dir_all(root.join(id)).unwrap();
+            link(&root.join(id).join("cards"));
+        }
+        fs::write(root.join("old/file"), "x").unwrap();
+        age(&root.join("old/file"), DAY * 99);
+        // A card dir and a temp dir are links, and a temp name is not ours.
+        let cards = root.join("open/cards");
+        fs::create_dir_all(cards.join(".tmp-build")).unwrap();
+        age(&cards.join(".tmp-build"), DAY * 99);
+        link(&cards.join("1798675200000-0a1b2c3d"));
+        link(&cards.join(".tmp-1798675200000-0a1b2c3e"));
+        // So is a whole canvas.
+        link(&root.join("linked"));
+
+        let keep = HashSet::from(["kept".to_owned(), "open".to_owned()]);
+        let later = SystemTime::now() + DAY * 30;
+        gc(&root, &keep, later);
+        for v in &victims {
+            assert!(v.join("main.rs").exists());
+        }
+        assert!(cards.join(".tmp-build").exists());
+        assert!(!root.join("old").exists());
+        assert!(pty_env(&root, "kept").is_err());
+        assert!(pty_env(&root, "linked").is_err());
     }
 
     #[test]

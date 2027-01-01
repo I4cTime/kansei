@@ -28,8 +28,9 @@ fn argv(
     })
 }
 
-/// Put `file` on the clipboard as `mime`. Blocks: call it off the main thread.
-pub fn copy_file(mime: &str, file: &Path) -> Result<(), String> {
+/// Put the open `file` on the clipboard as `mime`. Blocks: call it off the main
+/// thread.
+pub fn copy_file(mime: &str, file: File) -> Result<(), String> {
     let set = |v: Option<OsString>| v.is_some_and(|v| !v.is_empty());
     let (program, args) = argv(
         mime,
@@ -43,15 +44,14 @@ pub fn copy_file(mime: &str, file: &Path) -> Result<(), String> {
 
 /// Run a clipboard tool with `file` as its stdin (a file, not a pipe, so no
 /// write here can block) and wait for the exit of the foreground process.
-fn run(program: &Path, args: &[String], file: &Path, timeout: Duration) -> Result<(), String> {
+fn run(program: &Path, args: &[String], file: File, timeout: Duration) -> Result<(), String> {
     let name = program
         .file_name()
         .unwrap_or(program.as_os_str())
         .to_string_lossy();
-    let input = File::open(file).map_err(|e| format!("could not read the image: {e}"))?;
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .stdin(input)
+        .stdin(file)
         // The background process keeps these open: a pipe would never end.
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -108,7 +108,7 @@ mod tests {
         run(
             Path::new("/bin/sh"),
             &["-c".into(), script.into()],
-            file,
+            File::open(file).unwrap(),
             timeout,
         )
     }
@@ -136,6 +136,5 @@ mod tests {
             sh("exec sleep 30", &src, Duration::from_millis(50)).unwrap_err(),
             "sh did not finish"
         );
-        assert!(sh("exit 0", &tmp.path().join("nope"), long).is_err());
     }
 }

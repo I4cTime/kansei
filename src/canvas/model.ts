@@ -33,6 +33,8 @@ export const CANVAS_MIN = 320;
 export const CANVAS_PREF_MAX = 4000;
 /** The pane takes at most this share of the row it shares with the terminal area. */
 export const CANVAS_MAX_SHARE = 0.6;
+/** The pane opens by itself only in a row that leaves the terminal this much beside the narrowest pane. */
+export const CANVAS_AUTO_OPEN_MIN = CANVAS_MIN + 320;
 /** An image in the list is at most this share of the list's height. */
 export const IMAGE_MAX_SHARE = 0.6;
 
@@ -49,6 +51,11 @@ export function clampCanvasWidth(w: number, row: number): number {
   const want = Number.isFinite(w) ? w : CANVAS_DEFAULT;
   const max = row > 0 ? Math.max(CANVAS_MIN, Math.floor(row * CANVAS_MAX_SHARE)) : CANVAS_PREF_MAX;
   return Math.round(Math.min(max, Math.max(CANVAS_MIN, want)));
+}
+
+/** Whether the row is wide enough for the pane to open by itself (0 = not measured: yes). */
+export function roomToAutoOpen(row: number): boolean {
+  return row <= 0 || row >= CANVAS_AUTO_OPEN_MIN;
 }
 
 /** Newest first, by id; the given array is not changed. */
@@ -92,7 +99,7 @@ export function cardBytes(bytes: number): string {
   return formatSize(bytes);
 }
 
-/** "1280 x 720", or null when the image has no pixel size (some SVGs). */
+/** "1280 x 720", or null before the image has loaded. */
 export function pixelSize(size: { w: number; h: number } | null): string | null {
   return size && size.w > 0 && size.h > 0 ? `${size.w} x ${size.h}` : null;
 }
@@ -113,17 +120,20 @@ export function isSvg(card: Pick<CanvasCard, "mime">): boolean {
   return card.mime.split(";")[0].trim().toLowerCase() === "image/svg+xml";
 }
 
+/** The footer's first part: "1280 x 720" once loaded; "SVG" for an SVG, whose loaded size is only the browser's default. */
+export function imageLabel(card: Pick<CanvasCard, "mime">, size: { w: number; h: number } | null): string | null {
+  return isSvg(card) ? "SVG" : pixelSize(size);
+}
+
 export type CopyAction = { id: "image" | "source" | "path"; label: string };
 
 /**
  * What Copy offers for a card, the main action first. Images only for now: the
- * picture (for an SVG its text), and the path when the card came from a file.
+ * picture (for an SVG its text), and its path (canvas_path).
  */
-export function copyActions(card: Pick<CanvasCard, "kind" | "mime" | "origin">): CopyAction[] {
+export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction[] {
   if (card.kind !== "image") return [];
-  const out: CopyAction[] = [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }];
-  if (card.origin) out.push({ id: "path", label: "Copy path" });
-  return out;
+  return [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }, { id: "path", label: "Copy path" }];
 }
 
 /** A card's content URL under the kcanvas base ("kcanvas://localhost/"); the slashes stay as they are. */

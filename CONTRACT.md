@@ -3819,8 +3819,17 @@ goes back to the session.
     file is gone says so.
 - `title` is trimmed and cut to 200 characters; empty falls back to the file
   name, else to the kind's name.
-- A canvas keeps its newest 200 cards: adding one removes the oldest beyond
-  that.
+- A canvas keeps its newest 200 cards and at most 1 GiB of content: adding
+  one removes the oldest beyond either limit (the new card always stays).
+- An image is also refused above 64 megapixels (width x height read from the
+  PNG, JPEG, GIF or WebP header, and from an AVIF `ispe` box when there is
+  one): a small file can still decode to gigabytes.
+- Nothing already on disk is trusted. A program in the tab knows the canvas
+  path, so every reader treats `cards/`, a card dir, `card.json` and `asset`
+  as hostile: they must be real directories and regular files (no symlink is
+  followed), files are opened without blocking and read under their cap, and
+  an image card whose `mime` is not one of the six image types is not a
+  card.
 - Closing a tab leaves its canvas on disk. `canvas_gc` (once after the tabs
   are restored) removes every canvas that no open tab owns and whose newest
   file is older than 14 days, and any `.tmp-*` older than 60 s.
@@ -3912,6 +3921,10 @@ valid id.
   are validated; nothing else is served (404), only GET and HEAD (405).
 - `asset` answers with the card's `mime`, `X-Content-Type-Options: nosniff`
   and `Cache-Control: max-age=31536000, immutable` (a card never changes).
+  Every asset that is not a page also carries `Content-Security-Policy:
+  default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`, so
+  an SVG that a frame navigates to as a document still runs nothing. At most
+  four assets are read at a time.
 - `media` streams `origin` and honours `Range: bytes=a-b` (206,
   `Content-Range`, `Accept-Ranges: bytes`, at most 4 MiB per response), so a
   long video seeks without being read into memory.
@@ -3927,8 +3940,16 @@ valid id.
   network, no other card.
 - A page is shown in `<iframe sandbox="allow-scripts"
   referrerpolicy="no-referrer">` with no `allow-same-origin`: its origin is
-  opaque, so it has no Tauri IPC (no capability names it), no storage and no
-  access to the app's DOM.
+  opaque, so it has no storage and no access to the app's DOM or scripts.
+  What keeps it from the app's commands is narrower than an origin check:
+  Tauri treats a registered custom scheme as local, on Linux the IPC reports
+  the top-level page's URL even for a message from a subframe, and this app
+  has no command ACL. The protection is that Tauri's init script and its
+  invoke key exist in the top frame only, and `PAGE_CSP` blocks the `ipc:`
+  fetch route. So a `kcanvas` URL must never become a top-level document
+  (the pop-out window loads the app's own page and frames the card), and no
+  init script may ever run in all frames. Stage 4 proves this from inside a
+  frame before pages ship.
 - `tauri.conf.json`, `csp` and `devCsp`: `img-src` gains `kcanvas:`,
   `media-src 'self' kcanvas:` is added, `frame-src` becomes `kcanvas:`.
 
@@ -3949,6 +3970,8 @@ valid id.
 - `canvas_delete(canvasId, cardId)`, `canvas_clear(canvasId)`; both emit
   `canvas:changed`.
 - `canvas_gc(keep: string[])`.
+- `canvas_path(canvasId, cardId) -> string`: `origin` when that file still
+  exists, else the stored asset's path (for "Copy path").
 - `canvas_copy_image(canvasId, cardId)`: puts the stored image on the
   clipboard under its own MIME type. `canvas_copy_png(base64: string)`: the
   same for a PNG the webview rasterised (charts).
@@ -3975,7 +3998,8 @@ valid id.
   icon, title, age, then Copy, Expand, Pop out, Delete) and a body. Expand
   shows that card alone, filling the pane; Esc or Back returns to the list.
 - A card arriving while the list is scrolled to the top appears at the top;
-  otherwise a "New card" pill appears and scrolls there on click.
+  otherwise a "New card" pill appears and scrolls there on click. While a
+  card is expanded the pill shows over it and returns to the top of the list.
 - Page and media bodies mount only while within one viewport of the visible
   part of the list (IntersectionObserver) and are replaced by a placeholder
   of the same height otherwise, so fifty pages are not fifty live frames.
@@ -3987,7 +4011,10 @@ valid id.
   Showing the pane for that tab clears it.
 - `prefs.canvasAutoOpen` (default true): a card for the active tab opens the
   pane, and switching to a tab with unseen cards opens it. Off: dot and count
-  only. Opening never takes the keyboard focus from the terminal.
+  only. Opening never takes the keyboard focus from the terminal. The pane
+  does not open by itself when the row is narrower than 640 px (the pane's
+  320 px minimum plus 320 px left for the terminal): the dot and count show
+  instead.
 - Toggle: Ctrl+Shift+G (shortcut action `toggleCanvas`), the palette command
   `canvas:toggle` ("Open canvas" / "Close canvas") with `canvas:clear`
   ("Clear canvas") next to it, and a PanelRight button at the right end of
@@ -4050,7 +4077,7 @@ Copy is a button for one action and a small menu for several; a toast says
 
 | Kind | Actions |
 |---|---|
-| image | Copy image (`canvas_copy_image`; for SVG "Copy source", the text), Copy path (`origin` when it still exists, else the stored asset) |
+| image | Copy image (`canvas_copy_image`; for SVG "Copy source", the text), Copy path (`canvas_path`: `origin` when it still exists, else the stored asset) |
 | chart | Copy as image (the SVG rasterised to PNG at 2x in the webview, then `canvas_copy_png`), Copy data (CSV: one x column, one column per series), Copy spec (JSON) |
 | document | Copy text (the markdown) |
 | page | Copy source |

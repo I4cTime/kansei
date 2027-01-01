@@ -9,9 +9,11 @@ import {
   clampCanvasWidth,
   clearQuestion,
   copyActions,
+  imageLabel,
   kindLabel,
   nextUnseen,
   pixelSize,
+  roomToAutoOpen,
   sortCards,
   unseenText,
   type CanvasCard,
@@ -95,6 +97,12 @@ describe("clampCanvasWidth", () => {
   });
 });
 
+describe("roomToAutoOpen", () => {
+  it("needs 640 px, and does not hold back an unmeasured row", () => {
+    expect([639, 640, 1600, 0].map(roomToAutoOpen)).toEqual([false, true, true, true]);
+  });
+});
+
 describe("card texts", () => {
   it("falls back from the title to the file name to the kind", () => {
     expect(cardTitle({ title: " Plot ", origin: "/a/b.png", kind: "image" })).toBe("Plot");
@@ -118,6 +126,9 @@ describe("card texts", () => {
     expect(pixelSize({ w: 1280, h: 720 })).toBe("1280 x 720");
     expect(pixelSize({ w: 0, h: 0 })).toBeNull();
     expect(pixelSize(null)).toBeNull();
+    expect(imageLabel({ mime: "image/png" }, { w: 1280, h: 720 })).toBe("1280 x 720");
+    expect(imageLabel({ mime: "image/png" }, null)).toBeNull();
+    expect(imageLabel({ mime: "image/svg+xml" }, { w: 300, h: 150 })).toBe("SVG");
   });
 
   it("asks about one or several cards", () => {
@@ -128,14 +139,14 @@ describe("card texts", () => {
 describe("copyActions", () => {
   const ids = (patch: Partial<CanvasCard>) => copyActions(card(1, patch)).map((a) => a.id);
 
-  it("offers the image, and the path only when there is an origin", () => {
-    expect(ids({})).toEqual(["image"]);
+  it("offers the image and its path, with or without an origin", () => {
+    expect(ids({})).toEqual(["image", "path"]);
     expect(ids({ origin: "/a/b.png" })).toEqual(["image", "path"]);
   });
 
   it("offers an SVG's source instead of the image", () => {
     expect(ids({ mime: "image/svg+xml", origin: "/a/b.svg" })).toEqual(["source", "path"]);
-    expect(ids({ mime: "image/svg+xml; charset=utf-8" })).toEqual(["source"]);
+    expect(ids({ mime: "image/svg+xml; charset=utf-8" })).toEqual(["source", "path"]);
   });
 
   it("offers nothing yet for the other kinds", () => {
