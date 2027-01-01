@@ -4822,3 +4822,56 @@ So:
 - The probe list for any later attempt to run scripts inside Kansei (a
   webview of its own without wry's handler, in its own process) must include
   `window.webkit.messageHandlers`, and the frame navigating itself.
+
+### Pages are not in stage 4 (decision after the live proof and the security review, 2027-01-01)
+
+This replaces every page rule above, "Open in browser" included. Stage 4
+ships documents only. The page work up to this point is kept on the local
+branch `canvas-pages-attempt` for reference, not merged.
+
+Why: two independent results say that HTML from a tool must not be drawn in
+the app's own webview, with or without scripts.
+
+- With scripts: `window.webkit.messageHandlers.ipc` is reachable from a
+  sandboxed frame (see the section above).
+- Without scripts: the "static" scan is a deny list, and each review found
+  more ways through it or around it with no click (SVG end tags the scan
+  and the HTML parser read differently, clip paths from a stylesheet,
+  thousands of compositing layers, nested grids, dashed strokes, GIF and
+  AVIF files that hide their size). A page that stalls the window comes back
+  at the next start.
+- Any `kcanvas` HTML document is one top-level navigation (a link's context
+  menu, a drag) away from holding every app command, because Tauri treats a
+  registered scheme as local and this app has no command ACL.
+
+Rules that hold from now on:
+
+- `page` is not a supported kind: `store::add` refuses it, `tools/list` does
+  not offer it, `kansei show x.html` says so ("pages are not supported in
+  this build").
+- The `kcanvas` protocol never answers with `text/html` and serves only
+  image assets. `frame-src` in the app's CSP stays as it was before stage 4
+  and the app creates no `<iframe>`.
+- No content from a tool or a file is ever parsed as HTML by the app's
+  webview. Documents are React elements built from a markdown tree.
+
+What a later stage needs before pages return: a renderer in a process of
+its own with no wry message handler and no Tauri init script (a bare
+WebKitWebView in its own window with a memory limit, or a snapshot made by a
+headless browser and shown as an image), the probe list above extended with
+`window.webkit.messageHandlers` and the frame navigating itself, and a
+command guard that refuses every invoke whose webview is not the main one.
+
+Document rules added by the security review:
+
+- Limits are checked before the tree is built, in the worker: total table
+  cells (columns times rows) and elements at most 5,000 in the list and
+  50,000 expanded; a link URL or title over 2,000 characters is shown as
+  text; a URL with a user name (`https://a@b/`) is shown as text.
+- A document in the list is formatted only within one viewport of the
+  visible part; a result, a time-out included, is kept per card for the
+  run, so a document that timed out is not parsed again.
+- The `document` tool takes a `path` only when the resolved file is named
+  `.md`, `.markdown` or `.txt` and no part of its path below the root
+  starts with a dot. `kansei show` has no such rule (the user runs it).
+- Settings allow exactly three tools by name: image, chart, document.
