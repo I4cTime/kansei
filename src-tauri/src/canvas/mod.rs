@@ -3,19 +3,23 @@
 //! Every tab owns a canvas, a directory `<data>/canvas/<canvasId>/`. Its cards
 //! are `cards/<cardId>/` with a `card.json` and at most one content file,
 //! `asset` ([`store`]). Producers are short-lived runs of this same binary
-//! (`kansei show`, [`cli`]) which find their canvas in `$KANSEI_CANVAS`; they
-//! share nothing with the app but the directory, so they work when it is not
-//! running. The app notices new cards by polling ([`poll`]) and hands their
+//! (`kansei show`, [`cli`]; the MCP server, [`mcp`]; the image hook, [`hook`])
+//! which find their canvas in `$KANSEI_CANVAS`; they share nothing with the app
+//! but the directory, so they work when it is not running. Claude tabs learn of
+//! the last two from the files of [`wiring`]. The app notices new cards by polling ([`poll`]) and hands their
 //! content to the webview over the `kcanvas` URI scheme ([`protocol`]).
 //!
 //! This module holds the paths and id rules, `setup`, `gc` and the commands.
 
 pub mod cli;
 mod clipboard;
+pub mod hook;
 mod image;
+pub mod mcp;
 pub mod poll;
 pub mod protocol;
 mod store;
+mod wiring;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -113,10 +117,16 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 // Setup, pty env, gc
 // ---------------------------------------------------------------------------
 
-/// Create `<appData>/canvas/` (0700). Called at every start; a failure is
-/// logged and the app goes on without a canvas.
-pub fn setup() {
-    if let Err(e) = root().and_then(|r| setup_in(&r).map_err(|e| e.to_string())) {
+/// Create `<appData>/canvas/` (0700) and write the files Claude tabs are
+/// started with. Called at every start; a failure is logged and the app goes
+/// on without a canvas. `hooks` is None when the hook events are not set up.
+pub fn setup(hooks: Option<&crate::hook_events::Paths>) {
+    let res = root().and_then(|root| {
+        setup_in(&root)
+            .and_then(|()| wiring::write(&root, &std::env::current_exe()?, hooks))
+            .map_err(|e| e.to_string())
+    });
+    if let Err(e) = res {
         crate::watchdog::note(&format!("canvas: setup failed: {e}"));
     }
 }

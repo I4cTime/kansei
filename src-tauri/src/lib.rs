@@ -31,6 +31,8 @@ pub fn headless(args: &[std::ffi::OsString]) -> Option<i32> {
     let (name, rest) = args.split_first()?;
     match name.to_str()? {
         "show" => Some(canvas::cli::run(rest)),
+        "canvas-mcp" => Some(canvas::mcp::run()),
+        "canvas-hook" => Some(canvas::hook::run()),
         _ => None,
     }
 }
@@ -39,7 +41,7 @@ pub fn headless(args: &[std::ffi::OsString]) -> Option<i32> {
 pub fn run() {
     files::migrate_legacy_dirs();
     let hook_events = hook_events::HookEvents::setup();
-    canvas::setup();
+    canvas::setup(hook_events.paths());
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -160,6 +162,8 @@ mod tests {
             &["show "],
             &["/some/file.png"],
             &["--flag", "show"],
+            &["canvas"],
+            &["canvas-mcp2"],
         ] {
             assert_eq!(headless(&os(app)), None, "{app:?}");
         }

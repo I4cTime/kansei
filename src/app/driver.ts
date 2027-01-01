@@ -8,7 +8,7 @@ import { activity as activityIpc, hookEvents as hookEventsIpc, pty, files, memor
 import { projectAtom, refreshProject } from "./project";
 import * as terminals from "./terminals";
 import * as tabs from "./tabs";
-import { store } from "./store";
+import { getPaths, store } from "./store";
 import { activityAtom, tabActivity } from "./activity";
 import { claudeCommandAtom, prefsAtom, refreshClaudeCommand, savePrefs, setPrefs, spawnCommand } from "./prefs";
 import { overlayAtom, toastsAtom } from "../lib/overlay";
@@ -42,7 +42,7 @@ import { clearLinkHover, hoverLink, linkHoverAtom, openLink } from "./terminalLi
 import { describeLink, fileTarget, stripLine } from "./links";
 import { activeKeyAtom, tabsAtom } from "./tabState";
 import { parseTabEntry, sessionUpdates, spawnArgs, tabEntry, withResume } from "./resume";
-import { hasSettingsFlag, hookArgs } from "./hooks";
+import { hasMcpFlag, hasSettingsFlag, sessionArgs, sessionFiles } from "./hooks";
 import { argsFromForm, formFromArgs, launchChips, recallLaunch, splitArgs, worktreeOf, type LaunchForm } from "./launch";
 import { launchSheetHandle, openLaunchSheet } from "./LaunchSheet";
 import * as permissionsModel from "../panels/settings/permissions";
@@ -299,8 +299,11 @@ export function installDriver() {
     /**
      * Hook events: sources() lists each tab ({ key, title, pid, source: "hooks" | "poll" | null, events, lastEvent,
      * lastEventAt, status, waitingFor, hooked }) joined with hook_events_status by pid (source null for a tab without a
-     * live pty; hooked = the last spawn's args carry --settings); status() and info() are the raw commands
-     * (hook_events_status, hook_events_info); hookArgs and hasSettingsFlag are the pure arg rules.
+     * live pty; hooked = the last spawn's args carry a settings file with Kansei's hook events, tools = they carry the
+     * canvas tools); status() and info() are the raw commands (hook_events_status, hook_events_info). preview(args = [],
+     * command = "claude") resolves { args, hookEvents }: what a tab with these args would be started with now (prefs and
+     * files as they are; no --resume), without starting one. sessionArgs, sessionFiles(dataDir), hasSettingsFlag and
+     * hasMcpFlag are the pure rules.
      */
     /**
      * File watching (CONTRACT.md "File watching"): status() runs watch_status (and updates statusAtom); counts() is the
@@ -322,8 +325,10 @@ export function installDriver() {
     hooks: {
       sources: async () => {
         const live = await hookEventsIpc.status();
+        const f = sessionFiles((await getPaths()).appData);
         return store.get(tabsAtom).map((x) => {
           const s = live.find((l) => l.pid === x.pid);
+          const spawned = terminals.spawnedArgs(x.key) ?? [];
           return {
             key: x.key,
             title: x.title,
@@ -334,14 +339,18 @@ export function installDriver() {
             lastEventAt: s?.lastEventAt ?? 0,
             status: s?.status ?? null,
             waitingFor: s?.waitingFor ?? null,
-            hooked: hasSettingsFlag(terminals.spawnedArgs(x.key) ?? []),
+            hooked: spawned.includes(f.hooks) || spawned.includes(f.canvasHooks),
+            tools: spawned.includes(f.mcp),
           };
         });
       },
       status: hookEventsIpc.status,
       info: hookEventsIpc.info,
-      hookArgs,
+      preview: (args: string[] = [], command = "claude") => terminals.wiredArgs(command, args),
+      sessionArgs,
+      sessionFiles,
       hasSettingsFlag,
+      hasMcpFlag,
     },
     /**
      * Permissions editor: the pure model (parseRule, validateRule(rule, list, scope), readPermissions, applyPermissions,

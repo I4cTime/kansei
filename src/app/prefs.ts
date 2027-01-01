@@ -50,7 +50,8 @@
 //   resumeOnRestart:  boolean              a restored Claude tab resumes its last conversation with
 //                                          `claude --resume <id>` when that session's transcript exists and is
 //                                          not empty (default true, see src/app/resume.ts)
-//   hookEvents:       boolean              Claude tabs started from now on get `--settings <data>/hooks/settings.json`,
+//   hookEvents:       boolean              Claude tabs started from now on get `--settings <data>/hooks/settings.json`
+//                                          (<data>/canvas/settings-hooks.json with `canvas` on),
 //                                          Claude Code hooks that report busy, waiting and done to Kansei; off, or for
 //                                          a tab with its own --settings, the status is polled (default true, see
 //                                          src/app/hooks.ts)
@@ -61,11 +62,17 @@
 //   watchFiles:       boolean              panels reload when the files they show change on disk (one inotify watcher in
 //                                          the Rust core, see src/app/watch.ts); off, Projects and Sessions refresh every
 //                                          15 s and the rest on Refresh (default true)
+//   canvas:           boolean              Claude tabs started from now on get the canvas tools
+//                                          (`--mcp-config <data>/canvas/mcp.json`) and the hook that shows images
+//                                          Claude reads; the pane and `kansei show` work either way (default true,
+//                                          see src/app/hooks.ts)
 //   canvasWidth:      number               the canvas pane's width in px (default 480; 320..4000 here; drawn at most
 //                                          60 % of the row it shares with the terminal, see src/canvas/model.ts)
 //   canvasAutoOpen:   boolean              a card for the active tab opens the canvas pane, and so does switching to a
 //                                          tab with unseen cards; off, only the dot and the count show them (default
 //                                          true, see src/canvas/state.ts)
+//   canvasAutoImages: boolean              an image Claude reads is added to the tab's canvas (default true; read from
+//                                          prefs.json by `kansei canvas-hook`, which runs only in tabs with `canvas`)
 //
 // Usage from a panel:
 //   const prefs = useAtomValue(prefsAtom);
@@ -115,8 +122,10 @@ export type Prefs = {
   hookEvents: boolean;
   launchMemory: LaunchMemoryEntry[];
   watchFiles: boolean;
+  canvas: boolean;
   canvasWidth: number;
   canvasAutoOpen: boolean;
+  canvasAutoImages: boolean;
 };
 
 export type MemoryView = "list" | "graph";
@@ -161,8 +170,10 @@ export const DEFAULT_PREFS: Prefs = {
   hookEvents: true,
   launchMemory: [],
   watchFiles: true,
+  canvas: true,
   canvasWidth: CANVAS_DEFAULT,
   canvasAutoOpen: true,
+  canvasAutoImages: true,
 };
 
 export const prefsAtom = atom<Prefs>(DEFAULT_PREFS);
@@ -262,11 +273,13 @@ export function sanitizePrefs(raw: unknown): Prefs {
     hookEvents: typeof r.hookEvents === "boolean" ? r.hookEvents : d.hookEvents,
     launchMemory: sanitizeLaunchMemory(r.launchMemory),
     watchFiles: typeof r.watchFiles === "boolean" ? r.watchFiles : d.watchFiles,
+    canvas: typeof r.canvas === "boolean" ? r.canvas : d.canvas,
     canvasWidth:
       typeof r.canvasWidth === "number" && Number.isFinite(r.canvasWidth)
         ? Math.round(Math.min(CANVAS_PREF_MAX, Math.max(CANVAS_MIN, r.canvasWidth)))
         : d.canvasWidth,
     canvasAutoOpen: typeof r.canvasAutoOpen === "boolean" ? r.canvasAutoOpen : d.canvasAutoOpen,
+    canvasAutoImages: typeof r.canvasAutoImages === "boolean" ? r.canvasAutoImages : d.canvasAutoImages,
   };
 }
 

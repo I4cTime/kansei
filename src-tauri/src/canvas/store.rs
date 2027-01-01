@@ -138,6 +138,14 @@ pub struct NewCard {
     pub input: Input,
 }
 
+/// The kinds [`add`] takes today; the MCP server offers a tool for each.
+pub fn supported_kinds() -> impl Iterator<Item = Kind> {
+    Kind::ALL.into_iter().filter(|kind| match kind {
+        Kind::Image => true,
+        Kind::Chart | Kind::Document | Kind::Page | Kind::Media => false,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Safe access
 // ---------------------------------------------------------------------------
@@ -224,6 +232,12 @@ fn read_capped(r: impl Read, cap: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The content of a file that need not be in a card: the user's own, where a
+/// symlink is fine.
+pub fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    open_regular(path, cap, 0).and_then(|f| read_capped(f, cap))
+}
+
 // ---------------------------------------------------------------------------
 // Add
 // ---------------------------------------------------------------------------
@@ -240,11 +254,8 @@ fn read_content(input: Input, cap: u64) -> Result<Content, String> {
             read_capped(r, cap).map_err(|e| format!("could not read the content: {e}"))?,
             None,
         ),
-        // The user's own file: a symlink is fine here.
         Input::File(p) => (
-            open_regular(&p, cap, 0)
-                .and_then(|f| read_capped(f, cap))
-                .map_err(|e| format!("could not read {}: {e}", p.display()))?,
+            read_file(&p, cap).map_err(|e| format!("could not read {}: {e}", p.display()))?,
             Some(p),
         ),
     };
@@ -281,31 +292,64 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Check the content against its kind's rule and store it as a new card of
-/// `canvas`, then drop the oldest cards beyond the limits. Every producer adds
-/// cards through here.
-pub fn add(canvas: &Path, new: NewCard) -> Result<CanvasCard, String> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    add_at(canvas, new, now, &LIMITS)
+/// Content that passed its kind's rule, ready to be stored.
+struct Checked {
+    kind: Kind,
+    title: String,
+    source: Source,
+    mime: &'static str,
+    sha256: String,
+    content: Content,
 }
 
-fn add_at(canvas: &Path, new: NewCard, now_ms: u64, limits: &Limits) -> Result<CanvasCard, String> {
+/// Read the content and check it against its kind's rule.
+fn check(new: NewCard) -> Result<Checked, String> {
     let kind = new.kind;
-    match kind {
-        Kind::Image => {}
-        Kind::Chart | Kind::Document | Kind::Page | Kind::Media => {
-            return Err(format!("{} cards are not supported yet", kind.as_str()));
-        }
+    if !supported_kinds().any(|k| k == kind) {
+        return Err(format!("{} cards are not supported yet", kind.as_str()));
     }
     let content = read_content(new.input, kind.cap())?;
     let mime = image::sniff(&content.bytes)
         .ok_or("not an image Kansei can show (PNG, JPEG, GIF, WebP, AVIF or SVG)")?;
-
     image::check_size(mime, &content.bytes)?;
+    Ok(Checked {
+        kind,
+        title: title_of(new.title.as_deref(), content.path.as_deref(), kind),
+        source: new.source,
+        mime,
+        sha256: hex(&Sha256::digest(&content.bytes)),
+        content,
+    })
+}
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Check the content against its kind's rule and store it as a new card of
+/// `canvas`, then drop the oldest cards beyond the limits. Every producer adds
+/// cards through here or [`add_once`].
+pub fn add(canvas: &Path, new: NewCard) -> Result<CanvasCard, String> {
+    store(canvas, check(new)?, now_ms(), &LIMITS)
+}
+
+/// [`add`], unless a card of the canvas has the same content: then None.
+pub fn add_once(canvas: &Path, new: NewCard) -> Result<Option<CanvasCard>, String> {
+    let checked = check(new)?;
+    let shown = list(canvas)?
+        .0
+        .iter()
+        .any(|c| c.sha256.as_deref() == Some(&checked.sha256));
+    if shown {
+        return Ok(None);
+    }
+    store(canvas, checked, now_ms(), &LIMITS).map(Some)
+}
+
+fn store(canvas: &Path, new: Checked, now_ms: u64, limits: &Limits) -> Result<CanvasCard, String> {
     let fail = |e: io::Error| format!("could not store the card: {e}");
     let cards = create_cards(canvas).map_err(fail)?;
     sweep_tmp(&cards, SystemTime::now());
@@ -323,17 +367,17 @@ fn add_at(canvas: &Path, new: NewCard, now_ms: u64, limits: &Limits) -> Result<C
     let card = CanvasCard {
         v: 1,
         id: format!("{created_ms:013}-{rand:08x}"),
-        kind,
-        title: title_of(new.title.as_deref(), content.path.as_deref(), kind),
+        kind: new.kind,
+        title: new.title,
         created_ms,
         source: new.source,
-        mime: mime.to_owned(),
-        bytes: content.bytes.len() as u64,
-        sha256: Some(hex(&Sha256::digest(&content.bytes))),
-        origin: content.path.as_deref().and_then(origin_of),
+        mime: new.mime.to_owned(),
+        bytes: new.content.bytes.len() as u64,
+        sha256: Some(new.sha256),
+        origin: new.content.path.as_deref().and_then(origin_of),
         media: None,
     };
-    write_card(&cards, &card, Some(&content.bytes)).map_err(fail)?;
+    write_card(&cards, &card, Some(&new.content.bytes)).map_err(fail)?;
     trim(&cards, &card.id, now_ms, limits);
     Ok(card)
 }
@@ -588,6 +632,15 @@ pub(super) mod tests {
             source: Source::Cli,
             input: Input::Inline(Box::new(io::Cursor::new(bytes.to_vec()))),
         }
+    }
+
+    fn add_at(
+        canvas: &Path,
+        new: NewCard,
+        now_ms: u64,
+        limits: &Limits,
+    ) -> Result<CanvasCard, String> {
+        store(canvas, check(new)?, now_ms, limits)
     }
 
     fn from_file(p: &Path) -> NewCard {

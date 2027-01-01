@@ -99,13 +99,13 @@ impl Paths {
 }
 
 /// `s` single-quoted for sh.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The `--settings` file: a `hooks` block only, every event running the relay
-/// asynchronously.
-pub fn settings_json(script: &Path) -> String {
+/// The content of the `--settings` file: a `hooks` block only, every event
+/// running the relay asynchronously.
+pub(crate) fn settings(script: &Path) -> serde_json::Value {
     let handler = serde_json::json!([{
         "hooks": [{
             "type": "command",
@@ -118,10 +118,11 @@ pub fn settings_json(script: &Path) -> String {
         .iter()
         .map(|e| ((*e).to_owned(), handler.clone()))
         .collect();
-    let mut out = serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks }))
-        .unwrap_or_else(|_| "{}".into());
-    out.push('\n');
-    out
+    serde_json::json!({ "hooks": hooks })
+}
+
+pub fn settings_json(script: &Path) -> String {
+    format!("{:#}\n", settings(script))
 }
 
 /// Write the relay (0700), the settings file (0600) and an empty spool (0700).
