@@ -14,8 +14,9 @@ use serde_json::Value;
 use super::store::{self, CanvasCard, Input, Kind, NewCard, Source};
 
 /// The hook input carries what the tool returned, an image as base64. Claude
-/// Code scales images down first, so a Read stays well below this.
-const MAX_INPUT: u64 = 1024 * 1024;
+/// Code scales images down first (the largest seen was about 0.7 MB), so a
+/// Read stays well below this; only the tool name and the path are used.
+const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_PREFS: u64 = 1024 * 1024;
 
 /// The fields used here; the rest is ignored.

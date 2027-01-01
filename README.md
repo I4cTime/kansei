@@ -327,7 +327,8 @@ references, relative inside the tab's project. Drag the drawer's bottom edge
 to resize it (up to 60 % of the column), double click it for the default.
 
 **Canvas**: a pane to the right of the terminal for what a terminal cannot
-draw. Each tab has its own, and any program in the tab can add a card to it:
+draw. Each tab has its own. Claude can show cards in it, and so can any program
+in the tab:
 
 ```sh
 kansei show shot.png
@@ -341,8 +342,23 @@ prints the card's id, and it works in Kansei's tabs only: the tab's
 GIF, WebP, AVIF and SVG, recognised by the file's bytes, not its name (a name
 with another extension needs `--kind image`). An image can have up to 32 MiB
 and 64 megapixels; a tab keeps its newest 200 cards and at most 1 GiB, and the
-oldest go first. Charts, documents, HTML pages, audio and video, a pop-out
-window and tools that let Claude add cards itself are coming in later builds.
+oldest go first. Charts, documents, HTML pages, audio and video, and a pop-out
+window are coming in later builds.
+
+Claude tabs get a `canvas` MCP server with one tool so far, `image`
+(`mcp__canvas__image`), so you can ask Claude to show you a screenshot or a
+plot; it does not ask for permission first. Images Claude opens with its Read
+tool appear as cards on their own, each one once while its card is there. Both
+are toggles in Settings, This app, Canvas: "Give Claude the canvas tools"
+(`canvas` in prefs.json, for tabs started after the change) and "Show images
+Claude reads" (`canvasAutoImages`, needs the first one). Nothing in `~/.claude`
+changes: Kansei keeps the files in its data dir (`canvas/mcp.json`,
+`canvas/settings.json`, `canvas/settings-hooks.json`) and passes them to
+`claude` with `--mcp-config` and `--settings`. A tab with its own `--settings`
+gets the tool but not the permission rule or the automatic images, so Claude may
+ask before it shows a card there. A tab with its own `--mcp-config` or
+`--strict-mcp-config` does not get the tool, only the automatic images. As with
+any Claude Code hook, the folder has to be trusted first.
 
 The pane opens by itself when a card arrives in the active tab, or when you
 switch to a tab with new cards, and the keyboard stays in the terminal. Turn
@@ -541,7 +557,9 @@ under the title with how full the context window is (green below 70 %, amber
 to 90 %, red above; hover it for the tokens and the model). Status comes from
 Claude Code hooks: Kansei starts each Claude tab with `--settings
 ~/.local/share/kansei/hooks/settings.json`, a file with only a `hooks` block
-(your `~/.claude/settings.json` is not changed and your own hooks still run).
+(your `~/.claude/settings.json` is not changed and your own hooks still run);
+with the [canvas tools](#run) on it is `canvas/settings-hooks.json`, the same
+hooks plus the canvas's own.
 Its relay script copies each event (prompt sent, permission asked, tool done,
 turn finished) into `~/.local/share/kansei/hooks/events/`, which Kansei reads
 four times a second; the pty tells the script where with `KANSEI_EVENTS` and

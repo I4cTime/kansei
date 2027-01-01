@@ -54,13 +54,28 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Canvas tools for Claude** (2027-01-01). Claude can now show cards itself.
+  Each Claude tab gets a `canvas` MCP server (`kansei canvas-mcp`) through
+  `--mcp-config`, with one tool so far, `image` (`mcp__canvas__image`); the
+  settings file the tab starts with allows `mcp__canvas`, so showing a card does
+  not ask for permission. Images Claude opens with its Read tool appear as cards
+  on their own through a `PostToolUse` hook (`kansei canvas-hook`), and an image
+  whose card is already in the canvas is not added again. Kansei writes
+  `canvas/mcp.json`, `canvas/settings.json` and `canvas/settings-hooks.json`
+  (the last one with the tab status hooks too) into its data dir at every
+  start; nothing in `~/.claude` is changed. A tab with its own `--settings` gets
+  the tool but not the permission rule or the image hook; a tab with its own
+  `--mcp-config` or `--strict-mcp-config` gets those two but not the tool.
+  Settings, This app, Canvas: "Give Claude the canvas tools" (`canvas`, default
+  on, for tabs started after the change) and "Show images Claude reads"
+  (`canvasAutoImages`, default on, needs the first one).
 - **Canvas** (2026-12-31). A pane to the right of the terminal for what a
   terminal cannot draw. Any program in a tab adds a card with
   `kansei show [--kind <kind>] [--title <text>] <path | ->`; the tab's pty gets
   `KANSEI_CANVAS`, which names its canvas. This first stage shows images (PNG,
   JPEG, GIF, WebP, AVIF, SVG, recognised by their bytes; up to 32 MiB and 64
-  megapixels each). Charts, documents, pages, audio and video, the pop-out
-  window and the tools for Claude follow in later builds. The pane opens by
+  megapixels each). Charts, documents, pages, audio and video, and the pop-out
+  window follow in later builds. The pane opens by
   itself when a card arrives in the active tab, or on switching to a tab with
   new cards, without taking the keyboard from the terminal; with the setting
   off, or in a row under 640 px, a dot on the tab and a count on the rail's new

@@ -3881,9 +3881,10 @@ valid id.
   pages must be self-contained (no network: no CDN scripts, web fonts or
   remote images; inline everything), and that the user can see and copy but
   nothing comes back. `instructions`: "The user has a canvas pane next to
-  this terminal. Use these tools to show what a terminal cannot draw: charts,
-  images, HTML pages, rendered documents, audio and video. Prefer a card over
-  describing a picture in words."
+  this terminal. Use these tools to show what a terminal cannot draw. Prefer
+  a card over describing a picture in words." It names no card kind, and
+  `tools/list` offers only the kinds the store supports in this build, so
+  Claude is never told about a tool that is not there."
 - `kansei canvas-hook` is a `PostToolUse` hook command. It reads the hook
   JSON on stdin and adds an image card only when `tool_name` is `Read`,
   `tool_input.file_path` is an absolute path to a file that passes the image
@@ -3898,7 +3899,10 @@ valid id.
   the pty environment, for every tab (a shell tab can run `kansei show`).
 - `canvas::setup()` (at every start, after `HookEvents::setup()`) writes
   three 0600 files in `<appData>/canvas/`, with `<exe>` =
-  `std::env::current_exe()`, so a dev instance's tabs use the dev binary:
+  `std::env::current_exe()`, so a dev instance's tabs use the dev binary
+  (inside an AppImage `<exe>` is `$APPIMAGE`, the image file itself: the
+  path inside its temporary mount is gone when the app quits and cannot find
+  its bundled libraries from a tab):
   - `mcp.json`: `{ "mcpServers": { "canvas": { "command": "<exe>", "args":
     ["canvas-mcp"] } } }`. The server inherits `KANSEI_CANVAS` from claude.
   - `settings.json`: `{ "permissions": { "allow": ["mcp__canvas"] },
@@ -3916,6 +3920,14 @@ valid id.
     `canvas/settings-hooks.json` with `hookEvents` and `canvas`,
     `canvas/settings.json` with `canvas` only, `hooks/settings.json` with
     `hookEvents` only, nothing with neither.
+  `--mcp-config` takes several values, so a bare word after its file would
+  be read as another config: `--mcp-config <file>` is always followed by a
+  flag. It goes first, with Kansei's `--settings` after it; when the tab
+  brings its own `--settings` and its args begin with a bare word,
+  `--mcp-config <file>` goes directly before that `--settings`.
+  Claude Code refuses to start when an `--mcp-config` file is missing, so
+  each spawn first checks that the three canvas files exist; if one is
+  missing the tab starts without the canvas wiring (hook events as before).
   `~/.claude/settings.json` and `~/.claude.json` are not touched. A pref
   change applies to tabs started after it.
 
@@ -4325,3 +4337,96 @@ ordinary orphans; keeping a copy of the bad file would close that. The 404
 and 405 answers are covered by Rust tests but could not be observed from
 inside the webview (`kcanvas:` is not in `connect-src`, so `fetch` fails for
 every URL).
+
+### As implemented (stage 2, 2027-01-01)
+
+Checked in a scratch dev instance with one real Claude tab (Claude Code
+2.1.358, `--model haiku`, a new folder): the tab's argv was `claude
+--mcp-config <data>/canvas/mcp.json --settings
+<data>/canvas/settings-hooks.json --model haiku` with `KANSEI_CANVAS` in its
+environment and `kansei canvas-mcp` as its child; no approval prompt for the
+server, `/mcp` lists `canvas` with 1 tool; asked in plain words to show a
+picture, Claude found the tool through tool search by itself and the card
+appeared with no permission prompt (manual mode) and the focus still in the
+terminal; a Read of an image added one `hook` card and a repeat added none;
+a missing path came back as a readable tool error; `canvasAutoImages` off
+stopped the hook at once; the tab status still followed the turn with the
+merged settings file; nothing from the hook showed in the conversation; the
+server exited with the session.
+
+Claude Code facts this rests on (docs read 2027-01-01, code.claude.com/docs:
+permissions, hooks, mcp, cli-reference): `mcp__canvas` allows every tool of
+the server; the PostToolUse input carries `hook_event_name`, `tool_name` and
+`tool_input.file_path` (absolute for Read); a hook command without `args`
+runs through `sh -c`, hence the quoting; `--mcp-config` takes a list of files
+or JSON strings and an entry without `type` is stdio; hooks from any
+settings file wait for the folder's trust dialog. Tool search is on by
+default, so Claude sees the tool names and the server instructions until it
+searches; `"alwaysLoad": true` in `mcp.json` is the documented switch if
+Claude turns out to overlook the canvas (not set).
+
+Rust (`canvas/mcp.rs`, `canvas/hook.rs`, `canvas/wiring.rs`;
+`store::supported_kinds` is the one place a later stage flips):
+
+- `canvas-mcp` handles one message at a time, checks `KANSEI_CANVAS` once at
+  start and exits 0 at end of input. Batches are answered (2025-03-26 asks
+  for it). A line may be 8 MiB; a longer one is skipped without buffering it
+  and answered with `-32600` when an id can be found.
+- `tools/list` offers exactly the supported kinds (`image` in this stage);
+  the schemas and descriptions of all five tools are written. A call to any
+  other name is "unknown tool" (`-32602`).
+- Wrong arguments (a missing or mistyped `path`, an unknown argument, a
+  relative path: "path must be an absolute path") and rejected cards are
+  `isError` results, so the model can read the reason; `-32602` is for
+  params that are not objects, a missing tool name and an unknown tool;
+  `-32700` for a line that is not JSON; `-32601` for an unknown method.
+  "Exactly one of" for `document` and `page` is said in the description and
+  checked in code (no top-level `oneOf` in the schema).
+- Logging goes to stderr; stdout carries protocol messages only.
+- `canvas-hook` reads up to 16 MiB of input (it uses the tool name and the
+  path only), always exits 0 and prints nothing. The duplicate check is by
+  sha256 against every card still in the canvas, whoever added it: a deleted
+  card is shown again at the next read, and two parallel reads of one image
+  can both add it (no lock). The `image` tool and `kansei show` do not check
+  for duplicates. `prefs.json` may be a symlink (opened without blocking,
+  1 MiB cap); a missing file, a missing key or broken JSON counts as on, and
+  the pref is read at every call, so it also applies to running tabs.
+- The three files are rewritten atomically at every start, mode 0600. The
+  program path is single-quoted for `sh`; a path that is not UTF-8 is logged
+  and no files are written. When the hook events setup failed,
+  `settings-hooks.json` holds the canvas part only. The hook events settings
+  are built once (`hook_events::settings()`) and reused, not re-read.
+
+Front end (`src/app/hooks.ts`, `terminals.ts`, `prefs.ts`,
+`SettingsPanel.tsx`):
+
+- `sessionArgs({ command, args, dataDir, hookEvents, canvas })` returns
+  `{ args, hookEvents }`; `sessionFiles(dataDir)` gives the four paths;
+  `hasMcpFlag` covers `--mcp-config`, `--strict-mcp-config` and their `=`
+  forms; flags after `--` do not count. `wiredArgs(command, args)` in
+  `terminals.ts` reads the prefs and the files' existence and is used by
+  `spawnTab` after the resume rules; the persisted tab args never change.
+- With only hook events on the args are exactly as before Canvas.
+- A tab with its own `--settings` still gets the tools but not the permission
+  rule or the image hook, so Claude may ask before showing a card there. A
+  tab with its own MCP flags gets no canvas server but still Kansei's
+  `--settings`, so the image hook runs there.
+- When the hook files are not installed (`hook_events_info` is null) and
+  both prefs are on, the tab gets `canvas/settings.json` and
+  `hookEvents: false`.
+- `canvas` off applies to tabs started after the change; tabs already
+  running keep the tool and the hook.
+- Settings, This app, Canvas: "Give Claude the canvas tools" (note "Applies
+  to tabs started after the change"), "Open the pane when a card arrives",
+  "Show images Claude reads" (disabled with the title "Needs Give Claude the
+  canvas tools" while the first is off);
+  `data-canvas-setting="tools|autoOpen|autoImages"`.
+- Driver: `await t.hooks.preview(args = [], command = "claude")` returns what
+  a tab started now would get, without starting one or adding `--resume`;
+  `t.hooks.sources()` reports `hooked` (one of the two files that carry hook
+  events) and `tools`.
+
+Known limits: a package upgrade while the app runs makes new tabs use the
+new binary with the old app (harmless while the card format is version 1).
+A missing canvas file at spawn gives a tab without the wiring and no
+message.
