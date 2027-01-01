@@ -4729,3 +4729,96 @@ are undefined; `fetch` to `https://example.com`, to `ipc://localhost/x`, to
 `localStorage` throws; `window.parent.document` throws; `window.top.location
 = ...` does not navigate the app; `window.open` returns null. And for a
 static page: an inline `<script>` and an `onclick` do not run.
+
+### As implemented (stage 4, 2027-01-01)
+
+Rust (`canvas/page.rs`, and `store.rs`, `image.rs`, `protocol.rs`, `mcp.rs`):
+
+- `page::is_static` decides `render`. Beyond the list in the decisions
+  above, a page is `ask` when:
+  - an `<svg>` in it is not plain by `image::is_plain_inline_svg` (the SVG
+    card rule with names in any letter case), or its end cannot be told
+    simply;
+  - any `data:` URL in it is not a base64 raster image (PNG, JPEG, GIF,
+    WebP, AVIF by its bytes, whatever type it declares) that passes
+    `image::check_size`, or all of them together hold more than 64
+    megapixels, or there are more than 1000. Fonts, audio, video, text,
+    SVG, a payload that is not base64, base64 with white space in it and a
+    type with parameters all mean `ask`. The URL must fill its quotes, its
+    `url(...)`, an unquoted attribute or one entry of a quoted `srcset`;
+  - a `data:` remains, after the good ones are taken out, in any reading of
+    the page (as written, character references decoded, CSS escapes
+    decoded, percent signs decoded, white space removed). `data:` behind a
+    letter, a digit, `>`, `.`, `:` or `{` is a word ("Source data: 2026"),
+    not a URL;
+  - it has a backslash and a `url(`.
+  Sizes come from the image header only, as for image cards.
+- `PAGE_CSP` and `STATIC_PAGE_CSP` (the first with `script-src 'none'`) are
+  constants in `page.rs`, used for the header and the meta. `<head>` and
+  `<html>` take the meta only where they open the document. A stored page
+  may be 1 KiB over the 4 MiB input cap, for the meta.
+- `canvas_text` serves documents and pages; `kcanvas` serves pages only.
+- Errors: "not text: a document has to be UTF-8 without NUL bytes", "give
+  either markdown or path, not both", "markdown or path is missing" (and the
+  same with "a page", "html"). An empty file is a valid document and page.
+
+Front end (`src/canvas/cards/{DocumentCard,PageCard,AskFirst}.tsx`,
+`src/canvas/document/`):
+
+- Markdown is parsed in a worker of its own per document
+  (`document/format.ts`, `markdown.worker.ts`), ended after 5 s: the parser
+  is quadratic on some input and a stored document would stall the window
+  at every start. The document shows as plain text with the reason
+  (`data-canvas-doc-plain`) when the worker times out or cannot start, past
+  100 levels of nesting, or past 50,000 elements. `react-markdown` draws
+  from the worker's tree. So "whole when expanded" can mean whole but plain.
+- Links are `<span role="link">`, not `<a>`, opened with the opener's
+  `openUrl`; an image without alt text shows "[image]".
+- `pageFrame(card, approved)` gives the sandbox or null; `AskFirst` is the
+  placeholder shared with SVG images; `listBodyLive(expandedId, kind)` is the
+  one-frame rule (it covers `media` too). A frame in the list exists only
+  within one viewport of the visible part, so a scripted page starts again
+  when it scrolls far away and back, and when it is expanded or collapsed.
+- Once a page has the keyboard focus, Esc and the app's shortcuts do not
+  reach Kansei; the Back button does.
+- New dependencies: `react-markdown` 10.1.0, `remark-gfm` 4.0.1.
+
+### Scripted pages do not run inside Kansei (after the isolation proof, 2027-01-01)
+
+This replaces "Run page" and everything above that lets a frame have
+`allow-scripts`.
+
+What the proof found (live, commit 51d5cdb): inside a sandboxed frame with
+`allow-scripts`, network, storage, the parent's DOM and navigation of the app
+were all blocked, but `window.webkit.messageHandlers.ipc` exists. wry
+registers that handler on the webview and WebKitGTK offers it to every frame;
+neither the sandbox nor a CSP covers it. A message sent from the page reached
+Tauri's dispatcher, which on Linux cannot tell a frame from the window, so
+the per-start invoke key was the only thing between a page and every command
+(writing to a terminal included), and Tauri prints the expected key to
+stderr when a wrong one arrives. That is not a boundary to build on.
+
+So:
+
+- No frame in the app ever has `allow-scripts`. Every page frame is
+  `<iframe sandbox="">`.
+- The `kcanvas` protocol sends `STATIC_PAGE_CSP` (`script-src 'none'`) for
+  every page, whatever its `render`. The meta stored in the page is still
+  the one that matches `render` (`PAGE_CSP` for an `ask` page); in the app
+  both apply, so nothing runs.
+- A static page (`render: auto`) is shown in the pane as before.
+- An `ask` page is never framed. Its card shows: "This page has scripts or
+  other active content. Kansei does not run it here; open it in your
+  browser." with an "Open in browser" button (`data-canvas-open`). The
+  button calls `canvas_open_page(canvasId, cardId)`, which writes the stored
+  text to `<card dir>/page.html` (0600, atomic, once) and opens that file
+  with the opener from Rust. In the browser the page is a `file:` document
+  in its own process, with the stored `PAGE_CSP` meta: its scripts run, it
+  has no network. "Copy source" stays.
+- `approvedAtom` and "Render it" remain for SVG images only.
+- The `page` tool description says so: a page with scripts or other active
+  content is not shown in the pane, the user has to open it in the browser;
+  so prefer a page without them.
+- The probe list for any later attempt to run scripts inside Kansei (a
+  webview of its own without wry's handler, in its own process) must include
+  `window.webkit.messageHandlers`, and the frame navigating itself.

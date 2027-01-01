@@ -335,11 +335,15 @@ kansei show shot.png
 kansei show --title "Before the fix" build/before.webp
 some-plotter | kansei show --kind image -     # stdin needs --kind
 kansei show sales.json                        # a chart, see below
+kansei show notes.md                          # a markdown document
+kansei show report.html                       # an HTML page
+some-report | kansei show --kind document -   # or --kind page
 ```
 
 The full form is `kansei show [--kind <kind>] [--title <text>] <path | ->`. It
 prints the card's id, and it works in Kansei's tabs only: the tab's
-`KANSEI_CANVAS` variable names its canvas. This build shows images and charts.
+`KANSEI_CANVAS` variable names its canvas. This build shows images, charts,
+documents and pages.
 
 Images are PNG, JPEG, GIF, WebP, AVIF and SVG, recognised by the file's bytes,
 not its name (a name with another extension needs `--kind image`). An image can
@@ -374,14 +378,36 @@ each, and 2 MiB in all. A pie takes one series without negative values or gaps;
 past 8 slices the smallest are summed as "Other". A mistake is refused with a
 message that names the field. Hover the chart to read its values.
 
-Documents, HTML pages, audio and video, and a pop-out window are coming in
-later builds.
+A document is GitHub flavoured markdown of up to 2 MiB, with tables, task lists
+and strikethrough. Raw HTML in it is shown as text, images are not loaded (their
+alt text stands in for them), and only http and https links are live; they open
+in the browser. A long document shows its first 480 px with a "Show all" button
+that expands the card. One that takes more than 5 seconds to format, or is too
+deeply nested or has too many parts to draw, is shown as plain text.
 
-Claude tabs get a `kansei_canvas` MCP server with two tools so far, `image` and
-`chart` (`mcp__kansei_canvas__image`, `mcp__kansei_canvas__chart`), so you can
-ask Claude to show you a screenshot or to chart some numbers; neither asks for
-permission first. `image` shows files inside the tab's folder or the temp folder
-only; for any other file run `kansei show` yourself. Images Claude opens with
+A page is one self-contained HTML file of up to 4 MiB. It has no network at all,
+so nothing remote loads: put styles and scripts inline and images in `data:`
+URLs. A page made of plain HTML, CSS, inline SVG of plain shapes and PNG, JPEG,
+GIF, WebP or AVIF images of ordinary size (base64 `data:` URLs, 64 megapixels
+together) shows at once, with scripts switched off. One with scripts or other
+active content shows a "Run page" button first, because a page runs inside
+Kansei's own window and a script that loops can freeze it, terminals included.
+Scripts, `on...` attributes, `javascript:` links, frames, embedded objects,
+forms, `link`, `base` and `meta http-equiv` tags, the heavier SVG features and
+any other `data:` URL (an SVG image, a font) count as active, and a page over
+1 MiB always waits. After a restart such a page waits for the click again. With
+or without it, a page cannot reach the app, other cards or the network.
+
+Audio and video cards and a pop-out window are coming in later builds.
+
+Claude tabs get a `kansei_canvas` MCP server with four tools so far, `image`,
+`chart`, `document` and `page` (`mcp__kansei_canvas__image`,
+`mcp__kansei_canvas__chart`, `mcp__kansei_canvas__document`,
+`mcp__kansei_canvas__page`), so you can ask Claude to show you a screenshot, to
+chart some numbers, to lay out a plan or to mock up a page; none of them asks
+for permission first. `document` and `page` take the text itself or a file.
+Files have to be inside the tab's folder or the temp folder; for any other file
+run `kansei show` yourself. Images Claude opens with
 its Read tool appear as cards on their own (not SVGs, which Claude reads as
 text), each one once while its card is there, and Kansei keeps a copy of each
 until you delete the card. Both are toggles in Settings, This app, Canvas: "Give
@@ -409,8 +435,9 @@ palette open and close it. Drag the pane's left edge to resize it (320 px up to
 
 Cards are listed newest first. A card's buttons copy it (an image, an SVG's
 source or the path of the file; a chart as an image, its data as CSV or its spec
-as JSON), expand it to fill the pane (Esc or Back returns) and delete it; Clear
-in the header deletes all of them, after asking. Copying as an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
+as JSON; "Copy text" for a document, "Copy source" for a page), expand it to
+fill the pane (Esc or Back returns) and delete it; Clear in the header deletes
+all of them, after asking. Copying as an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
 copies kept in `~/.local/share/kansei/canvas/`, so they outlive the original
 file and come back with their tab after a restart. Closing a tab leaves its
 cards on disk; Kansei removes them 14 days after the first start that finds
