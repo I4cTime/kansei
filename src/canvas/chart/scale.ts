@@ -46,6 +46,8 @@ export type NiceOptions = {
   /** Prefer whole-number steps (the data is all integers). */
   integers?: boolean;
   count?: TickCount;
+  /** Ticks allowed beyond `count` when they take away a clear piece of the empty room above the data. */
+  stretch?: number;
 };
 export type Nice = { domain: [number, number]; ticks: number[]; step: number };
 
@@ -62,12 +64,13 @@ function widen(min: number, max: number, o: NiceOptions): [number, number] {
 
 /**
  * A domain rounded outwards to a 1, 2, 2.5 or 5 x 10^n step, with its ticks.
- * The step is the one that gives the wanted number of ticks and wastes the
- * least room. Ends held by fixMin and fixMax stay, with the ticks inside.
+ * The step is the one that gives the wanted number of ticks and leaves the
+ * least room above the data, then below it. Ends held by fixMin and fixMax stay, with the ticks inside.
  */
 export function niceTicks(min: number, max: number, options: NiceOptions = {}): Nice {
   const [lo, hi] = widen(min, max, options);
   const [fewest, most] = options.count ?? TICKS;
+  const limit = Math.max(most, options.stretch ?? 0);
   const span = hi - lo;
   const low = Math.floor(Math.log10(span / most)) - 1;
   const high = Math.ceil(Math.log10(span / Math.max(1, fewest - 1))) + 1;
@@ -84,8 +87,14 @@ export function niceTicks(min: number, max: number, options: NiceOptions = {}): 
       if (n < 1 || n > 50) continue;
       const from = options.fixMin ? lo : a * step;
       const to = options.fixMax ? hi : b * step;
-      const off = n < fewest ? fewest - n : n > most ? n - most : 0;
-      const cost = off * 100 + (options.integers && !Number.isInteger(step) ? 10 : 0) + (to - from) / span + Math.abs(n - (fewest + most) / 2) * 0.01;
+      const off = n < fewest ? fewest - n : n > limit ? n - limit : 0;
+      const cost =
+        off * 100 +
+        (options.integers && !Number.isInteger(step) ? 10 : 0) +
+        (to - hi) / span +
+        ((lo - from) / span) * 0.25 +
+        (n > most ? 0.1 : 0) +
+        Math.abs(n - (fewest + most) / 2) * 0.01;
       if (cost >= bestCost) continue;
       bestCost = cost;
       const ticks = Array.from({ length: n }, (_, i) => round((a + i) * step));

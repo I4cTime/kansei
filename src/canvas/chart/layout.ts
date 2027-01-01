@@ -15,6 +15,7 @@ import {
   timeLabels,
   timeTicks,
   timeUnitOf,
+  withUnit,
   type Nice,
   type Scale,
   type TickCount,
@@ -28,6 +29,20 @@ export const CHAR_EM = 0.58;
 export const GAP = 8;
 /** Height of a legend row, an axis label row and a line of tick labels. */
 const ROW = 16;
+/**
+ * The row of labels under the plot, and how far below the axis their baseline
+ * is. The lowest value label is centred on the axis and hangs half a line
+ * below it: this keeps the two apart whatever they say and wherever they stand.
+ */
+const X_ROW = 20;
+const X_BASE = X_ROW - 2;
+/** The labels under the plot take no more than this share of the drawing's height. */
+const X_BAND = 0.3;
+/** A shortened name keeps at least this much: four characters and the dots. */
+const MIN_NAME = 7 * CHAR_EM * FONT_PX;
+/** Side of the colour key at a pie label, and the room it takes with its gap. */
+export const KEY_PX = 8;
+const KEY_W = KEY_PX + 4;
 /** More slices than this are grouped, the smallest as "Other" (which counts as one). */
 export const MAX_SLICES = 8;
 /** A line shows its points when they are at least this far apart. */
@@ -69,7 +84,9 @@ export type Line = { x1: number; y1: number; x2: number; y2: number };
 export type Label = { x: number; y: number; text: string; anchor: "start" | "middle" | "end"; /** Degrees around (x, y). */ rotate?: number };
 export type PathMark = { series: number; d: string };
 export type BarMark = Rect & { series: number; row: number };
-export type SliceMark = { index: number; name: string; value: number; share: number; style: SeriesStyle; d: string; /** Radians, clockwise from 12 o'clock. */ from: number; to: number; leader: string };
+export type SliceMark = { index: number; name: string; value: number; share: number; style: SeriesStyle; d: string; /** Radians, clockwise from 12 o'clock. */ from: number; to: number; /** The line to its label, "" when the labels are a legend. */ leader: string };
+/** The colour key of a pie label: a square of `KEY_PX`, given by its left edge and middle. */
+export type KeyMark = { x: number; y: number; style: SeriesStyle };
 export type LegendItem = { series: number; name: string; style: SeriesStyle; /** Left edge of the swatch and the middle of the row. */ x: number; y: number };
 /** A data point with its place in the drawing. `row` groups the points that share an x. */
 export type Hit = { series: number; row: number; x: number; y: number; value: number };
@@ -93,6 +110,8 @@ export type ChartLayout = {
   /** The bars again as one path per series. */
   barPaths: PathMark[];
   slices: SliceMark[];
+  /** One per slice, next to its label. */
+  keys: KeyMark[];
   legend: LegendItem[];
   hits: Hit[];
   horizontal: boolean;
@@ -184,6 +203,7 @@ function blank(spec: ChartSpec, width: number, height: number, rows: Row[], xTyp
     bars: [],
     barPaths: [],
     slices: [],
+    keys: [],
     legend: [],
     hits: [],
     horizontal: false,
@@ -244,7 +264,7 @@ export function segmentsOf(spec: ChartSpec, rows: Row[]): Seg[][] {
   });
 }
 
-function valueNice(spec: ChartSpec, segs: Seg[][], count: TickCount): Nice {
+function valueNice(spec: ChartSpec, segs: Seg[][], count: TickCount, stretch?: number): Nice {
   const zero = spec.type === "bar" || !!spec.stacked;
   const values: number[] = [];
   let integers = true;
@@ -269,10 +289,28 @@ function valueNice(spec: ChartSpec, segs: Seg[][], count: TickCount): Nice {
   // One given end beyond all the data: open the other side.
   if (lo >= hi && min !== undefined && max === undefined) hi = lo + Math.max(Math.abs(lo) * 0.1, 1);
   if (lo >= hi && max !== undefined && min === undefined) lo = hi - Math.max(Math.abs(hi) * 0.1, 1);
-  return niceTicks(lo, hi, { fixMin: min !== undefined, fixMax: max !== undefined, integers, count });
+  return niceTicks(lo, hi, { fixMin: min !== undefined, fixMax: max !== undefined, integers, count, stretch });
 }
 
 const COUNTS: TickCount[] = [[4, 6], [3, 4], [2, 3]];
+/** Up to this many value ticks when that saves empty room, each at least STRETCH_STEP px from the next. */
+const STRETCH = 8;
+const STRETCH_STEP = 18;
+
+/** Labels of the value axis: bare numbers, the unit on the highest only. */
+function valueTexts(ticks: number[], unit?: string): string[] {
+  return formatTicks(ticks).map((t, i) => (i === ticks.length - 1 ? withUnit(t, unit) : t));
+}
+
+/**
+ * Names shortened to stand side by side in their bands, or null when that
+ * would leave too little of them or make two different ones read the same.
+ */
+function shorten(texts: string[], room: number): string[] | null {
+  if (room < MIN_NAME) return null;
+  const cut = texts.map((t) => fitText(t, room));
+  return new Set(cut).size === new Set(texts).size ? cut : null;
+}
 
 function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout {
   const xType = xTypeOf(spec);
@@ -289,7 +327,7 @@ function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout
   const unit = spec.y?.unit;
   const legend = legendOf(names, width, height);
   out.legend = legend.items;
-  const top = legend.rows ? GAP + legend.rows * ROW + GAP : GAP * 2;
+  let top = legend.rows ? GAP + legend.rows * ROW + GAP : GAP * 2;
 
   // The axis labels: x belongs to the bottom axis, except for horizontal bars.
   const bottomTitle = (flat ? spec.y?.label : spec.x?.label)?.trim();
@@ -334,19 +372,19 @@ function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout
     const all = bandLabels(bandX.map((_, i) => i));
     const labelW = Math.min(width * 0.4, Math.max(...all.map((t) => textWidth(t))) + 1);
     const x = leftPad + labelW + GAP;
-    plot = { x, y: top, w: right - x, h: height - bottomPad - ROW - top };
-    nice = valueNice(spec, segs, COUNTS[0]);
+    plot = { x, y: top, w: right - x, h: height - bottomPad - X_ROW - top };
+    nice = valueNice(spec, segs, COUNTS[0], STRETCH);
     let spots: Spot[] = [];
-    for (const count of COUNTS) {
-      nice = valueNice(spec, segs, count);
+    for (const [count, stretch] of [[COUNTS[0], STRETCH] as const, ...COUNTS.map((c) => [c, undefined] as const)]) {
+      nice = valueNice(spec, segs, count, stretch);
       const s = linearScale(nice.domain, [plot.x, plot.x + plot.w]);
-      spots = spotsOf(nice.ticks.map(s), formatTicks(nice.ticks, unit), width);
+      spots = spotsOf(nice.ticks.map(s), valueTexts(nice.ticks, unit), width);
       if (fits(spots)) break;
     }
     vScale = linearScale(nice.domain, [plot.x, plot.x + plot.w]);
-    if (!fits(spots)) spots = thin(nice.ticks.map(vScale), (kept) => formatTicks(kept.map((i) => nice.ticks[i]), unit), width);
+    if (!fits(spots)) spots = thin(nice.ticks.map(vScale), (kept) => valueTexts(kept.map((i) => nice.ticks[i]), unit), width);
     const base = plot.y + plot.h;
-    for (const s of spots) out.labels.push({ x: s.at, y: base + ROW - 2, text: s.text, anchor: "middle" });
+    for (const s of spots) out.labels.push({ x: s.at, y: base + X_BASE, text: s.text, anchor: "middle" });
     for (const t of nice.ticks) out.grid.push({ x1: vScale(t), x2: vScale(t), y1: plot.y, y2: base });
     band = bandScale(bandX.length, [plot.y, base], 0.25);
     center = (r) => band.center(bandOf[r]);
@@ -357,12 +395,19 @@ function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout
     });
   } else {
     // Fewer value ticks when the plot is low.
-    const room = height - top - bottomPad - ROW;
-    nice = valueNice(spec, segs, room >= 96 ? COUNTS[0] : room >= 56 ? COUNTS[1] : COUNTS[2]);
-    const valueTexts = formatTicks(nice.ticks, unit);
-    const labelW = Math.min(width * 0.3, Math.max(0, ...valueTexts.map((t) => textWidth(t))) + 1);
+    const room = height - top - bottomPad - X_ROW;
+    nice = valueNice(spec, segs, room >= 96 ? COUNTS[0] : room >= 56 ? COUNTS[1] : COUNTS[2], room >= (STRETCH - 1) * STRETCH_STEP ? STRETCH : undefined);
+    const last = nice.ticks.length - 1;
+    const bare = formatTicks(nice.ticks);
+    const texts = valueTexts(nice.ticks, unit);
+    const widest = (list: string[]) => Math.max(0, ...list.map((t) => textWidth(t)));
+    // A long unit does not widen the whole column: when the highest tick is the
+    // plot's edge, its label stands on that line and the unit runs over the plot.
+    const onLine = widest(texts) > widest(bare) + GAP * 3 && nice.ticks[last] === nice.domain[1];
+    if (onLine && legend.rows) top += 6;
+    const labelW = Math.min(width * 0.3, widest(onLine ? bare : texts) + 1);
     let x = leftPad + labelW + GAP;
-    let bottom = bottomPad + ROW;
+    let bottom = bottomPad + X_ROW;
     let spots: Spot[] = [];
     let slanted: Label[] = [];
 
@@ -370,14 +415,24 @@ function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout
       const all = bandX.map((_, i) => i);
       band = bandScale(all.length, [x, right], bar ? 0.25 : 0);
       const at = all.map(band.center);
-      const texts = bandLabels(all);
+      const names = bandLabels(all);
+      const full = spotsOf(at, names, width);
+      const short = xType === "category" && !fits(full) ? shorten(names, band.step - GAP) : null;
+      const slope = Math.SQRT1_2;
+      // Length of a slanted name that stays in its share of the height.
+      const reach = (height * X_BAND - GAP * 2) / slope;
       if (xType !== "category") spots = thin(at, bandLabels, width);
-      else if (fits(spotsOf(at, texts, width))) spots = spotsOf(at, texts, width);
-      else {
+      else if (fits(full)) spots = full;
+      else if (short) spots = spotsOf(at, short, width);
+      else if (reach < MIN_NAME) {
+        // Too low to slant: every k-th name, shortened to the room between them.
+        const every = Math.max(1, Math.ceil((MIN_NAME + GAP) / band.step));
+        const kept = all.filter((i) => i % every === 0);
+        spots = spotsOf(kept.map((i) => at[i]), kept.map((i) => fitText(names[i], every * band.step - GAP)), width);
+        if (!fits(spots)) spots = thin(at, (k) => k.map((i) => fitText(names[i], MIN_NAME)), width);
+      } else {
         // Crowded names turn by 45 degrees; when even those touch, every k-th stays.
-        const slope = Math.SQRT1_2;
-        const reach = Math.min(112, height * 0.35) / slope;
-        const cut = texts.map((t) => fitText(t, reach));
+        const cut = names.map((t) => fitText(t, reach));
         x = Math.min(width * 0.35, Math.max(x, textWidth(cut[0]) * slope - band.step / 2 + GAP));
         band = bandScale(all.length, [x, right], bar ? 0.25 : 0);
         const every = Math.max(1, Math.ceil((FONT_PX + 4) / slope / band.step));
@@ -386,7 +441,7 @@ function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout
           const cx = band.center(i) + 3;
           return { x: cx, y: 0, text: fitText(cut[i], (cx - 4) / slope), anchor: "end", rotate: -45 };
         });
-        bottom = bottomPad + GAP + Math.max(...slanted.map((l) => textWidth(l.text))) * slope + 4;
+        bottom = bottomPad + GAP * 2 + Math.max(...slanted.map((l) => textWidth(l.text))) * slope;
       }
       center = (r) => band.center(bandOf[r]);
     } else {
@@ -430,9 +485,12 @@ function layoutPlot(spec: ChartSpec, width: number, height: number): ChartLayout
     vScale = linearScale(nice.domain, [base, plot.y]);
     nice.ticks.forEach((t, i) => {
       out.grid.push({ x1: plot.x, x2: right, y1: vScale(t), y2: vScale(t) });
-      out.labels.push({ x: plot.x - GAP, y: vScale(t) + FONT_PX * 0.35, text: fitText(valueTexts[i], labelW), anchor: "end" });
+      if (onLine && i === last) {
+        const from = plot.x - GAP - textWidth(bare[i]);
+        out.labels.push({ x: from, y: plot.y - 4, text: fitText(texts[i], width - from - GAP), anchor: "start" });
+      } else out.labels.push({ x: plot.x - GAP, y: vScale(t) + FONT_PX * 0.35, text: fitText(texts[i], labelW), anchor: "end" });
     });
-    for (const s of spots) out.labels.push({ x: s.at, y: base + ROW - 2, text: s.text, anchor: "middle" });
+    for (const s of spots) out.labels.push({ x: s.at, y: base + X_BASE, text: s.text, anchor: "middle" });
     for (const l of slanted) out.labels.push({ ...l, y: base + GAP + 4 });
   }
 
@@ -551,37 +609,123 @@ export function pieSlices(spec: ChartSpec): Slice[] {
   return [...all.filter((s) => kept.has(s)), { name: "Other", value: rest.reduce((sum, s) => tame(sum + s.value), 0), other: true }];
 }
 
-function layoutPie(spec: ChartSpec, width: number, height: number): ChartLayout {
+/** Height of a line of pie labels at the sides. */
+const PIE_LINE = FONT_PX + 4;
+/** From the circle to a label: the leader and a gap. */
+const PIE_REACH = GAP * 2;
+/** With the labels below it, a pie asks for this share of the width. */
+const PIE_SHARE = 0.7;
+
+type PieKey = { text: string; x: number; row: number };
+type PiePlan = {
+  slices: Slice[];
+  shares: number[];
+  /** Ends of the slices in radians, clockwise from 12 o'clock. */
+  ends: number[];
+  /** Labels at the sides: their texts, the room left and right of the circle, and the largest radius between. */
+  side: { texts: string[]; left: number; right: number; r: number; most: number } | null;
+  /** Labels as a legend under the pie. */
+  below: PieKey[];
+  rows: number;
+};
+
+const onRight = (mid: number) => mid <= Math.PI;
+
+/** What a pie looks like at a width, whatever the height; null without a slice. */
+function planPie(spec: ChartSpec, width: number): PiePlan | null {
   const slices = pieSlices(spec);
-  const rows: Row[] = slices.map((s, at) => ({ x: s.name, at, values: [s.value] }));
-  const out = blank(spec, width, height, rows, "category", [seriesName(spec, 0)]);
   const biggest = Math.max(0, ...slices.map((s) => s.value));
-  if (biggest === 0) return out;
-  out.empty = false;
+  if (biggest === 0) return null;
   // Against the biggest slice first, so that the sum cannot overflow.
   const total = slices.reduce((sum, s) => sum + s.value / biggest, 0);
   const shares = slices.map((s) => s.value / biggest / total);
-
-  // Labels stand left and right of the pie, next to their slices.
-  const cap = width * 0.3;
-  const texts = slices.map((s, i) => {
+  let angle = 0;
+  const ends = shares.map((share, i) => (angle = i === shares.length - 1 ? Math.PI * 2 : angle + share * Math.PI * 2));
+  const label = (i: number, room: number) => {
     const pct = ` ${formatPercent(shares[i])}`;
-    return fitText(s.name, cap - textWidth(pct)) + pct;
-  });
-  const side = Math.max(...texts.map((t) => textWidth(t))) + GAP * 3;
-  const r = Math.max(16, Math.min(height / 2 - GAP * 2, width / 2 - side));
-  const cx = width / 2;
-  const cy = height / 2;
+    return fitText(slices[i].name, room - textWidth(pct)) + pct;
+  };
+
+  const texts = slices.map((_, i) => label(i, width * 0.3));
+  const at = (right: boolean) => texts.filter((_, i) => onRight(((ends[i - 1] ?? 0) + ends[i]) / 2) === right);
+  const room = (list: string[]) => (list.length ? PIE_REACH + KEY_W + Math.max(...list.map((t) => textWidth(t))) + GAP : GAP * 2);
+  const left = room(at(false));
+  const right = room(at(true));
+  const r = (width - left - right) / 2;
+  if (r * 2 >= width / 2) {
+    return { slices, shares, ends, side: { texts, left, right, r, most: Math.max(at(true).length, at(false).length) }, below: [], rows: 0 };
+  }
+
+  // The side labels would take half the width: a legend, in two columns at least when it gets long.
+  const inner = width - GAP * 2;
+  let below: PieKey[] = [];
+  let rows = Infinity;
+  for (const most of [inner, (inner - GAP * 2) / 2]) {
+    const items: PieKey[] = [];
+    let x = GAP;
+    let row = 0;
+    slices.forEach((_, i) => {
+      const text = label(i, most - KEY_W);
+      const w = KEY_W + textWidth(text);
+      if (x > GAP && x + w > width - GAP + 0.01) {
+        x = GAP;
+        row++;
+      }
+      items.push({ text, x, row });
+      x += w + GAP * 2;
+    });
+    if (row + 1 < rows) [below, rows] = [items, row + 1];
+    if (rows <= 4) break;
+  }
+  return { slices, shares, ends, side: null, below, rows };
+}
+
+/** The height a pie and its labels need at a width, in px; 0 without a slice. */
+export function pieHeight(spec: ChartSpec, width: number): number {
+  const w = Math.max(MIN_W, width || 0);
+  const plan = planPie(spec, w);
+  if (!plan) return 0;
+  const { side, rows } = plan;
+  return Math.ceil(side ? Math.max(side.r * 2 + GAP * 4, side.most * PIE_LINE + GAP * 2) : w * PIE_SHARE + GAP * 3 + rows * ROW);
+}
+
+function layoutPie(spec: ChartSpec, width: number, height: number): ChartLayout {
+  const plan = planPie(spec, width);
+  const slices = plan?.slices ?? [];
+  const rows: Row[] = slices.map((s, at) => ({ x: s.name, at, values: [s.value] }));
+  const out = blank(spec, width, height, rows, "category", [seriesName(spec, 0)]);
+  if (!plan) return out;
+  out.empty = false;
+  const { side, shares, ends } = plan;
+
+  let r: number;
+  let cx = width / 2;
+  let cy = height / 2;
+  if (side) {
+    r = Math.max(16, Math.min(height / 2 - GAP * 2, side.r));
+    // In the middle as long as the labels have their room.
+    cx = Math.max(side.left + r, Math.min(width - side.right - r, cx));
+  } else {
+    // A drawing too low for the whole legend keeps the rows that leave room for a pie.
+    const shown = Math.max(0, Math.min(plan.rows, Math.floor((height - GAP * 3 - 32) / ROW)));
+    r = Math.max(16, Math.min(width / 2 - GAP, (height - GAP * 3 - shown * ROW) / 2));
+    const top = Math.max(GAP, (height - r * 2 - GAP - shown * ROW) / 2);
+    cy = top + r;
+    plan.below.forEach((k, i) => {
+      if (k.row >= shown) return;
+      const y = cy + r + GAP + (k.row + 0.5) * ROW;
+      out.keys.push({ x: k.x, y, style: slices[i].other ? OTHER_STYLE : seriesStyle(i) });
+      out.labels.push({ x: k.x + KEY_W, y: y + FONT_PX * 0.35, text: k.text, anchor: "start" });
+    });
+  }
   out.pie = { cx, cy, r };
   out.plot = { x: cx - r, y: cy - r, w: r * 2, h: r * 2 };
 
   const at = (angle: number, radius: number): [number, number] => [cx + Math.sin(angle) * radius, cy - Math.cos(angle) * radius];
   const text = ([x, y]: [number, number]) => `${n1(x)} ${n1(y)}`;
-  let angle = 0;
   const spots = slices.map((s, i) => {
-    const from = angle;
-    const to = i === slices.length - 1 ? Math.PI * 2 : from + shares[i] * Math.PI * 2;
-    angle = to;
+    const from = ends[i - 1] ?? 0;
+    const to = ends[i];
     const mid = (from + to) / 2;
     const arc = (end: number, large: number) => `A${n1(r)} ${n1(r)} 0 ${large} 1 ${text(at(end, r))}`;
     const d =
@@ -591,12 +735,13 @@ function layoutPie(spec: ChartSpec, width: number, height: number): ChartLayout 
     out.slices.push({ index: i, name: s.name, value: s.value, share: shares[i], style: s.other ? OTHER_STYLE : seriesStyle(i), d, from, to, leader: "" });
     const [hx, hy] = at(mid, r * 0.6);
     out.hits.push({ series: 0, row: i, value: s.value, x: hx, y: hy });
-    return { i, mid, right: mid <= Math.PI, y: at(mid, r + GAP)[1] };
+    return { i, mid, right: onRight(mid), y: at(mid, r + GAP)[1] };
   });
+  if (!side) return out;
 
   for (const right of [true, false]) {
     const list = spots.filter((s) => s.right === right).sort((a, b) => a.y - b.y);
-    const line = Math.min(FONT_PX + 4, (height - GAP) / Math.max(1, list.length));
+    const line = Math.min(PIE_LINE, (height - GAP) / Math.max(1, list.length));
     // Push touching labels down, then back up from the bottom edge.
     let limit = GAP;
     for (const s of list) limit = (s.y = Math.max(s.y, limit)) + line;
@@ -604,12 +749,25 @@ function layoutPie(spec: ChartSpec, width: number, height: number): ChartLayout 
     for (const s of [...list].reverse()) limit = (s.y = Math.min(s.y, limit)) - line;
     const dir = right ? 1 : -1;
     for (const s of list) {
-      const lx = cx + dir * (r + GAP * 2);
-      out.slices[s.i].leader = `M${text(at(s.mid, r + 2))}L${text([lx - dir * 4, s.y])}`;
-      out.labels.push({ x: lx, y: s.y + FONT_PX * 0.35, text: texts[s.i], anchor: right ? "start" : "end" });
+      const lx = cx + dir * (r + PIE_REACH);
+      out.slices[s.i].leader = leaderOf({ cx, cy, r: r + 3 }, s.mid, lx - dir * 4, s.y);
+      out.keys.push({ x: right ? lx : lx - KEY_PX, y: s.y, style: out.slices[s.i].style });
+      out.labels.push({ x: lx + dir * KEY_W, y: s.y + FONT_PX * 0.35, text: side.texts[s.i], anchor: right ? "start" : "end" });
     }
   }
   return out;
+}
+
+/** From a slice's edge to its label: straight, or first along the circle when the straight line would cross other slices. */
+function leaderOf({ cx, cy, r }: { cx: number; cy: number; r: number }, mid: number, x: number, y: number): string {
+  const at = (angle: number) => `${n1(cx + Math.sin(angle) * r)} ${n1(cy - Math.cos(angle) * r)}`;
+  const to = (Math.atan2(x - cx, cy - y) + Math.PI * 2) % (Math.PI * 2);
+  // The part of the circle the label "sees" ends where its tangents touch.
+  const sight = Math.acos(Math.min(1, r / Math.hypot(x - cx, y - cy)));
+  const turn = ((to - mid + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  const rest = Math.abs(turn) - sight;
+  const along = rest > 0.01 ? `A${n1(r)} ${n1(r)} 0 0 ${turn > 0 ? 1 : 0} ${at(mid + Math.sign(turn) * rest)}` : "";
+  return `M${at(mid)}${along}L${n1(x)} ${n1(y)}`;
 }
 
 // ---- hover ----
@@ -664,4 +822,139 @@ export function readoutOf(layout: ChartLayout, hit: Hit): Readout {
     out.push({ series, name: names[series], value: formatValue(v, unit), style: seriesStyle(series), active: series === hit.series });
   });
   return { title, rows: out };
+}
+
+// ---- where the readout stands ----
+
+/** Widest readout, in px and as a share of the drawing. */
+const TIP_W = 220;
+const TIP_SHARE = 0.6;
+/** Lines of a long title. */
+export const TIP_TITLE_LINES = 3;
+/** From the readout to what it describes, and to the edge of the drawing. */
+const TIP_GAP = 12;
+const TIP_EDGE = 4;
+
+/** Lines a text takes when it wraps between words, and inside one that is too long. */
+function linesOf(text: string, width: number): number {
+  let lines = 1;
+  let used = 0;
+  for (const word of text.split(/\s+/)) {
+    let w = textWidth(word);
+    const gap = used ? textWidth(" ") : 0;
+    if (used + gap + w <= width) {
+      used += gap + w;
+      continue;
+    }
+    if (used) lines++;
+    for (; w > width; w -= width) lines++;
+    used = w;
+  }
+  return lines;
+}
+
+/** The readout's size, estimated like every text here; the view gives it this width. */
+export function readoutSize(r: Readout, width: number): { w: number; h: number } {
+  // Around the text: 8 px and a border at the sides, 6 px and a border above and below.
+  const pad = 18;
+  // The colour key, two gaps and the figures, which are of equal width and so a little wider.
+  const rows = r.rows.map((row) => 24 + textWidth(row.name) + textWidth(row.value, FONT_PX + 1));
+  const w = Math.ceil(Math.min(TIP_W, width * TIP_SHARE, pad + 2 + Math.max(textWidth(r.title), ...rows)));
+  const lines = Math.min(TIP_TITLE_LINES, linesOf(r.title, w - pad));
+  return { w, h: 14 + (lines + r.rows.length) * 16 };
+}
+
+const overlap = (a: Rect, b: Rect) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+const around = (x: number, y: number, by: number): Rect => ({ x: x - by, y: y - by, w: by * 2, h: by * 2 });
+/** True when a rectangle stays off a circle. */
+const clearOf = (b: Rect, c: { cx: number; cy: number; r: number }) => Math.hypot(Math.max(b.x - c.cx, 0, c.cx - b.x - b.w), Math.max(b.y - c.cy, 0, c.cy - b.y - b.h)) >= c.r;
+
+/** How much a rectangle hides: bar area, or points and the length of line, and the labels around the plot. */
+function hidden(layout: ChartLayout, b: Rect): number {
+  const outside = b.w * b.h - overlap(b, layout.plot);
+  if (layout.type === "bar") return layout.bars.reduce((sum, r) => sum + overlap(r, b), outside);
+  let sum = outside / ROW;
+  const within = (y: number) => y >= b.y && y <= b.y + b.h;
+  layout.hits.forEach((p, i) => {
+    if (p.x >= b.x && p.x <= b.x + b.w && within(p.y)) sum += 8;
+    const q = layout.hits[i + 1];
+    if (layout.type === "scatter" || !q || q.series !== p.series) return;
+    const from = Math.max(p.x, b.x);
+    const to = Math.min(q.x, b.x + b.w);
+    if (to <= from) return;
+    const y = (x: number) => p.y + ((q.y - p.y) * (x - p.x)) / (q.x - p.x);
+    for (const t of [0.1, 0.5, 0.9]) if (within(y(from + (to - from) * t))) sum += (to - from) / 3;
+  });
+  return sum;
+}
+
+/**
+ * Top left corner of the readout for a hit and a pointer position. It stands
+ * beside the hovered point or bars, on the side with more room, at the height
+ * where it hides the least data; above or below them when neither side is wide
+ * enough. For a pie: in a corner off the circle, else in the one farthest from
+ * the pointer. Always inside the drawing, as far as it fits.
+ */
+export function placeReadout(layout: ChartLayout, hit: Hit, pointer: { x: number; y: number }, size: { w: number; h: number }): { x: number; y: number } {
+  const { w, h } = size;
+  const box = (x: number, y: number): Rect => ({
+    x: Math.max(TIP_EDGE, Math.min(layout.width - TIP_EDGE - w, x)),
+    y: Math.max(TIP_EDGE, Math.min(layout.height - TIP_EDGE - h, y)),
+    w,
+    h,
+  });
+  /** The candidate with the smallest costs, the first cost that differs deciding. */
+  const pick = (list: { box: Rect; costs: number[] }[]) => {
+    const best = list.reduce((a, b) => {
+      const k = a.costs.findIndex((c, i) => Math.abs(c - b.costs[i]) > 0.5);
+      return k >= 0 && b.costs[k] < a.costs[k] ? b : a;
+    });
+    return { x: best.box.x, y: best.box.y };
+  };
+
+  if (layout.pie) {
+    const pie = layout.pie;
+    const corners = [box(0, 0), box(layout.width, 0), box(0, layout.height), box(layout.width, layout.height)];
+    const far = (b: Rect) => -Math.hypot(b.x + w / 2 - pointer.x, b.y + h / 2 - pointer.y);
+    const clear = corners.filter((b) => clearOf(b, pie));
+    const taken = (b: Rect) =>
+      layout.labels.reduce((sum, l) => {
+        const lw = textWidth(l.text);
+        return sum + overlap(b, { x: l.anchor === "end" ? l.x - lw : l.x, y: l.y - FONT_PX, w: lw, h: FONT_PX + 3 });
+      }, 0);
+    return pick(clear.length ? clear.map((b) => ({ box: b, costs: [taken(b), far(b)] })) : corners.map((b) => ({ box: b, costs: [far(b)] })));
+  }
+
+  // The hovered mark, and with it the other bars it is read out with.
+  const bars = layout.bars.filter((b) => b.row === hit.row);
+  const mark: Rect = bars.find((b) => b.series === hit.series) ?? around(hit.x, hit.y, 6);
+  const all = bars.length ? bars : [mark];
+  const x0 = Math.min(pointer.x, ...all.map((b) => b.x));
+  const x1 = Math.max(pointer.x, ...all.map((b) => b.x + b.w));
+  const y0 = Math.min(pointer.y, ...all.map((b) => b.y));
+  const y1 = Math.max(pointer.y, ...all.map((b) => b.y + b.h));
+  const costs = (b: Rect, rank: number) => [
+    overlap(b, mark),
+    all.reduce((sum, r) => sum + overlap(b, r), 0) + overlap(b, around(pointer.x, pointer.y, 2)),
+    rank,
+    hidden(layout, b),
+    Math.abs(b.y + h / 2 - hit.y),
+  ];
+
+  const { plot } = layout;
+  const right = layout.width - x1 >= x0;
+  const list: { box: Rect; costs: number[] }[] = [];
+  for (const y of [hit.y - h / 2, hit.y - TIP_GAP - h, hit.y + TIP_GAP, plot.y, plot.y + plot.h - h]) {
+    for (const r of [right, !right]) {
+      const b = box(r ? x1 + TIP_GAP : x0 - TIP_GAP - w, y);
+      list.push({ box: b, costs: costs(b, r === right ? 0 : 1) });
+    }
+  }
+  for (const y of [y0 - TIP_GAP - h, y1 + TIP_GAP]) {
+    for (const x of [pointer.x - w / 2, 0, layout.width]) {
+      const b = box(x, y);
+      list.push({ box: b, costs: costs(b, 2) });
+    }
+  }
+  return pick(list);
 }

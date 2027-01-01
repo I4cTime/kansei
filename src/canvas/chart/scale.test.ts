@@ -66,6 +66,15 @@ describe("niceTicks", () => {
     expect(niceTicks(3, 97, { fixMin: true }).domain).toEqual([3, 100]);
   });
 
+  it("leaves the least room above the data", () => {
+    expect(niceTicks(1200, 3100).ticks).toEqual([1000, 1500, 2000, 2500, 3000, 3500]);
+    expect(niceTicks(0, 3100, { stretch: 8 })).toMatchObject({ domain: [0, 3500], step: 500 });
+    // No more ticks than usual when they save nothing, or without leave.
+    expect(niceTicks(0, 2750, { stretch: 8 }).ticks).toEqual([0, 1000, 2000, 3000]);
+    expect(niceTicks(0, 3100).ticks).toEqual([0, 1000, 2000, 3000, 4000]);
+    expect(niceTicks(0, 3100, { stretch: 8, fixMax: true }).domain).toEqual([0, 3100]);
+  });
+
   it("prefers whole steps for whole numbers", () => {
     expect(niceTicks(0, 10, { integers: true }).ticks.every(Number.isInteger)).toBe(true);
   });

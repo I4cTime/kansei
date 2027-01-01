@@ -54,9 +54,23 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Canvas chart cards** (2027-01-01). The canvas draws charts: line, area, bar,
+  scatter and pie, in the theme's colours, with a legend from two series on and
+  the values under the pointer. `kansei show sales.json`, or `--kind chart` with
+  `-` for stdin, adds one from a small JSON spec (`type`, `series` of `[x, y]`
+  points, optional `x`, `y`, `stacked` and `horizontal`), and Claude gets a
+  second tool, `chart` (`mcp__kansei_canvas__chart`), allowed by its exact name
+  like `image`. A chart has 1 to 12 series of at most 5000 points each and 2 MiB
+  in all; a pie takes one series and sums the smallest slices as "Other" past 8.
+  A spec that breaks a rule is refused with a message that names the field; the
+  pane checks the stored spec again with the same rules. Copy offers "Copy as
+  image" (a PNG at twice the size, on the card's background), "Copy data as CSV"
+  and "Copy spec as JSON". The series colours run blue, yellow, red, cyan, green,
+  magenta, an order chosen to keep the first ones apart for colour-blind readers.
+  New command `canvas_copy_png`.
 - **Canvas tools for Claude** (2027-01-01). Claude can now show cards itself.
   Each Claude tab gets a `kansei_canvas` MCP server (`kansei canvas-mcp`)
-  through `--mcp-config`, with one tool so far, `image`
+  through `--mcp-config`, with a first tool, `image`
   (`mcp__kansei_canvas__image`); the settings file the tab starts with allows
   exactly that tool, so showing a card does not ask for permission. The tool
   reads only inside the tab's folder or the temp folder. Images Claude opens
@@ -79,7 +93,7 @@ releases yet; everything so far is on `main` as 0.1.x.
   `kansei show [--kind <kind>] [--title <text>] <path | ->`; the tab's pty gets
   `KANSEI_CANVAS`, which names its canvas. This first stage shows images (PNG,
   JPEG, GIF, WebP, AVIF, SVG, recognised by their bytes; up to 32 MiB and 64
-  megapixels each). Charts, documents, pages, audio and video, and the pop-out
+  megapixels each). Documents, pages, audio and video, and the pop-out
   window follow in later builds. The pane opens by
   itself when a card arrives in the active tab, or on switching to a tab with
   new cards, without taking the keyboard from the terminal; with the setting

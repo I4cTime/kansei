@@ -3,22 +3,23 @@
 // animates and nothing waits for a frame.
 import { memo, useId, useMemo, useState, type PointerEvent, type Ref } from "react";
 import { EXPORT_SKIP } from "./export";
-import { FONT_PX, layoutChart, nearestPoint, readoutOf, seriesStyle, type ChartLayout, type Hit } from "./layout";
+import { FONT_PX, KEY_PX, layoutChart, nearestPoint, placeReadout, readoutOf, readoutSize, seriesStyle, TIP_TITLE_LINES, type ChartLayout, type Hit } from "./layout";
 import type { ChartSpec } from "./spec";
 
-const TIP_W = 220;
+type Point = { x: number; y: number };
 
 export function ChartView({ spec, width, height, svgRef }: { spec: ChartSpec; width: number; height: number; /** The SVG, for svgToPngBase64. */ svgRef?: Ref<SVGSVGElement> }) {
   const layout = useMemo(() => layoutChart(spec, width, height), [spec, width, height]);
   // The layout is kept with the hit: after a resize or a new spec the old point is stale.
-  const [hover, setHover] = useState<{ layout: ChartLayout; hit: Hit } | null>(null);
-  const hit = hover && hover.layout === layout ? hover.hit : null;
+  const [hover, setHover] = useState<{ layout: ChartLayout; hit: Hit; at: Point } | null>(null);
+  const live = hover && hover.layout === layout ? hover : null;
 
   const onMove = (e: PointerEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     if (!box.width || !box.height) return;
-    const next = nearestPoint(layout, ((e.clientX - box.left) * layout.width) / box.width, ((e.clientY - box.top) * layout.height) / box.height);
-    if (next !== hit) setHover(next && { layout, hit: next });
+    const at = { x: ((e.clientX - box.left) * layout.width) / box.width, y: ((e.clientY - box.top) * layout.height) / box.height };
+    const hit = nearestPoint(layout, at.x, at.y);
+    setHover(hit && { layout, hit, at });
   };
 
   const count = spec.series.length;
@@ -43,9 +44,9 @@ export function ChartView({ spec, width, height, svgRef }: { spec: ChartSpec; wi
         {/* Catches the pointer between the marks. */}
         <rect width={layout.width} height={layout.height} fill="transparent" />
         <Drawing layout={layout} />
-        {hit && <Marker layout={layout} hit={hit} />}
+        {live && <Marker layout={layout} hit={live.hit} />}
       </svg>
-      {hit && <Tip layout={layout} hit={hit} />}
+      {live && <Tip layout={layout} hit={live.hit} at={live.at} />}
     </div>
   );
 }
@@ -111,8 +112,11 @@ const Drawing = memo(function Drawing({ layout }: { layout: ChartLayout }) {
       {layout.slices.map((s) => (
         <g key={s.index}>
           <path d={s.d} fill={s.style.color} fillOpacity={s.style.second ? 0.5 : 1} stroke="var(--bg-raised)" strokeWidth={layout.slices.length > 1 ? 1.5 : 0} strokeLinejoin="round" />
-          <path d={s.leader} fill="none" stroke="var(--border)" strokeWidth={1} />
+          {s.leader && <path d={s.leader} fill="none" stroke="var(--fg-muted)" strokeOpacity={0.6} strokeWidth={1} />}
         </g>
+      ))}
+      {layout.keys.map((k, i) => (
+        <rect key={i} x={k.x} y={k.y - KEY_PX / 2} width={KEY_PX} height={KEY_PX} rx={2} fill={k.style.color} fillOpacity={k.style.second ? 0.5 : 1} />
       ))}
       <g fill="var(--fg-muted)">
         {layout.labels.map((l, i) => (
@@ -158,26 +162,21 @@ function Marker({ layout, hit }: { layout: ChartLayout; hit: Hit }) {
   );
 }
 
-/** The readout, on the side of the point with more room (no measuring). */
-function Tip({ layout, hit }: { layout: ChartLayout; hit: Hit }) {
+/** The readout, where placeReadout puts it (no measuring). */
+function Tip({ layout, hit, at }: { layout: ChartLayout; hit: Hit; at: Point }) {
   const r = readoutOf(layout, hit);
-  const left = hit.x > layout.width / 2;
-  // Many rows would run over the edge next to the point: hang them from the top.
-  const tall = r.rows.length > 4;
-  const up = !tall && hit.y > layout.height / 2;
+  const size = readoutSize(r, layout.width);
+  const { x, y } = placeReadout(layout, hit, at, size);
   return (
     <div
       data-chart-readout=""
       role="tooltip"
       className="pointer-events-none absolute z-10 rounded-ui border border-border bg-bg-raised px-2 py-1.5 text-[11px] leading-4 shadow-lg shadow-black/30"
-      style={{
-        maxWidth: Math.min(TIP_W, layout.width * 0.6),
-        width: "max-content",
-        ...(left ? { right: layout.width - hit.x + 12 } : { left: hit.x + 12 }),
-        ...(tall ? { top: 4 } : up ? { bottom: layout.height - hit.y + 4 } : { top: hit.y + 4 }),
-      }}
+      style={{ left: x, top: y, width: size.w }}
     >
-      <div className="truncate font-medium text-fg">{r.title}</div>
+      <div className="overflow-hidden break-words font-medium text-fg" style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: TIP_TITLE_LINES }}>
+        {r.title}
+      </div>
       {r.rows.map((row) => (
         <div key={row.series} className={`flex items-center gap-2 ${row.active ? "text-fg" : "text-fg-muted"}`}>
           <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: row.style.color, opacity: row.style.second ? 0.5 : 1 }} />

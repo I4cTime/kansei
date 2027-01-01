@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitText, layoutChart, MAX_SLICES, nearestPoint, pieSlices, readoutOf, segmentsOf, seriesStyle, textWidth, type ChartLayout } from "./layout";
+import { fitText, layoutChart, MAX_SLICES, nearestPoint, pieHeight, pieSlices, placeReadout, readoutOf, readoutSize, segmentsOf, seriesStyle, textWidth, type ChartLayout, type Label, type Rect } from "./layout";
 import { alignRows, type ChartPoint, type ChartSpec } from "./spec";
 
 const W = 480;
@@ -183,7 +183,7 @@ describe("pie", () => {
     expect(pieSlices(chart("pie", [range(8, (i) => `p${i}`, () => 1)])).some((x) => x.other)).toBe(false);
   });
   it("shares add up to the full circle, labels do not touch", () => {
-    const l = layoutChart(chart("pie", [range(20, (i) => `slice ${i}`, (i) => (i === 0 ? 1000 : 1))]), 320, 200);
+    const l = layoutChart(chart("pie", [range(20, (i) => `slice ${i}`, (i) => (i === 0 ? 1000 : 1))]), 480, 200);
     expect(l.slices.reduce((sum, s) => sum + s.share, 0)).toBeCloseTo(1);
     expect(l.slices[l.slices.length - 1].to).toBeCloseTo(Math.PI * 2);
     for (const side of ["start", "end"]) {
@@ -223,5 +223,201 @@ describe("nearestPoint", () => {
     const r = readoutOf(l, l.hits[1]);
     expect(r.title).toBe("Jan 5, 2026");
     expect(r.rows.map((x) => [x.name, x.value, x.active])).toEqual([["s0", "1,200 ms", false], ["s1", "3 ms", true]]);
+  });
+});
+
+// ---- polish ----
+
+const MONTHS = ["2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"];
+const users = chart("line", [[1200, 1850, 1700, 2400, 3100].map((v, i) => [MONTHS[i], v]), [400, 380, 520, null, 700].map((v, i) => [MONTHS[i], v])], {
+  x: { label: "Month" },
+  y: { label: "Active users", unit: " users" },
+});
+const downloads = chart("bar", [[["MineUI", 420], ["Cryo", 180], ["ProtonShift", 950], ["q-ring", 1300]], [["MineUI", 1100], ["Cryo", 640], ["ProtonShift", 2100], ["q-ring", 2750]]], { x: { label: "Product" }, y: { label: "Downloads" } });
+const systems = chart("pie", [[["Linux", 52], ["Windows", 27], ["macOS", 12], ["Android", 6], ["Other", 3]]]);
+const longNames = (n: number): ChartPoint[] => range(n, (i) => `${String.fromCharCode(65 + i)} rather long product name`, (i) => i + 1);
+
+/** The corners of a label's box, generous above and below the baseline. */
+function corners(t: Label): [number, number][] {
+  const w = textWidth(t.text);
+  const x0 = t.anchor === "end" ? -w : t.anchor === "middle" ? -w / 2 : 0;
+  const a = ((t.rotate ?? 0) * Math.PI) / 180;
+  return [[x0, -9], [x0 + w, -9], [x0 + w, 3], [x0, 3]].map(([x, y]) => [t.x + x * Math.cos(a) - y * Math.sin(a), t.y + x * Math.sin(a) + y * Math.cos(a)]);
+}
+/** Separating axis test for two label boxes. */
+function touch(a: Label, b: Label): boolean {
+  const [p, q] = [corners(a), corners(b)];
+  return ![a, b].some((t) =>
+    [0, 90].some((turn) => {
+      const r = (((t.rotate ?? 0) + turn) * Math.PI) / 180;
+      const on = (pts: [number, number][]) => pts.map(([x, y]) => x * Math.cos(r) + y * Math.sin(r));
+      const [u, v] = [on(p), on(q)];
+      return Math.max(...u) <= Math.min(...v) || Math.max(...v) <= Math.min(...u);
+    }),
+  );
+}
+const meets = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+describe("value axis", () => {
+  it("names the unit on the highest tick only", () => {
+    expect(labels(layoutChart(users, 431, 269)).filter((t) => /users$/.test(t))).toEqual(["3.5K users", "Active users"]);
+    const l = layoutChart(chart("bar", [range(4, (i) => `n${i}`, (i) => i * 30)], { horizontal: true, y: { unit: "ms" } }), W, H);
+    const row = bottom(l).map((t) => t.text);
+    expect(row.filter((t) => t.endsWith(" ms"))).toEqual([row[row.length - 1]]);
+  });
+  it("does not widen the column for a long unit", () => {
+    const bare = layoutChart({ ...users, y: { label: "Active users" } }, 431, 269);
+    const l = layoutChart(users, 431, 269);
+    expect(l.plot.x).toBe(bare.plot.x);
+    const top = l.labels.find((t) => t.text === "3.5K users")!;
+    expect(top.y).toBeLessThan(l.plot.y);
+    for (const item of l.legend) expect(top.y - 9).toBeGreaterThanOrEqual(item.y + 4);
+  });
+  it("ends 3,100 at 3.5K, and a given maximum where it is given", () => {
+    const ticks = (l: ChartLayout) => l.grid.filter((g) => g.y1 === g.y2).length;
+    const l = layoutChart(users, 431, 269);
+    expect(ticks(l)).toBe(8);
+    expect(labels(layoutChart({ ...users, y: { max: 5000 } }, 431, 269))).toContain("5K");
+    // A low plot keeps to the usual number.
+    expect(ticks(layoutChart(users, 275, 180))).toBeLessThanOrEqual(6);
+  });
+  it("never meets the labels under the plot", () => {
+    const specs = [
+      users,
+      downloads,
+      chart("bar", [longNames(12)], { y: { unit: "requests per second" } }),
+      chart("scatter", [range(20, (i) => i * 1e6, (i) => i - 5)], { y: { unit: "ms" } }),
+      chart("bar", [longNames(6)], { horizontal: true, y: { unit: "ms" } }),
+    ];
+    for (const spec of specs) {
+      for (const [w, h] of [[200, 180], [275, 180], [431, 269], [900, 440]]) {
+        const l = layoutChart(spec, w, h);
+        const under = l.labels.filter((t) => t.y > l.plot.y + l.plot.h + 6);
+        const left = l.labels.filter((t) => !under.includes(t) && t.rotate !== -90);
+        expect(under.length).toBeGreaterThan(0);
+        for (const a of left) for (const b of under) expect(touch(a, b), `${spec.type} ${w}: ${a.text} / ${b.text}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe("category names", () => {
+  it("stay level when they fit shortened", () => {
+    const l = layoutChart(downloads, 275, 180);
+    expect(l.labels.some((t) => t.rotate === -45)).toBe(false);
+    expect(bottom(l).map((t) => t.text)).toEqual(expect.arrayContaining(["MineUI", "Cryo", "q-ring"]));
+    expect(labels(l).some((t) => /^Prot.*\.\.\.$/.test(t))).toBe(true);
+    const hit = l.hits.find((p) => p.row === 2)!;
+    expect(readoutOf(l, hit).title).toBe("ProtonShift");
+  });
+  it("are not shortened until two read the same", () => {
+    const l = layoutChart(chart("bar", [range(4, (i) => `Category number ${i}`, () => 1)]), 275, 180);
+    expect(l.labels.filter((t) => t.rotate === -45).length).toBeGreaterThan(0);
+  });
+  it("take at most 30 % of the height", () => {
+    for (const n of [5, 12, 40]) {
+      for (const [w, h] of [[275, 180], [431, 269], [560, 420], [300, 100]]) {
+        const l = layoutChart(chart("bar", [longNames(n)]), w, h);
+        const base = l.plot.y + l.plot.h;
+        const low = Math.max(...l.labels.filter((t) => t.y > base + 6).flatMap(corners).map(([, y]) => y));
+        expect(low - base).toBeLessThanOrEqual(h * 0.3 + 0.01);
+        expect(h - base - 8).toBeLessThanOrEqual(h * 0.3 + 0.01);
+      }
+    }
+  });
+});
+
+describe("pie labels", () => {
+  it("leave no empty bands at the height the pie asks for", () => {
+    for (const w of [275, 431, 560]) {
+      const h = pieHeight(systems, w);
+      const l = layoutChart(systems, w, h);
+      const top = Math.min(l.pie!.cy - l.pie!.r, ...l.labels.map((t) => t.y - 9));
+      const low = Math.max(l.pie!.cy + l.pie!.r, ...l.labels.map((t) => t.y + 3));
+      expect(top).toBeLessThanOrEqual(16);
+      expect(h - low).toBeLessThanOrEqual(17);
+      expect(l.pie!.r * 2).toBeGreaterThanOrEqual(w / 2);
+    }
+    expect(pieHeight(chart("pie", [[["a", 0]]]), 400)).toBe(0);
+  });
+  it("go under the pie when they would take half the width", () => {
+    const l = layoutChart(systems, 275, pieHeight(systems, 275));
+    expect(l.labels.map((t) => t.text)).toEqual(["Linux 52%", "Windows 27%", "macOS 12%", "Android 6%", "Other 3%"]);
+    for (const t of l.labels) expect(t.y - 9).toBeGreaterThan(l.pie!.cy + l.pie!.r);
+    expect(l.slices.every((s) => s.leader === "")).toBe(true);
+    expect(layoutChart(systems, 431, 300).slices.every((s) => s.leader !== "")).toBe(true);
+  });
+  it("carry their slice's colour and stay inside the drawing", () => {
+    for (const spec of [systems, chart("pie", [longNames(12)])]) {
+      for (const w of [200, 275, 431, 900]) {
+        const l = layoutChart(spec, w, Math.min(440, Math.max(180, pieHeight(spec, w))));
+        expect(l.keys.map((k) => k.style.color).sort()).toEqual(l.slices.map((s) => s.style.color).sort());
+        l.labels.forEach((t, i) => {
+          expect(Math.abs(t.y - l.keys[i].y)).toBeLessThan(5);
+          for (const [x, y] of corners(t)) {
+            expect(x).toBeGreaterThanOrEqual(0);
+            expect(x).toBeLessThanOrEqual(w);
+            expect(y).toBeLessThanOrEqual(l.height);
+          }
+        });
+      }
+    }
+  });
+  it("have leaders that do not cross the pie", () => {
+    const l = layoutChart(chart("pie", [[["Big", 80], ...range(7, (i) => `s${i}`, () => 1)]]), 431, 300);
+    const { cx, cy, r } = l.pie!;
+    for (const s of l.slices) {
+      const [x0, y0, x1, y1] = s.leader.match(/([\d.-]+) ([\d.-]+)L([\d.-]+) ([\d.-]+)$/)!.slice(1).map(Number);
+      for (let t = 0; t <= 1; t += 0.05) expect(Math.hypot(x0 + (x1 - x0) * t - cx, y0 + (y1 - y0) * t - cy)).toBeGreaterThan(r);
+    }
+  });
+});
+
+describe("placeReadout", () => {
+  const place = (l: ChartLayout, i: number, at = { x: l.hits[i].x, y: l.hits[i].y }): Rect => {
+    const size = readoutSize(readoutOf(l, l.hits[i]), l.width);
+    return { ...placeReadout(l, l.hits[i], at, size), ...size };
+  };
+  const specs = { users, downloads, sideways: { ...downloads, horizontal: true }, piled: { ...downloads, stacked: true }, scatter: chart("scatter", [range(30, (i) => i, (i) => (i * 7) % 30)]) };
+  for (const [name, spec] of Object.entries(specs)) {
+    it(`stays inside and off the hovered mark: ${name}`, () => {
+      for (const [w, h] of [[275, 180], [431, 269], [1000, 440]]) {
+        const l = layoutChart(spec, w, h);
+        l.hits.forEach((hit, i) => {
+          const b = place(l, i);
+          expect(b.x).toBeGreaterThanOrEqual(0);
+          expect(b.y).toBeGreaterThanOrEqual(0);
+          expect(b.x + b.w).toBeLessThanOrEqual(w);
+          expect(b.y + b.h).toBeLessThanOrEqual(h);
+          const mark = l.bars.find((m) => m.series === hit.series && m.row === hit.row) ?? { x: hit.x - 5, y: hit.y - 5, w: 10, h: 10 };
+          expect(meets(b, mark), `${w}: ${i}`).toBe(false);
+        });
+      }
+    });
+  }
+  it("takes the side with more room and leaves the group's other bars free", () => {
+    const l = layoutChart(downloads, 431, 269);
+    l.hits.forEach((hit, i) => {
+      const b = place(l, i);
+      if (hit.row === 0) expect(b.x).toBeGreaterThan(hit.x);
+      if (hit.row === 3) expect(b.x + b.w).toBeLessThan(hit.x);
+      for (const m of l.bars.filter((x) => x.row === hit.row)) expect(meets(b, m)).toBe(false);
+    });
+  });
+  it("is off the pie when a corner is free, else far from the pointer", () => {
+    const wide = layoutChart(systems, 560, pieHeight(systems, 560));
+    wide.hits.forEach((_, i) => {
+      const b = place(wide, i);
+      const { cx, cy, r } = wide.pie!;
+      expect(Math.hypot(Math.max(b.x - cx, 0, cx - b.x - b.w), Math.max(b.y - cy, 0, cy - b.y - b.h))).toBeGreaterThanOrEqual(r);
+    });
+    const tight = layoutChart(chart("pie", [[["one", 1]]]), 180, 180);
+    const b = placeReadout(tight, tight.hits[0], { x: 20, y: 20 }, { w: 100, h: 60 });
+    expect(b).toEqual({ x: 76, y: 116 });
+  });
+  it("wraps a long title instead of cutting it", () => {
+    const l = layoutChart(chart("bar", [[["A category with a name that is much too long for one line", 1]]]), 431, 269);
+    const one = layoutChart(chart("bar", [[["A", 1]]]), 431, 269);
+    expect(readoutSize(readoutOf(l, l.hits[0]), 431).h).toBe(readoutSize(readoutOf(one, one.hits[0]), 431).h + 16);
   });
 });

@@ -173,10 +173,18 @@ export function cardUrl(base: string, canvasId: string, cardId: string, name: "a
   return `${base.replace(/\/+$/, "")}/${canvasId}/${cardId}/${name}`;
 }
 
-/** A chart's height in the list for a width: 16:10, a pie closer to square. `type` null = not loaded yet. */
-export function chartListHeight(type: string | null, width: number): number {
+/**
+ * A chart's height in the list for a width: 16:10, a pie what it needs
+ * (`need`, pieHeight), within the limits. `type` null = not loaded yet.
+ */
+export function chartListHeight(type: string | null, width: number, need = 0): number {
   if (width <= 0) return 0;
-  return Math.round(Math.min(CHART_MAX_H, Math.max(CHART_MIN_H, width * (type === "pie" ? 0.8 : 0.625))));
+  return Math.round(Math.min(CHART_MAX_H, Math.max(CHART_MIN_H, type === "pie" ? need : width * 0.625)));
+}
+
+/** A chart's height when expanded: 4:3 at most, a pie what it needs and square at most, never more than the room there is. */
+export function chartExpandedHeight(type: string, width: number, room: number, need = 0): number {
+  return Math.max(0, Math.floor(Math.min(room, type === "pie" ? Math.min(width, need || width) : width * 0.75)));
 }
 
 /**

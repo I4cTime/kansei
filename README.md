@@ -334,39 +334,68 @@ in the tab:
 kansei show shot.png
 kansei show --title "Before the fix" build/before.webp
 some-plotter | kansei show --kind image -     # stdin needs --kind
+kansei show sales.json                        # a chart, see below
 ```
 
 The full form is `kansei show [--kind <kind>] [--title <text>] <path | ->`. It
 prints the card's id, and it works in Kansei's tabs only: the tab's
-`KANSEI_CANVAS` variable names its canvas. This build shows images: PNG, JPEG,
-GIF, WebP, AVIF and SVG, recognised by the file's bytes, not its name (a name
-with another extension needs `--kind image`). An image can have up to 32 MiB
-and 64 megapixels; a tab keeps its newest 200 cards and at most 1 GiB, and the
-oldest go first. An SVG made of plain shapes is drawn at once; one that uses
-heavier features (`use`, filters, patterns, embedded styles and the like) or is
-over 1 MiB shows a "Render it" button first, because a small hostile SVG can
-use a great deal of memory. Charts, documents, HTML pages, audio and video, and a pop-out
-window are coming in later builds.
+`KANSEI_CANVAS` variable names its canvas. This build shows images and charts.
 
-Claude tabs get a `kansei_canvas` MCP server with one tool so far, `image`
-(`mcp__kansei_canvas__image`), so you can ask Claude to show you a screenshot
-or a plot; it does not ask for permission first. The tool shows files inside
-the tab's folder or the temp folder only; for any other file run `kansei show`
-yourself. Images Claude opens with its Read tool appear as cards on their own
-(not SVGs, which Claude reads as text), each one once while its card is there,
-and Kansei keeps a copy of each until you delete the card. Both
-are toggles in Settings, This app, Canvas: "Give Claude the canvas tools"
-(`canvas` in prefs.json, for tabs started after the change) and "Show images
-Claude reads" (`canvasAutoImages`, needs the first one). Nothing in `~/.claude`
-changes: Kansei keeps the files in its data dir (`canvas/mcp.json`,
-`canvas/settings.json`, `canvas/settings-hooks.json`) and passes them to
-`claude` with `--mcp-config` and `--settings`. A tab with its own `--settings`
-gets no permission rule and no automatic images, and gets the tool only when
-its arguments begin with a `--` option, so Claude may ask before it shows a
-card there. A tab with its own `--mcp-config` or `--strict-mcp-config` does not
-get the tool, only the automatic images. A tab started with `--restricted`,
-`--safe-mode` or `--bare` gets none of it. As with
-any Claude Code hook, the folder has to be trusted first.
+Images are PNG, JPEG, GIF, WebP, AVIF and SVG, recognised by the file's bytes,
+not its name (a name with another extension needs `--kind image`). An image can
+have up to 32 MiB and 64 megapixels; a tab keeps its newest 200 cards and at
+most 1 GiB, and the oldest go first. An SVG made of plain shapes is drawn at
+once; one that uses heavier features (`use`, filters, patterns, embedded styles
+and the like) or is over 1 MiB shows a "Render it" button first, because a small
+hostile SVG can use a great deal of memory.
+
+A chart is a JSON file, or JSON on stdin with `--kind chart`, that Kansei draws
+in the theme's colours. Save this as `sales.json` and run
+`kansei show --title "Sales" sales.json`:
+
+```json
+{
+  "type": "bar",
+  "x": { "label": "Month" },
+  "y": { "label": "Revenue", "unit": "EUR" },
+  "series": [
+    { "name": "2025", "data": [["Jan", 12000], ["Feb", 15500], ["Mar", 11200]] },
+    { "name": "2026", "data": [["Jan", 14100], ["Feb", 19300], ["Mar", 22400]] }
+  ]
+}
+```
+
+`type` is `line`, `area`, `bar`, `scatter` or `pie`, and each point is
+`[x, y]`: x a name, a number or an ISO 8601 date, y a number, or null for a gap.
+Optional are `x.type` (`category`, `number` or `time`, else worked out from the
+data), `y.min` and `y.max`, `"stacked": true` for bars and areas, and
+`"horizontal": true` for bars. A chart has 1 to 12 series of at most 5000 points
+each, and 2 MiB in all. A pie takes one series without negative values or gaps;
+past 8 slices the smallest are summed as "Other". A mistake is refused with a
+message that names the field. Hover the chart to read its values.
+
+Documents, HTML pages, audio and video, and a pop-out window are coming in
+later builds.
+
+Claude tabs get a `kansei_canvas` MCP server with two tools so far, `image` and
+`chart` (`mcp__kansei_canvas__image`, `mcp__kansei_canvas__chart`), so you can
+ask Claude to show you a screenshot or to chart some numbers; neither asks for
+permission first. `image` shows files inside the tab's folder or the temp folder
+only; for any other file run `kansei show` yourself. Images Claude opens with
+its Read tool appear as cards on their own (not SVGs, which Claude reads as
+text), each one once while its card is there, and Kansei keeps a copy of each
+until you delete the card. Both are toggles in Settings, This app, Canvas: "Give
+Claude the canvas tools" (`canvas` in prefs.json, for tabs started after the
+change) and "Show images Claude reads" (`canvasAutoImages`, needs the first
+one). Nothing in `~/.claude` changes: Kansei keeps the files in its data dir
+(`canvas/mcp.json`, `canvas/settings.json`, `canvas/settings-hooks.json`) and
+passes them to `claude` with `--mcp-config` and `--settings`. A tab with its own
+`--settings` gets no permission rule and no automatic images, and gets the tools
+only when its arguments begin with a `--` option, so Claude may ask before it
+shows a card there. A tab with its own `--mcp-config` or `--strict-mcp-config`
+does not get the tools, only the automatic images. A tab started with
+`--restricted`, `--safe-mode` or `--bare` gets none of it. As with any Claude
+Code hook, the folder has to be trusted first.
 
 The pane opens by itself when a card arrives in the active tab, or when you
 switch to a tab with new cards, and the keyboard stays in the terminal. Turn
@@ -378,10 +407,10 @@ canvas button after the pencil in the tab rail, and "Open canvas" in the
 palette open and close it. Drag the pane's left edge to resize it (320 px up to
 60 % of the width), double click it for the default.
 
-Cards are listed newest first. A card's buttons copy it (the image, or an SVG's
-source, or the path of the file), expand it to fill the pane (Esc or Back
-returns) and delete it; Clear in the header deletes all of them, after asking.
-Copying an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
+Cards are listed newest first. A card's buttons copy it (an image, an SVG's
+source or the path of the file; a chart as an image, its data as CSV or its spec
+as JSON), expand it to fill the pane (Esc or Back returns) and delete it; Clear
+in the header deletes all of them, after asking. Copying as an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
 copies kept in `~/.local/share/kansei/canvas/`, so they outlive the original
 file and come back with their tab after a restart. Closing a tab leaves its
 cards on disk; Kansei removes them 14 days after the first start that finds

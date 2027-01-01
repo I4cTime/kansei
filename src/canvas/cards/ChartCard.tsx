@@ -1,12 +1,13 @@
 // A chart card's body (CONTRACT.md "Canvas", Card bodies): the stored spec,
 // parsed again here, drawn by ChartView at the measured width of the card, or
-// filling the pane when expanded. The colours are CSS variables, so a theme
+// as wide as the pane, at the top of it, when expanded. The colours are CSS variables, so a theme
 // change shows without a redraw.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChartColumn } from "lucide-react";
 import { ChartView } from "../chart/ChartView";
+import { pieHeight } from "../chart/layout";
 import type { ParseResult } from "../chart/spec";
-import { chartListHeight, chartWidthBasis, type CanvasCard } from "../model";
+import { chartExpandedHeight, chartListHeight, chartWidthBasis, type CanvasCard } from "../model";
 import { loadChart } from "../state";
 
 type Loaded = ParseResult | { failed: string };
@@ -43,7 +44,9 @@ export function ChartCard({ card, canvasId, expanded }: { card: CanvasCard; canv
   }, []);
 
   const spec = loaded && "ok" in loaded && loaded.ok ? loaded.spec : null;
-  const height = expanded ? size.h : chartListHeight(spec?.type ?? null, size.basis);
+  const width = expanded ? size.w : size.basis;
+  const need = useMemo(() => (spec?.type === "pie" && width > 0 ? pieHeight(spec, width) : 0), [spec, width]);
+  const height = !expanded ? chartListHeight(spec?.type ?? null, width, need) : spec ? chartExpandedHeight(spec.type, width, size.h, need) : size.h;
 
   const body = spec ? (
     size.w > 0 && height > 0 && <ChartView spec={spec} width={size.w} height={height} />

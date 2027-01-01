@@ -7,6 +7,7 @@ import {
   cardRender,
   cardTitle,
   cardUrl,
+  chartExpandedHeight,
   chartListHeight,
   chartWidthBasis,
   clampCanvasWidth,
@@ -189,11 +190,19 @@ describe("copyActions", () => {
 });
 
 describe("chart size", () => {
-  it("is 16:10, a pie taller, within 180 to 440 px", () => {
+  it("is 16:10, a pie what it needs, within 180 to 440 px", () => {
     expect(chartListHeight("line", 400)).toBe(250);
     expect(chartListHeight(null, 400)).toBe(250);
-    expect(chartListHeight("pie", 400)).toBe(320);
+    expect([300, 50, 900].map((need) => chartListHeight("pie", 400, need))).toEqual([300, 180, 440]);
     expect([chartListHeight("bar", 200), chartListHeight("bar", 2000), chartListHeight("bar", 0)]).toEqual([180, 440, 0]);
+  });
+
+  it("is at most 4:3 when expanded, a pie square, and never more than the room", () => {
+    expect(chartExpandedHeight("line", 450, 980)).toBe(337);
+    expect(chartExpandedHeight("line", 1200, 700)).toBe(700);
+    expect(chartExpandedHeight("pie", 450, 980, 300)).toBe(300);
+    expect(chartExpandedHeight("pie", 450, 980, 600)).toBe(450);
+    expect(chartExpandedHeight("pie", 450, 200, 600)).toBe(200);
   });
 
   it("keeps its height when a scrollbar comes or goes", () => {

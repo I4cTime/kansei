@@ -4007,8 +4007,10 @@ valid id.
 - `canvas_path(canvasId, cardId) -> string`: `origin` when that file still
   exists, else the stored asset's path (for "Copy path").
 - `canvas_copy_image(canvasId, cardId)`: puts the stored image on the
-  clipboard under its own MIME type. `canvas_copy_png(base64: string)`: the
-  same for a PNG the webview rasterised (charts).
+  clipboard under its own MIME type. `canvas_copy_png(canvasId, cardId,
+  pngBase64)`: the same for a PNG the webview rasterised from a chart card
+  (plain base64, at most 16 MiB decoded, PNG signature required, the card
+  must exist and be a chart).
 - `canvas_popout(canvasId, cardId)` (see "Pop-out").
 
 ### Pane (`src/canvas/`)
@@ -4064,8 +4066,12 @@ valid id.
   footer with the pixel size and the byte size. SVG is shown the same way
   (an `<img>` runs no script and loads nothing).
 - Chart: an inline SVG drawn by `src/canvas/chart/` from the spec, 16:10 in
-  the list, redrawn on `themeTickAtom`. Hovering shows the nearest point's
-  values. A legend when there is more than one series.
+  the list (clamped to 180 to 440 px high; a pie takes the height it and its
+  labels need, inside the same limits), following the theme through CSS
+  variables with no redraw. Expanded, a chart is as wide as the pane and at
+  most 0.75 of that width high (a pie at most as high as it is wide), at the
+  top of the pane. Hovering shows the nearest point's values. A legend when
+  there is more than one series.
 - Document: markdown rendered to React elements with `react-markdown` and
   `remark-gfm` (tables, task lists, strikethrough); raw HTML in the markdown
   is not rendered; links open through the opener only when they are `http`
@@ -4094,11 +4100,21 @@ valid id.
   "Other".
 - Bars start at zero. Line, area and scatter use a rounded extent of the
   data unless `y.min` / `y.max` say otherwise. Four to six ticks on round
-  numbers; time ticks chosen from the span; numbers through
-  `Intl.NumberFormat` (compact) with `y.unit` appended.
-- Series colours are theme tokens in this order: `--t-blue`, `--t-green`,
-  `--t-yellow`, `--t-magenta`, `--t-cyan`, `--t-red`, then their bright
-  versions (`--t-bblue` ...). Text is `--fg-muted`, grid and axes `--border`.
+  numbers, up to eight when that removes empty room above the data and each
+  tick keeps at least 18 px; time ticks chosen from the span; numbers
+  through `Intl.NumberFormat` (compact), with `y.unit` on the highest tick
+  only.
+- Series colours are theme tokens in this order: `--t-blue`, `--t-yellow`,
+  `--t-red`, `--t-cyan`, `--t-green`, `--t-magenta`, then their bright
+  versions (`--t-bblue` ...). The order was chosen by the smallest CIEDE2000
+  distance among the first 2, 3 and 4 series, over both bundled themes, for
+  normal vision, deuteranopia and protanopia (Machado 2009): 43.7, 12.8 and
+  5.6, against 17.8, 0.9 and 0.3 for the first draft's order. Green and
+  yellow, and blue and magenta, look alike to some readers, so each pair's
+  second colour comes last; with five or six series the legend and the hover
+  readout carry the difference. Blue is first so that a one-series chart
+  does not look like a warning (`--t-yellow` is the warn colour in the dark
+  theme). Text is `--fg-muted`, grid and axes `--border`.
 - The spec is validated in Rust when the card is added (the error names the
   field) and parsed defensively again in `src/canvas/chart/spec.ts`. Scales,
   ticks and layout are pure functions with tests; the component only turns
@@ -4112,7 +4128,7 @@ Copy is a button for one action and a small menu for several; a toast says
 | Kind | Actions |
 |---|---|
 | image | Copy image (`canvas_copy_image`; for SVG "Copy source", the text), Copy path (`canvas_path`: `origin` when it still exists, else the stored asset) |
-| chart | Copy as image (the SVG rasterised to PNG at 2x in the webview, then `canvas_copy_png`), Copy data (CSV: one x column, one column per series), Copy spec (JSON) |
+| chart | Copy as image (the SVG rasterised to PNG at 2x in the webview, then `canvas_copy_png`), Copy data as CSV (one x column, one column per series), Copy spec as JSON |
 | document | Copy text (the markdown) |
 | page | Copy source |
 | media | Copy path |
@@ -4526,3 +4542,69 @@ Claude found and called the renamed tool with no permission prompt; the same
 image again answered "Already in the canvas"; a file outside the session's
 folder and the temp dir got the generic answer and no card; reading an SVG
 added no card; the tab status still followed the turn; logs clean.
+
+### As implemented (stage 3, 2027-01-01)
+
+Rust (`canvas/chart.rs`, and `store.rs`, `clipboard.rs`, `mod.rs`, `mcp.rs`):
+
+- `chart::validate` follows `parseChartSpec` rule for rule and message for
+  message. Both sides run `src/canvas/chart/fixtures/validation.json` (89
+  cases: 20 valid, 69 errors, every message at least once), and 60,000
+  generated specs gave the same stored spec and the same message on both
+  sides (a temporary test). Differences that remain are in the JSON text
+  itself: serde_json refuses a number out of range (`1e999`), a lone
+  surrogate and nesting past about 128 levels with "not valid JSON: ...",
+  where `JSON.parse` takes them.
+- `chart` is a supported kind: `kansei show file.json`, `kansei show --kind
+  chart -`, and the tool `mcp__kansei_canvas__chart`, allowed by its exact
+  name in both settings files. The tool rejects unknown top-level arguments;
+  `kansei show` drops unknown keys as `parseChartSpec` does, and a `title`
+  key in the file is not the card's title (`--title` or the file name is).
+- `asset` is the canonical spec: known keys only, in the order type, x, y,
+  series, stacked, horizontal; whole numbers without `.0`, `-0` as `0`; mime
+  `application/json`; 2 MiB for the input and for the stored text. A chart's
+  `card.json` has `sha256: null` and no `render`; there is no duplicate
+  check for charts.
+- The `kcanvas` protocol does not serve charts; the pane reads the spec
+  through `canvas_text`.
+- `canvas_copy_png` hands the PNG to the clipboard tool as a 0600 file in the
+  canvas dir whose name is removed before any data is written.
+
+Front end (`src/canvas/cards/ChartCard.tsx`, `src/canvas/chart/`):
+
+- `loadChart(canvasId, cardId)` reads `canvas_text` and parses it again; the
+  card does this when it mounts, and the CSV and JSON copies do it again.
+  States: "Loading...", "This chart could not be read: <reason>"
+  (`data-canvas-chart-error`), "The chart could not be shown"
+  (`data-canvas-chart-failed`, the cause in the tooltip).
+- The width comes from a ResizeObserver on the card body; changes of 12 px
+  or less are ignored so a scrollbar coming and going cannot start a resize
+  loop.
+- "Copy as image" copies the expanded drawing when there is one, else the one
+  in the list: the SVG is cloned, every `var(--x)` replaced by its computed
+  value, the hover marker dropped, the background filled with `--bg-raised`,
+  and drawn at 2x. The card title is not in the picture. Control characters
+  in a name are removed first (they are not valid XML).
+- Every chart in the list is loaded and drawn, not only the visible ones.
+- Driver: `t.canvas.chart(cardId)` returns the spec or `{ error }`;
+  `t.canvas.copy(cardId, "png" | "csv" | "json")`.
+
+Layout rules added after the first live look (2027-01-01):
+
+- Value axis: the unit is on the highest tick only (the rightmost one on
+  horizontal bars); a unit too long for the label column stands just above
+  the top gridline. The x labels sit 4 px lower so the lowest y label and
+  the first x label never meet.
+- Category names stay horizontal when they fit, or fit shortened (at least
+  four characters plus "...", and no two names may end up reading the same);
+  otherwise they slant. The label band is at most 30 % of the height, not
+  counting the axis title; a very low drawing shows every k-th name. The
+  hover readout always has the full name.
+- Pie: labels at the side with leaders in `--fg-muted` at 0.6 opacity and a
+  swatch in the slice colour per label; when side labels would leave the pie
+  less than half the width, the labels become a legend under it.
+- Hover readout: beside the pointer on the side with more room, clear of the
+  hovered mark, above or below when neither side is wide enough; for a pie,
+  a corner clear of the circle. Known limits: in a narrow pane it can cover
+  part of a legend, and with about ten or more series it can be taller than
+  a 180 px drawing.
