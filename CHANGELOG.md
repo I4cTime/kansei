@@ -389,6 +389,11 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Fixed
 
+- Canvas image checks can no longer be tricked by a crafted file. A GIF or AVIF
+  could state a small size and decode to far more than 64 megapixels, and a
+  small SVG could ask for millions of dashes, which could stall the window. Such
+  a GIF or AVIF is now refused with a message that says why, and such an SVG
+  waits for "Render it" (2027-01-01).
 - The memory graph test "lays out 300 nodes in under 100 ms" no longer fails at
   random in CI. It measured wall-clock time on GitHub's hosted runners, which
   are slower than a desktop, and missed by 12 and 18 ms in two of about fifteen
