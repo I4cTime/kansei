@@ -4611,3 +4611,104 @@ Layout rules added after the first live look (2027-01-01):
   a corner clear of the circle. Known limits: in a narrow pane it can cover
   part of a legend, and with about ten or more series it can be taller than
   a 180 px drawing.
+
+### Stage 4 decisions: documents and pages (2027-01-01)
+
+These replace the earlier text where they differ.
+
+Page scripts need a click. A page card runs in the app's own web process
+(WebKitGTK has no separate process for a frame), so a script that loops or
+eats memory stalls the whole window, terminals included. So:
+
+- `store::add` sets `render` on a page card: `auto` when the HTML can run no
+  script, else `ask`. "Can run no script" is a byte scan, case-insensitive,
+  that must find none of: `<script`, an attribute whose name starts with `on`
+  (` on<letters>=` after whitespace or a quote or a slash inside a tag; the
+  scan may be cruder and refuse more), `javascript:`, `<iframe`, `<frame`,
+  `<object`, `<embed`, `<meta` with `http-equiv` (a refresh), `<base`,
+  `<link`, `<form`. A page over 1 MiB is `ask` whatever it holds. The scan
+  only chooses the default; the two policies below are what is enforced.
+- A static page (`auto`) is served with `STATIC_PAGE_CSP`: `PAGE_CSP` with
+  `script-src 'none'`, and shown in `<iframe sandbox="">` (no
+  `allow-scripts`). It appears at once.
+- A scripted page (`ask`) shows a placeholder first: "This page runs
+  scripts. A script that loops can freeze Kansei." with a "Run page" button
+  (`data-canvas-render`, the same hook as the SVG placeholder). The frame is
+  not created and the asset is not requested before the click. After it the
+  frame is `<iframe sandbox="allow-scripts">` under `PAGE_CSP`. The approval
+  is kept in memory only (`approvedAtom`), so after a restart every scripted
+  page is a placeholder again and a page that froze the window cannot do it
+  at the next start. Which CSP the protocol sends depends on the card's
+  `render` only, never on a request parameter.
+- Both frames carry `referrerpolicy="no-referrer"`, a `title` (the card
+  title) and no `allow` features. Links inside a page do not navigate the
+  frame anywhere useful (`default-src 'none'`), and the app never follows
+  them.
+- Accepted limit: after "Run page" a script can still stall the window until
+  the user ends the app; the tabs' sessions end with it (`claude --resume`
+  brings a session back). A watchdog that stops the web process and lets the
+  front end attach to the running ptys again is a separate task, not part of
+  this stage.
+- Both tools are allowed by their exact names in both settings files
+  (`mcp__kansei_canvas__document`, `mcp__kansei_canvas__page`): a document
+  runs nothing and a page runs nothing before the click.
+- The `page` tool description says: self-contained (no network at all:
+  inline every style, script, font and image as `data:`), prefer no script
+  (a page without scripts shows at once; one with scripts waits for the user
+  to press "Run page"), and use `chart` or `image` when one of those fits.
+
+Documents:
+
+- Input is UTF-8 text (a BOM is dropped; invalid UTF-8 and any NUL byte are
+  refused: "not text"), at most 2 MiB, stored as given with mime
+  `text/markdown; charset=utf-8`. Not served by `kcanvas`; the pane reads it
+  through `canvas_text`, as for charts. No `render`, `sha256: null`, no
+  duplicate check.
+- Shown with `react-markdown` and `remark-gfm`: headings, lists, task lists
+  (read-only boxes), tables, strikethrough, block quotes, rules, inline code
+  and fenced code (monospace, no syntax colours in this stage, the language
+  name is not shown). Raw HTML is not rendered (no `rehype-raw`; it shows as
+  text). Links: only `http:` and `https:` are live and open through the
+  opener plugin; any other scheme is shown as plain text. Images are never
+  loaded: the alt text is shown in brackets, "[image: alt]".
+- In the list a document is at most 480 px high with a fade and a "Show all"
+  button that expands the card; expanded it scrolls. Text can be selected.
+  A document over 200,000 characters is cut there in the list and whole when
+  expanded.
+
+Pages:
+
+- Input is UTF-8 text as for documents, at most 4 MiB, mime `text/html;
+  charset=utf-8`, stored with the CSP meta already inserted (the place is
+  the one described under "`kcanvas` protocol and CSP"; the meta carries the
+  policy that matches `render`). "Copy source" gives the stored text.
+- 16:10 in the list (clamped to 180 to 440 px), the whole pane when
+  expanded. While a card is expanded, page bodies in the hidden list are
+  unmounted (one frame per card at a time, so a script never runs twice);
+  the same will hold for media.
+- The frame's background is white unless the page sets one (a page is a
+  document of its own and does not follow the theme).
+
+Producers: `kansei show notes.md`, `kansei show report.html`, `--kind
+document|page` with a path or `-`. Tools `document { markdown | path, title? }`
+and `page { html | path, title? }`: exactly one of the two content
+arguments ("give either markdown or path, not both"); `path` goes through
+`mcp::file_input` (the session's folder and the temp dir only); unknown
+arguments are refused.
+
+Copy: document "Copy text"; page "Copy source"; both read `canvas_text`.
+
+Driver (dev only): `t.canvas.text(cardId)` returns the stored text;
+`t.canvas.frameMessages()` returns the messages that page frames posted to
+the parent with `postMessage` since the start (the listener exists in the
+dev driver only; the app itself never listens to a page).
+
+To prove in the dev instance before pages ship, from inside a scripted page
+after "Run page" (the page reports through `parent.postMessage` and by
+writing into its own body): `window.__TAURI_INTERNALS__` and `window.__TAURI__`
+are undefined; `fetch` to `https://example.com`, to `ipc://localhost/x`, to
+`http://ipc.localhost/x`, to `tauri://localhost/` and to another card's
+`kcanvas` URL all fail; a remote `<img>` and a remote `<script>` do not load;
+`localStorage` throws; `window.parent.document` throws; `window.top.location
+= ...` does not navigate the app; `window.open` returns null. And for a
+static page: an inline `<script>` and an `onclick` do not run.
