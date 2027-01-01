@@ -15,7 +15,10 @@ import {
   copyActions,
   imageLabel,
   kindLabel,
+  listBodyLive,
   nextUnseen,
+  pageFrame,
+  pageListHeight,
   pixelSize,
   readErrorText,
   roomToAutoOpen,
@@ -153,17 +156,45 @@ describe("cardRender", () => {
   const SVG = "image/svg+xml";
   it("is what Rust says", () => {
     for (const mime of ["image/png", SVG]) {
-      for (const render of ["auto", "ask"] as const) expect(cardRender({ mime, render })).toBe(render);
+      for (const render of ["auto", "ask"] as const) expect(cardRender({ kind: "image", mime, render })).toBe(render);
     }
   });
 
   it("asks for an SVG only, when the value is missing or unknown", () => {
     for (const render of [undefined, null, "later"] as unknown as undefined[]) {
-      expect(cardRender({ mime: "image/png", render })).toBe("auto");
-      expect(cardRender({ mime: "image/avif", render })).toBe("auto");
-      expect(cardRender({ mime: SVG, render })).toBe("ask");
-      expect(cardRender({ mime: "Image/SVG+XML; charset=utf-8", render })).toBe("ask");
+      expect(cardRender({ kind: "image", mime: "image/png", render })).toBe("auto");
+      expect(cardRender({ kind: "image", mime: "image/avif", render })).toBe("auto");
+      expect(cardRender({ kind: "image", mime: SVG, render })).toBe("ask");
+      expect(cardRender({ kind: "image", mime: "Image/SVG+XML; charset=utf-8", render })).toBe("ask");
     }
+  });
+});
+
+describe("pages", () => {
+  const page = (render?: unknown) => ({ kind: "page", mime: "text/html; charset=utf-8", render }) as CanvasCard;
+
+  it("get a frame without scripts only when Rust says auto", () => {
+    expect(pageFrame(page("auto"), false)).toEqual({ sandbox: "" });
+    expect(pageFrame(page("auto"), true)).toEqual({ sandbox: "" });
+  });
+
+  it("get no frame before the click, also for a missing or unknown value", () => {
+    for (const render of ["ask", undefined, null, "", "AUTO", "later", 1]) {
+      expect(cardRender(page(render))).toBe("ask");
+      expect(pageFrame(page(render), false)).toBeNull();
+      expect(pageFrame(page(render), true)).toEqual({ sandbox: "allow-scripts" });
+    }
+  });
+
+  it("are 16:10 in the list, within 180 to 440 px", () => {
+    expect([0, 200, 400, 2000].map(pageListHeight)).toEqual([0, 180, 250, 440]);
+  });
+
+  it("and media leave the list while any card is expanded, the other kinds stay", () => {
+    for (const kind of ["page", "media"]) {
+      expect([null, undefined, "x"].map((id) => listBodyLive(id, kind))).toEqual([true, true, false]);
+    }
+    for (const kind of ["image", "chart", "document", "later"]) expect(listBodyLive("x", kind)).toBe(true);
   });
 });
 
@@ -184,8 +215,13 @@ describe("copyActions", () => {
     expect(copyActions(card(1, { kind: "chart", mime: "application/json" })).map((a) => `${a.id}: ${a.label}`)).toEqual(["png: Copy as image", "csv: Copy data as CSV", "json: Copy spec as JSON"]);
   });
 
+  it("offers a document's text and a page's source, whatever its render value", () => {
+    expect(copyActions(card(1, { kind: "document", mime: "text/markdown; charset=utf-8" }))).toEqual([{ id: "text", label: "Copy text" }]);
+    for (const render of ["auto", "ask"] as const) expect(copyActions(card(1, { kind: "page", mime: "text/html", render }))).toEqual([{ id: "source", label: "Copy source" }]);
+  });
+
   it("offers nothing yet for the other kinds", () => {
-    for (const kind of ["document", "page", "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
+    for (const kind of ["media", "later" as "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
   });
 });
 

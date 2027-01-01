@@ -2,20 +2,19 @@
 // parsed again here, drawn by ChartView at the measured width of the card, or
 // as wide as the pane, at the top of it, when expanded. The colours are CSS variables, so a theme
 // change shows without a redraw.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChartColumn } from "lucide-react";
 import { ChartView } from "../chart/ChartView";
 import { pieHeight } from "../chart/layout";
 import type { ParseResult } from "../chart/spec";
-import { chartExpandedHeight, chartListHeight, chartWidthBasis, type CanvasCard } from "../model";
+import { chartExpandedHeight, chartListHeight, type CanvasCard } from "../model";
 import { loadChart } from "../state";
+import { useBox } from "./useBox";
 
 type Loaded = ParseResult | { failed: string };
 
 export function ChartCard({ card, canvasId, expanded }: { card: CanvasCard; canvasId: string; expanded: boolean }) {
-  const box = useRef<HTMLDivElement>(null);
-  /** `basis`: the width the list height is taken from. */
-  const [size, setSize] = useState({ w: 0, h: 0, basis: 0 });
+  const [box, size] = useBox();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
 
   useEffect(() => {
@@ -29,19 +28,6 @@ export function ChartCard({ card, canvasId, expanded }: { card: CanvasCard; canv
       live = false;
     };
   }, [canvasId, card.id]);
-
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const measure = () => {
-      const [w, h] = [el.clientWidth, el.clientHeight];
-      setSize((s) => (s.w === w && s.h === h ? s : { w, h, basis: chartWidthBasis(s.basis, w) }));
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
 
   const spec = loaded && "ok" in loaded && loaded.ok ? loaded.spec : null;
   const width = expanded ? size.w : size.basis;

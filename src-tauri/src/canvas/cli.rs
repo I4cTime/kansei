@@ -185,7 +185,9 @@ mod tests {
         assert_eq!(ok(&["--title", "--kind", "a.png"]).1, Some("--kind".into()));
         // stdin, and a file called "-".
         assert_eq!(ok(&["--kind", "image", "-"]).2, None);
-        assert_eq!(ok(&["--kind", "chart", "-"]), (Kind::Chart, None, None));
+        for kind in [Kind::Chart, Kind::Document, Kind::Page] {
+            assert_eq!(ok(&["--kind", kind.as_str(), "-"]), (kind, None, None));
+        }
         assert_eq!(ok(&["--kind", "image", "--", "-"]).2, Some("-".into()));
     }
 
@@ -207,14 +209,107 @@ mod tests {
     }
 
     #[test]
+    fn shows_documents_and_pages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("canvas");
+        let canvas = root.join("tab-1");
+        let go = |args: &[&str]| {
+            let env = Some(canvas.clone().into_os_string());
+            show(&os(args), Ok(root.clone()), env)
+        };
+        let file = |name: &str, content: &[u8]| {
+            let path = base.join(name);
+            fs::write(&path, content).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let notes = file("notes.md", b"# Notes");
+        let report = file("report.html", b"<h1>Report</h1>");
+        let demo = file("demo.txt", b"<script>x</script>");
+        for (args, kind, title, mime, render) in [
+            (
+                &[&*notes][..],
+                "document",
+                "notes.md",
+                "text/markdown; charset=utf-8",
+                None,
+            ),
+            (
+                &[&report],
+                "page",
+                "report.html",
+                "text/html; charset=utf-8",
+                Some("auto"),
+            ),
+            (
+                &["--kind", "page", "--title", "Demo", &demo],
+                "page",
+                "Demo",
+                "text/html; charset=utf-8",
+                Some("ask"),
+            ),
+            (
+                &["--kind", "document", &demo],
+                "document",
+                "demo.txt",
+                "text/markdown; charset=utf-8",
+                None,
+            ),
+        ] {
+            let (code, id) = go(args);
+            assert_eq!(code, 0, "{id}");
+            let json = canvas.join("cards").join(&id).join("card.json");
+            let json: serde_json::Value = serde_json::from_slice(&fs::read(json).unwrap()).unwrap();
+            assert_eq!(json["kind"], kind);
+            assert_eq!(json["title"], title);
+            assert_eq!(json["mime"], mime);
+            assert_eq!(json.get("render").and_then(|r| r.as_str()), render);
+            assert_eq!(json["origin"], *args.last().unwrap());
+            assert!(json["sha256"].is_null());
+        }
+
+        // Sparse, so nothing that size is written.
+        let sparse = |name: &str, kind: Kind| {
+            let path = base.join(name);
+            let f = fs::File::create(&path).unwrap();
+            f.set_len(kind.cap() + 1).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let (big_md, big_html) = (
+            sparse("big.md", Kind::Document),
+            sparse("big.html", Kind::Page),
+        );
+        let (bad_md, bad_html) = (file("bad.md", b"\xff\xfea"), file("bad.html", b"<p>\0"));
+        for (path, want) in [
+            (
+                &big_md,
+                format!("could not read {big_md}: over the 2 MiB limit"),
+            ),
+            (
+                &big_html,
+                format!("could not read {big_html}: over the 4 MiB limit"),
+            ),
+            (
+                &bad_md,
+                "not text: a document has to be UTF-8 without NUL bytes".into(),
+            ),
+            (
+                &bad_html,
+                "not text: a page has to be UTF-8 without NUL bytes".into(),
+            ),
+        ] {
+            assert_eq!(go(&[path]), (1, want));
+        }
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 4);
+    }
+
+    #[test]
     fn exit_codes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("canvas");
         let canvas = root.join("tab-1");
         let png = tmp.path().join("a.png");
-        let html = tmp.path().join("a.html");
         fs::write(&png, PNG).unwrap();
-        fs::write(&html, "<p>").unwrap();
         let env = || Some(canvas.clone().into_os_string());
         let go = |p: &Path, env| show(&[p.into()], Ok(root.clone()), env);
 
@@ -225,8 +320,8 @@ mod tests {
         assert_eq!((&cards[0].id, cards[0].source), (&id, Source::Cli));
 
         assert_eq!(
-            go(&html, env()),
-            (1, "page cards are not supported yet".into())
+            go(&tmp.path().join("a.mp3"), env()),
+            (1, "media cards are not supported yet".into())
         );
         assert_eq!(go(&tmp.path().join("nope.png"), env()).0, 1);
         assert_eq!(

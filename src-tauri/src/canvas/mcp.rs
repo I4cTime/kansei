@@ -133,11 +133,11 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             &["type", "series"],
         ),
         Kind::Document => (
-            "Show a rendered markdown document in the canvas pane next to the terminal: a report, \
-             a plan, a comparison table, anything that reads better with headings and tables than \
-             as terminal text. GitHub flavoured markdown; raw HTML and images in it are not \
-             shown. Pass exactly one of markdown or path. Limit: 2 MiB. The user can see and copy \
-             the document; nothing comes back to you.",
+            "Show a markdown document in the canvas pane next to the terminal: a report, a plan, \
+             a comparison, anything that reads better with headings and tables than as terminal \
+             text. GitHub flavoured markdown, with tables and task lists. Images are not shown and \
+             raw HTML is shown as text. Give either markdown or path, not both. Limit: 2 MiB. The \
+             user can see the document and copy its text; nothing comes back to you.",
             json!({
                 "markdown": { "type": "string", "description": "The markdown text" },
                 "path": {
@@ -148,12 +148,17 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             &[],
         ),
         Kind::Page => (
-            "Show an HTML page in the canvas pane next to the terminal: an interactive demo, a \
-             layout mock-up, a visual explanation. The page must be self-contained, because it \
-             has no network: no CDN scripts, no web fonts, no remote images and no fetch. Inline \
-             all CSS and JavaScript and embed images as data: URLs. Pass exactly one of html or \
-             path. Limit: 4 MiB. The user can see the page, use it and copy its source; nothing \
-             comes back to you.",
+            "Show an HTML page in the canvas pane next to the terminal: a layout mock-up, a visual \
+             explanation, an interactive demo. Use chart or image instead when one of those fits. \
+             The page must be self-contained, because it has no network at all: inline every \
+             style, script, font and image; no CDN scripts, no web fonts, no remote images and no \
+             fetch. Prefer no script, plain inline SVG (shapes, paths, text, groups) and images as \
+             base64 data: URLs (PNG, JPEG, GIF, WebP or AVIF of ordinary size): such a page shows \
+             at once. One with scripts, on... attributes, frames, forms, link, base or meta \
+             http-equiv tags, other data: URLs (SVG images, fonts), or SVG features such as use, \
+             filter, pattern, mask or marker waits for the user to press \"Run page\". Give either \
+             html or path, not both. Limit: 4 MiB. The user can see the page, use it and copy its \
+             source; nothing comes back to you.",
             json!({
                 "html": { "type": "string", "description": "The complete HTML document" },
                 "path": {
@@ -292,7 +297,8 @@ fn new_card(
         match (text, text_arg(&mut args, "path")?) {
             (Some(text), None) => Ok(Input::Inline(Box::new(Cursor::new(text)))),
             (None, Some(path)) => file_input(path, roots),
-            _ => Err(format!("pass exactly one of {inline} and path")),
+            (Some(_), Some(_)) => Err(format!("give either {inline} or path, not both")),
+            (None, None) => Err(format!("{inline} or path is missing")),
         }
     };
     let input = match kind {
@@ -752,7 +758,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["image", "chart"]);
+        assert_eq!(names, ["image", "chart", "document", "page"]);
         assert_eq!(list[0]["inputSchema"]["required"], json!(["path"]));
         assert_eq!(list[0]["inputSchema"]["additionalProperties"], false);
     }
@@ -844,6 +850,98 @@ mod tests {
             assert_eq!(chart(args), (want.to_owned(), true));
         }
         assert_eq!(store::list(&canvas).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn shows_documents_and_pages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path().join("c1");
+        let server = server(&canvas);
+        let (md, html) = (tmp.path().join("a.md"), tmp.path().join("a.html"));
+        fs::write(&md, "# file").unwrap();
+        fs::write(&html, "<p onclick=x>file").unwrap();
+        for (name, args, title, content, render) in [
+            (
+                "document",
+                json!({ "markdown": "# a", "title": "T" }),
+                "T",
+                "# a",
+                None,
+            ),
+            ("document", json!({ "path": md }), "a.md", "# file", None),
+            (
+                "page",
+                json!({ "html": "<p>a", "path": null }),
+                "page",
+                "<p>a",
+                Some(store::Render::Auto),
+            ),
+            (
+                "page",
+                json!({ "path": html }),
+                "a.html",
+                "<p onclick=x>file",
+                Some(store::Render::Ask),
+            ),
+        ] {
+            let (text, failed) = call(&server, name, args);
+            assert!(!failed, "{text}");
+            let card = store::list(&canvas).unwrap().0.remove(0);
+            assert_eq!(text, format!("Shown in the canvas (card {}).", card.id));
+            assert_eq!((card.kind.as_str(), card.title.as_str()), (name, title));
+            assert_eq!(card.render, render);
+            let stored = store::text(&canvas, &card.id).unwrap();
+            assert!(stored.ends_with(content), "{stored}");
+        }
+
+        for (name, args, want) in [
+            (
+                "document",
+                json!({ "markdown": "a", "path": md }),
+                "give either markdown or path, not both",
+            ),
+            (
+                "page",
+                json!({ "html": "a", "path": html }),
+                "give either html or path, not both",
+            ),
+            ("document", json!({}), "markdown or path is missing"),
+            ("page", json!({ "html": null }), "html or path is missing"),
+            ("page", json!({ "html": 1 }), "html must be a string"),
+            (
+                "document",
+                json!({ "html": "a" }),
+                "unknown argument \"html\"",
+            ),
+            (
+                "page",
+                json!({ "html": "a", "render": "auto" }),
+                "unknown argument \"render\"",
+            ),
+            (
+                "document",
+                json!({ "markdown": "a\0" }),
+                "not text: a document has to be UTF-8 without NUL bytes",
+            ),
+            ("document", json!({ "path": "/etc/passwd" }), OUTSIDE),
+            ("page", json!({ "path": "/etc/passwd" }), OUTSIDE),
+        ] {
+            assert_eq!(call(&server, name, args), (want.to_owned(), true));
+        }
+        // Over the cap, and over the line limit of the other tests.
+        let server = Server {
+            max_line: MAX_LINE,
+            ..server
+        };
+        let long = "x".repeat(Kind::Document.cap() as usize + 1);
+        assert_eq!(
+            call(&server, "document", json!({ "markdown": long })),
+            (
+                "could not read the content: over the 2 MiB limit".to_owned(),
+                true
+            )
+        );
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 4);
     }
 
     #[test]
@@ -1043,7 +1141,7 @@ mod tests {
             ),
             // Known to this file, but not supported yet.
             (
-                request("tools/call", json!({ "name": "page" })),
+                request("tools/call", json!({ "name": "media" })),
                 INVALID_PARAMS,
             ),
             (

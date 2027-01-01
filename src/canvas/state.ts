@@ -51,7 +51,7 @@ function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-/** Draw a card that asks first ("Render it"), in the list and expanded, until it is deleted or Kansei ends. */
+/** Draw a card that asks first ("Render it", "Run page"), in the list and expanded, until it is deleted or Kansei ends. */
 export function approveCard(cardId: string) {
   store.set(approvedAtom, { ...store.get(approvedAtom), [cardId]: true });
 }
@@ -279,6 +279,15 @@ export function requestClear() {
   if (openCanvas()) store.set(clearConfirmAtom, id);
 }
 
+/** A card's stored text, or why it could not be read; never rejects. */
+export async function loadText(canvasId: string, cardId: string): Promise<{ text: string } | { error: string }> {
+  try {
+    return { text: await canvas.text(canvasId, cardId) };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 /** A chart card's spec, read and validated; rejects when the card cannot be read. */
 export async function loadChart(canvasId: string, cardId: string): Promise<ParseResult> {
   return parseChartText(await canvas.text(canvasId, cardId));
@@ -307,7 +316,7 @@ export async function copyCard(card: CanvasCard, canvasId: string, action: CopyA
     else if (action === "png") await copyChartPng(canvasId, card.id);
     else if (action === "csv") await navigator.clipboard.writeText(chartToCsv(await chartSpec(canvasId, card.id)));
     else if (action === "json") await navigator.clipboard.writeText(chartToJson(await chartSpec(canvasId, card.id)));
-    else if (action === "source") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
+    else if (action === "source" || action === "text") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
     else await navigator.clipboard.writeText(await canvas.path(canvasId, card.id));
     toastInfo("Copied");
     return true;

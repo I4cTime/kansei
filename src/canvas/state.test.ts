@@ -289,9 +289,18 @@ describe("copyCard", () => {
     expect(toasts()[3]).toBe("error: denied");
   });
 
+  it("copies a document's text and a page's source as stored", async () => {
+    ipc.copy = async () => "# As stored";
+    expect(await s.copyCard(card("text/markdown", "document"), "c-a")).toBe(true);
+    expect(await s.copyCard(card("text/html", "page"), "c-a")).toBe(true);
+    expect(rust.copied).toEqual(["# As stored", "# As stored"]);
+    expect(toasts()).toEqual(["info: Copied", "info: Copied"]);
+    expect(await s.copyCard(card("text/html", "page"), "c-a", "text")).toBe(false);
+  });
+
   it("does nothing for an action the card does not offer", async () => {
     expect(await s.copyCard(card("image/png"), "c-a", "source")).toBe(false);
-    expect(await s.copyCard(card("", "document"), "c-a")).toBe(false);
+    expect(await s.copyCard(card("", "media"), "c-a")).toBe(false);
     expect(await s.copyCard(card("image/png"), "c-a", "png")).toBe(false);
     expect([rust.copied, toasts()]).toEqual([[], []]);
   });
@@ -328,6 +337,17 @@ describe("chart cards", () => {
     draw();
     expect(await s.copyCard(card, "c-a", "png")).toBe(false);
     expect(toasts()[2]).toBe("error: The chart is not drawn, so there is no image to copy");
+  });
+});
+
+describe("loadText", () => {
+  it("gives the text, or Rust's reason, and never rejects", async () => {
+    ipc.copy = async () => "text";
+    expect(await s.loadText("c-a", "1")).toEqual({ text: "text" });
+    ipc.copy = async () => Promise.reject("This card was deleted");
+    expect(await s.loadText("c-a", "1")).toEqual({ error: "This card was deleted" });
+    ipc.copy = async () => Promise.reject(new Error("gone"));
+    expect(await s.loadText("c-a", "1")).toEqual({ error: "gone" });
   });
 });
 

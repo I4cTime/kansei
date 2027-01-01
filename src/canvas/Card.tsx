@@ -7,8 +7,10 @@ import { AppWindow, ArrowLeft, ChartColumn, Clapperboard, Copy, FileQuestionMark
 import { IconButton } from "../app/ui";
 import { absoluteTime } from "../panels/shared/format";
 import { ChartCard } from "./cards/ChartCard";
+import { DocumentCard } from "./cards/DocumentCard";
 import { ImageCard } from "./cards/ImageCard";
-import { cardAge, cardTitle, copyActions, kindLabel, type CanvasCard, type CardKind, type CopyAction } from "./model";
+import { PageCard } from "./cards/PageCard";
+import { cardAge, cardTitle, copyActions, kindLabel, listBodyLive, type CanvasCard, type CardKind, type CopyAction } from "./model";
 import { copyCard, expandCard, removeCard } from "./state";
 
 const KIND_ICON: Record<CardKind, LucideIcon> = { image: Image, chart: ChartColumn, document: FileText, page: AppWindow, media: Clapperboard };
@@ -19,13 +21,15 @@ export type CardProps = {
   /** Epoch ms the ages are measured against. */
   now: number;
   expanded?: boolean;
+  /** In the list: the card shown alone over it, if any (listBodyLive). */
+  expandedId?: string | null;
   /** The visible height of the list in px (0 = not measured yet). */
   listHeight?: number;
   /** A clicked button goes away (Expand, Back, Delete, a copy menu item): the pane takes its focus, so Esc still works. */
   onFocusPane?: () => void;
 };
 
-export function Card({ card, canvasId, now, expanded = false, listHeight = 0, onFocusPane }: CardProps) {
+export function Card({ card, canvasId, now, expanded = false, expandedId = null, listHeight = 0, onFocusPane }: CardProps) {
   // A kind from a newer Kansei still gets a header.
   const Icon = (KIND_ICON as Record<string, LucideIcon | undefined>)[card.kind] ?? FileQuestionMark;
   const title = cardTitle(card);
@@ -94,6 +98,10 @@ export function Card({ card, canvasId, now, expanded = false, listHeight = 0, on
         <ImageCard card={card} canvasId={canvasId} expanded={expanded} listHeight={listHeight} onFocusPane={onFocusPane} />
       ) : card.kind === "chart" ? (
         <ChartCard card={card} canvasId={canvasId} expanded={expanded} />
+      ) : card.kind === "document" ? (
+        <DocumentCard card={card} canvasId={canvasId} expanded={expanded} onFocusPane={onFocusPane} />
+      ) : card.kind === "page" ? (
+        <PageCard card={card} canvasId={canvasId} expanded={expanded} live={listBodyLive(expandedId, card.kind)} onFocusPane={onFocusPane} />
       ) : (
         <div data-card-unsupported className={`flex items-center justify-center bg-bg-sunken px-3 py-8 text-center text-xs text-fg-muted ${expanded ? "flex-1" : ""}`}>
           This card type arrives in a later build
