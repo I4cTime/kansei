@@ -4631,11 +4631,23 @@ eats memory stalls the whole window, terminals included. So:
 - A static page (`auto`) is served with `STATIC_PAGE_CSP`: `PAGE_CSP` with
   `script-src 'none'`, and shown in `<iframe sandbox="">` (no
   `allow-scripts`). It appears at once.
-- A scripted page (`ask`) shows a placeholder first: "This page runs
-  scripts. A script that loops can freeze Kansei." with a "Run page" button
+- Heavy graphics count too (added after the Rust build, 2027-01-01): a page
+  is also `ask` when it holds `data:image/svg` anywhere, or an inline SVG
+  that the SVG render rule would not call plain: any tag inside the page
+  whose name is an SVG element outside `image::PLAIN_ELEMENTS` (`use`,
+  `pattern`, `filter`, `mask`, `marker`, `clipPath`, `foreignObject`,
+  `image`, `symbol`, `animate...`, `set` and the rest), or more than
+  `PLAIN_GROUPS` nested groups. One list in `image.rs` serves both rules.
+  CSS can still be made expensive (filters and blurs over large boxes);
+  that is an accepted limit for a static page of at most 1 MiB.
+- An `ask` page shows a placeholder first: "This page has scripts or other
+  active content, which can freeze Kansei." with a "Run page" button
   (`data-canvas-render`, the same hook as the SVG placeholder). The frame is
   not created and the asset is not requested before the click. After it the
-  frame is `<iframe sandbox="allow-scripts">` under `PAGE_CSP`. The approval
+  frame is `<iframe sandbox="allow-scripts">` under `PAGE_CSP`. The meta
+  goes after `<head>` or `<html>` only where they open the document (nothing
+  before them but white space, comments and the doctype); a later one is
+  ignored by browsers. The approval
   is kept in memory only (`approvedAtom`), so after a restart every scripted
   page is a placeholder again and a page that froze the window cannot do it
   at the next start. Which CSP the protocol sends depends on the card's
