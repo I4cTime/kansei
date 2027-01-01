@@ -54,23 +54,17 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
-- **Canvas document and page cards** (2027-01-01). The canvas shows markdown
-  documents and HTML pages: `kansei show notes.md` and `kansei show report.html`,
-  or `--kind document` and `--kind page` with `-` for stdin. Claude gets two more
-  tools, `document` and `page` (`mcp__kansei_canvas__document`,
-  `mcp__kansei_canvas__page`), allowed by their exact names like the others; each
-  takes the text itself or a file inside the tab's folder or the temp folder. A
-  document is GitHub flavoured markdown of up to 2 MiB: raw HTML is shown as
-  text, images are not loaded, and only http and https links are live, opening in
-  the browser. It is 480 px high at most in the list, with "Show all", and is
-  shown as plain text when it takes more than 5 seconds to format, is nested too
-  deeply or has too many parts. A page is self-contained HTML of up to 4 MiB
-  without any network, in a sandboxed frame that cannot reach the app or other
-  cards. Plain HTML, CSS, plain inline SVG and ordinary-sized raster `data:`
-  images show at once with scripts switched off; a page with scripts or other
-  active content, or over 1 MiB, waits for "Run page", because a looping script
-  can freeze the window, and waits again after a restart. Copy offers "Copy text"
-  for a document and "Copy source" for a page.
+- **Canvas document cards** (2027-01-01). The canvas shows markdown documents:
+  `kansei show notes.md` (`.txt` too), or `--kind document` with `-` for stdin.
+  Claude gets a third tool, `document` (`mcp__kansei_canvas__document`), allowed
+  by its exact name like the others; it takes the text itself or a `.md`,
+  `.markdown` or `.txt` file inside the tab's folder or the temp folder, not a
+  hidden one or one in a hidden folder. A document is GitHub flavoured markdown
+  of up to 2 MiB; raw HTML is shown as text, images are not loaded and only http
+  and https links are live. One that has too many parts, is nested too deeply or
+  takes more than 5 seconds to format is shown as plain text. Copy offers "Copy
+  text". HTML pages were held back: a page cannot be drawn safely inside the
+  app's own window, so they will come with a renderer in a process of its own.
 - **Canvas chart cards** (2027-01-01). The canvas draws charts: line, area, bar,
   scatter and pie, in the theme's colours, with a legend from two series on and
   the values under the pointer. `kansei show sales.json`, or `--kind chart` with
@@ -110,10 +104,10 @@ releases yet; everything so far is on `main` as 0.1.x.
   `kansei show [--kind <kind>] [--title <text>] <path | ->`; the tab's pty gets
   `KANSEI_CANVAS`, which names its canvas. This first stage shows images (PNG,
   JPEG, GIF, WebP, AVIF, SVG, recognised by their bytes; up to 32 MiB and 64
-  megapixels each). Audio and video, and the pop-out window, follow in later
-  builds. The pane opens by itself when a card arrives in the active tab, or on
-  switching to a tab with new cards, without taking the keyboard from the
-  terminal; with the setting
+  megapixels each). Documents, pages, audio and video, and the pop-out
+  window follow in later builds. The pane opens by
+  itself when a card arrives in the active tab, or on switching to a tab with
+  new cards, without taking the keyboard from the terminal; with the setting
   off, or in a row under 640 px, a dot on the tab and a count on the rail's new
   canvas button show them instead. Ctrl+Shift+G, that button and the palette's
   "Open canvas" and "Close canvas" toggle it. Each card can be copied (the

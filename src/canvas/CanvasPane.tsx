@@ -138,7 +138,7 @@ function Empty() {
     <div data-canvas-empty className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-xs text-fg-muted">
       <PanelRight size={28} strokeWidth={1.5} />
       <p className="m-0 max-w-[300px] leading-relaxed">
-        Nothing here yet. Claude can show charts, images, pages and documents in this pane. From a shell tab:{" "}
+        Nothing here yet. Claude can show charts, images and documents in this pane. From a shell tab:{" "}
         <code className="font-mono text-fg">kansei show &lt;file&gt;</code>
       </p>
     </div>
