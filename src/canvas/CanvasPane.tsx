@@ -113,7 +113,7 @@ function Pane({ canvasId }: { canvasId: string }) {
         {error !== undefined && (
           <div data-canvas-error role="alert" className="flex shrink-0 items-center gap-2 border-b border-danger bg-bg-raised py-1 pr-1 pl-2">
             <span className="min-w-0 flex-1 truncate text-xs text-fg" title={error}>
-              Could not read the canvas: {error}
+              {error}
             </span>
             <Button size="sm" onClick={() => (void loadCards(canvasId), focusPane())} data-canvas-retry>
               Retry

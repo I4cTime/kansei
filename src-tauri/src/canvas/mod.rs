@@ -19,9 +19,9 @@ mod store;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
@@ -34,8 +34,11 @@ use store::CanvasCard;
 
 /// Set for every pty: the absolute path of the tab's canvas dir.
 pub const ENV: &str = "KANSEI_CANVAS";
-/// `gc` keeps the canvas of a closed tab this long after its last card.
-const GC_CANVAS_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// An empty file in a canvas dir that no open tab owns; its modification time
+/// is when `gc` first saw the canvas without a tab.
+const ORPHAN_MARKER: &str = ".orphaned";
+/// `gc` keeps a canvas this long after it was marked.
+const ORPHAN_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 // ---------------------------------------------------------------------------
 // Paths and ids
@@ -134,30 +137,52 @@ fn older_than(t: SystemTime, now: SystemTime, age: Duration) -> bool {
     now.duration_since(t).is_ok_and(|d| d > age)
 }
 
-/// The newest modification time of a file below `dir`, or of `dir` itself when
-/// it holds no file. Symlinks are not followed, and nothing Kansei writes is
-/// deeper than `cards/<cardId>/<file>`.
-fn newest_mtime(dir: &Path) -> Option<SystemTime> {
-    fn files(dir: &Path, levels: u32, newest: &mut Option<SystemTime>) {
-        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let Ok(meta) = e.metadata() else { continue };
-            if !meta.is_dir() {
-                *newest = (*newest).max(meta.modified().ok());
-            } else if levels > 0 {
-                files(&e.path(), levels - 1, newest);
-            }
-        }
+/// When the canvas was marked as an orphan, None while it is not. Anything but
+/// a regular file at the marker's name is an error.
+fn orphaned_at(marker: &Path) -> io::Result<Option<SystemTime>> {
+    match fs::symlink_metadata(marker) {
+        Ok(m) if m.is_file() => m.modified().map(Some),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    let mut newest = None;
-    files(dir, 2, &mut newest);
-    newest.or_else(|| fs::metadata(dir).and_then(|m| m.modified()).ok())
 }
 
-/// Remove every canvas not in `keep` whose newest file is older than 14 days,
-/// and the stale `.tmp-*` dirs of the others. Names that are not canvas ids
-/// are left alone. Returns how many canvases went.
-fn gc(root: &Path, keep: &HashSet<String>, now: SystemTime) -> usize {
-    let mut removed = 0;
+/// Update the marker of one canvas; true when the canvas has been an orphan
+/// for long enough to go.
+fn orphan_expired(marker: &Path, owned: bool, now: SystemTime) -> io::Result<bool> {
+    match (orphaned_at(marker)?, owned) {
+        (None, true) => Ok(false),
+        (Some(_), true) => fs::remove_file(marker).map(|()| false),
+        // `create_new` never follows or replaces what is there.
+        (None, false) => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(marker)
+            .map(|_| false),
+        (Some(since), false) => Ok(older_than(since, now, ORPHAN_AGE)),
+    }
+}
+
+/// What a [`gc`] run did.
+#[derive(Default)]
+struct Swept {
+    /// How many canvases went.
+    removed: usize,
+    /// Markers that could not be used, with the reason; their canvases stay.
+    bad_markers: Vec<(PathBuf, String)>,
+}
+
+/// Mark every canvas not in `keep`, remove those marked more than 14 days ago
+/// and unmark those in `keep`. Sweep the stale `.tmp-*` dirs of the canvases
+/// that stay. Names that are not canvas ids are left alone.
+fn gc(root: &Path, keep: &HashSet<String>, now: SystemTime) -> Swept {
+    let mut swept = Swept::default();
     for e in fs::read_dir(root).into_iter().flatten().flatten() {
         let name = e.file_name();
         let Some(id) = name.to_str().filter(|n| valid_canvas_id(n)) else {
@@ -167,17 +192,20 @@ fn gc(root: &Path, keep: &HashSet<String>, now: SystemTime) -> usize {
             continue;
         }
         let dir = e.path();
-        if !keep.contains(id)
-            && newest_mtime(&dir).is_some_and(|t| older_than(t, now, GC_CANVAS_AGE))
-        {
-            removed += usize::from(fs::remove_dir_all(&dir).is_ok());
-            continue;
+        let marker = dir.join(ORPHAN_MARKER);
+        match orphan_expired(&marker, keep.contains(id), now) {
+            Ok(true) => {
+                swept.removed += usize::from(fs::remove_dir_all(&dir).is_ok());
+                continue;
+            }
+            Ok(false) => {}
+            Err(why) => swept.bad_markers.push((marker, why.to_string())),
         }
         if let Ok(Some(cards)) = store::real_cards(&dir) {
             store::sweep_tmp(&cards, now);
         }
     }
-    removed
+    swept
 }
 
 // ---------------------------------------------------------------------------
@@ -196,13 +224,13 @@ fn emit_changed(app: &AppHandle, canvas_id: &str) {
     let _ = app.emit("canvas:changed", ChangedEvent { canvas_id });
 }
 
-/// Log an unreadable card the first time it is seen: the list is read again on
-/// every change.
-fn note_skipped(dir: &Path, why: &str) {
+/// Log a problem with a path the first time it is seen: the list is read again
+/// on every change.
+fn note_once(path: &Path, what: &str, why: &str) {
     static SEEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
     let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
-    if seen.insert(dir.to_path_buf()) {
-        crate::watchdog::note(&format!("canvas: skipped card {}: {why}", dir.display()));
+    if seen.insert(path.to_path_buf()) {
+        crate::watchdog::note(&format!("canvas: {what} {}: {why}", path.display()));
     }
 }
 
@@ -221,7 +249,7 @@ pub async fn canvas_list(canvas_id: String) -> Result<Vec<CanvasCard>, String> {
     blocking(move || {
         let (cards, skipped) = store::list(&canvas_dir(&root()?, &canvas_id)?)?;
         for (dir, why) in skipped {
-            note_skipped(&dir, &why);
+            note_once(&dir, "skipped card", &why);
         }
         Ok(cards)
     })
@@ -261,9 +289,15 @@ pub async fn canvas_clear(app: AppHandle, canvas_id: String) -> Result<(), Strin
 #[tauri::command]
 pub async fn canvas_gc(keep: Vec<String>) -> Result<(), String> {
     blocking(move || {
-        let removed = gc(&root()?, &keep.into_iter().collect(), SystemTime::now());
-        if removed > 0 {
-            crate::watchdog::note(&format!("canvas: gc removed {removed} old canvases"));
+        let swept = gc(&root()?, &keep.into_iter().collect(), SystemTime::now());
+        if swept.removed > 0 {
+            crate::watchdog::note(&format!(
+                "canvas: gc removed {} old canvases",
+                swept.removed
+            ));
+        }
+        for (marker, why) in swept.bad_markers {
+            note_once(&marker, "orphan marker not used", &why);
         }
         Ok(())
     })
@@ -393,54 +427,130 @@ mod tests {
         assert!(!tmp.path().join("x").exists());
     }
 
+    /// A canvas with one card whose files are `days` old.
+    fn old_canvas(root: &Path, id: &str, days: u32) -> PathBuf {
+        let card = root.join(id).join("cards/1798675200000-0a1b2c3d");
+        fs::create_dir_all(&card).unwrap();
+        for name in ["asset", "card.json"] {
+            fs::write(card.join(name), "x").unwrap();
+            age(&card.join(name), DAY * days);
+        }
+        root.join(id)
+    }
+
+    fn run_gc(root: &Path, keep: &[&str]) -> Swept {
+        let keep = keep.iter().map(|s| s.to_string()).collect();
+        gc(root, &keep, SystemTime::now())
+    }
+
     #[test]
-    fn gc_removes_old_unowned_canvases_and_stale_tmp() {
+    fn gc_counts_from_the_first_time_without_a_tab() {
         let tmp = tempfile::tempdir().unwrap();
         let root = root_under(tmp.path());
-        let canvas = |id: &str, days: u32| {
-            let card = root.join(id).join("cards/1798675200000-0a1b2c3d");
-            fs::create_dir_all(&card).unwrap();
-            for (name, extra) in [("asset", 30), ("card.json", 0)] {
-                let f = card.join(name);
-                fs::write(&f, "x").unwrap();
-                age(&f, DAY * (days + extra));
-            }
+        let canvas = old_canvas(&root, "c1", 99);
+        let marker = canvas.join(ORPHAN_MARKER);
+
+        // Old cards alone are no reason to go: the first run only marks.
+        assert_eq!(run_gc(&root, &[]).removed, 0);
+        let meta = fs::symlink_metadata(&marker).unwrap();
+        assert!(meta.is_file() && meta.len() == 0);
+        assert_eq!(mode(&marker), 0o600);
+
+        // A later run does not restart the count.
+        age(&marker, DAY * 13);
+        let marked = fs::metadata(&marker).unwrap().modified().unwrap();
+        assert_eq!(run_gc(&root, &[]).removed, 0);
+        assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), marked);
+
+        // A tab that owns it again does.
+        age(&marker, DAY * 15);
+        assert_eq!(run_gc(&root, &["c1"]).removed, 0);
+        assert!(!marker.exists());
+        assert!(canvas.join("cards/1798675200000-0a1b2c3d").exists());
+        assert_eq!(run_gc(&root, &[]).removed, 0);
+
+        age(&marker, DAY * 15);
+        let swept = run_gc(&root, &[]);
+        assert_eq!((swept.removed, swept.bad_markers.len()), (1, 0));
+        assert!(!canvas.exists());
+        assert_eq!(run_gc(&tmp.path().join("nope"), &[]).removed, 0);
+    }
+
+    #[test]
+    fn gc_leaves_a_canvas_with_an_unusable_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root_under(tmp.path());
+        let outside = tmp.path().join("outside");
+        fs::write(&outside, "mine").unwrap();
+        age(&outside, DAY * 99);
+        let missing = tmp.path().join("missing");
+        let link = |to: &Path, id: &str| {
+            let marker = old_canvas(&root, id, 99).join(ORPHAN_MARKER);
+            std::os::unix::fs::symlink(to, marker).unwrap();
         };
-        canvas("kept", 40);
-        canvas("old", 15);
-        canvas("recent", 13);
-        let empty = root.join("empty-old/cards");
-        fs::create_dir_all(&empty).unwrap();
-        age(&root.join("empty-old"), DAY * 15);
-        fs::create_dir_all(root.join("empty-new/cards")).unwrap();
-        fs::write(root.join("mcp.json"), "{}").unwrap();
-        age(&root.join("mcp.json"), DAY * 99);
-        fs::create_dir_all(root.join("not an id")).unwrap();
-        age(&root.join("not an id"), DAY * 99);
+        link(&outside, "link");
+        link(&missing, "dangling");
+        fs::create_dir(old_canvas(&root, "dir", 99).join(ORPHAN_MARKER)).unwrap();
+        age(&root.join("dir").join(ORPHAN_MARKER), DAY * 99);
+        store::tests::fifo(&old_canvas(&root, "fifo", 99).join(ORPHAN_MARKER));
 
-        let stale = root.join("kept/cards/.tmp-1798675200000-0a1b2c3e");
-        let fresh = root.join("kept/cards/.tmp-1798675200000-0a1b2c3f");
-        for d in [&stale, &fresh] {
-            fs::create_dir(d).unwrap();
-            fs::write(d.join("asset"), "x").unwrap();
+        let ids = ["link", "dangling", "dir", "fifo"];
+        for keep in [&[][..], &ids, &[]] {
+            let swept = run_gc(&root, keep);
+            assert_eq!((swept.removed, swept.bad_markers.len()), (0, 4));
+            for id in ids {
+                assert!(root.join(id).join("cards").exists(), "{id}");
+                let marker = root.join(id).join(ORPHAN_MARKER);
+                assert!(fs::symlink_metadata(marker).is_ok(), "{id}");
+            }
+            assert_eq!(fs::read(&outside).unwrap(), b"mine");
+            assert!(!missing.exists());
         }
-        age(&stale, Duration::from_secs(61));
+    }
 
-        let keep = HashSet::from(["kept".to_owned()]);
-        assert_eq!(gc(&root, &keep, SystemTime::now()), 2);
-        let mut left: Vec<String> = fs::read_dir(&root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            ["empty-new", "kept", "mcp.json", "not an id", "recent"]
-        );
-        assert!(!stale.exists());
-        assert!(fresh.exists());
-        assert!(root.join("kept/cards/1798675200000-0a1b2c3d").exists());
-        assert_eq!(gc(&tmp.path().join("nope"), &keep, SystemTime::now()), 0);
+    #[test]
+    fn the_orphan_marker_is_no_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root_under(tmp.path());
+        let canvas = root.join("c1");
+        let add = || store::add(&canvas, store::tests::inline(store::tests::PNG)).unwrap();
+        let first = add();
+        run_gc(&root, &[]);
+        let second = add();
+        let (cards, skipped) = store::list(&canvas).unwrap();
+        assert_eq!(cards, [second, first]);
+        assert!(skipped.is_empty());
+        store::clear(&canvas).unwrap();
+        assert!(canvas.join(ORPHAN_MARKER).exists());
+    }
+
+    #[test]
+    fn gc_sweeps_stale_tmp_and_leaves_other_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root_under(tmp.path());
+        for id in ["kept", "orphan"] {
+            let cards = old_canvas(&root, id, 99).join("cards");
+            for name in ["0a1b2c3e", "0a1b2c3f"] {
+                fs::create_dir(cards.join(format!(".tmp-1798675200000-{name}"))).unwrap();
+            }
+            age(
+                &cards.join(".tmp-1798675200000-0a1b2c3e"),
+                Duration::from_secs(61),
+            );
+        }
+        fs::write(root.join("mcp.json"), "{}").unwrap();
+        fs::create_dir(root.join("not an id")).unwrap();
+
+        assert_eq!(run_gc(&root, &["kept"]).removed, 0);
+        for id in ["kept", "orphan"] {
+            let cards = root.join(id).join("cards");
+            assert!(!cards.join(".tmp-1798675200000-0a1b2c3e").exists());
+            assert!(cards.join(".tmp-1798675200000-0a1b2c3f").exists());
+            assert!(cards.join("1798675200000-0a1b2c3d").exists());
+        }
+        assert!(!root.join("kept").join(ORPHAN_MARKER).exists());
+        assert!(root.join("mcp.json").exists());
+        assert_eq!(fs::read_dir(root.join("not an id")).unwrap().count(), 0);
     }
 
     #[test]
@@ -462,8 +572,8 @@ mod tests {
             fs::create_dir_all(root.join(id)).unwrap();
             link(&root.join(id).join("cards"));
         }
-        fs::write(root.join("old/file"), "x").unwrap();
-        age(&root.join("old/file"), DAY * 99);
+        fs::write(root.join("old").join(ORPHAN_MARKER), "").unwrap();
+        age(&root.join("old").join(ORPHAN_MARKER), DAY * 99);
         // A card dir and a temp dir are links, and a temp name is not ours.
         let cards = root.join("open/cards");
         fs::create_dir_all(cards.join(".tmp-build")).unwrap();
@@ -476,6 +586,7 @@ mod tests {
         let keep = HashSet::from(["kept".to_owned(), "open".to_owned()]);
         let later = SystemTime::now() + DAY * 30;
         gc(&root, &keep, later);
+        assert!(!project.join(ORPHAN_MARKER).exists());
         for v in &victims {
             assert!(v.join("main.rs").exists());
         }

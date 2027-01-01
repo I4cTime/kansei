@@ -93,6 +93,8 @@ it runs. Until the first tag, build from source as below.
   [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
 - The [`gh` CLI](https://cli.github.com), logged in with the `project` scope,
   for the Board panel only.
+- `wl-clipboard` (Wayland) or `xclip` (X11), only for copying images from the
+  canvas (see [Run](#run)).
 - Omarchy is optional: when it is present, themes can follow it.
 
 ### Arch Linux (and Omarchy)
@@ -324,6 +326,47 @@ manager on the editor, or picking files with "@", inserts `@path`
 references, relative inside the tab's project. Drag the drawer's bottom edge
 to resize it (up to 60 % of the column), double click it for the default.
 
+**Canvas**: a pane to the right of the terminal for what a terminal cannot
+draw. Each tab has its own, and any program in the tab can add a card to it:
+
+```sh
+kansei show shot.png
+kansei show --title "Before the fix" build/before.webp
+some-plotter | kansei show --kind image -     # stdin needs --kind
+```
+
+The full form is `kansei show [--kind <kind>] [--title <text>] <path | ->`. It
+prints the card's id, and it works in Kansei's tabs only: the tab's
+`KANSEI_CANVAS` variable names its canvas. This build shows images: PNG, JPEG,
+GIF, WebP, AVIF and SVG, recognised by the file's bytes, not its name (a name
+with another extension needs `--kind image`). An image can have up to 32 MiB
+and 64 megapixels; a tab keeps its newest 200 cards and at most 1 GiB, and the
+oldest go first. Charts, documents, HTML pages, audio and video, a pop-out
+window and tools that let Claude add cards itself are coming in later builds.
+
+The pane opens by itself when a card arrives in the active tab, or when you
+switch to a tab with new cards, and the keyboard stays in the terminal. Turn
+that off in Settings, This app, Canvas, "Open the pane when a card arrives"
+(`canvasAutoOpen` in prefs.json). With it off, or when the window leaves less
+than 640 px for the terminal and the pane together, a dot on the tab and a
+count on the rail's canvas button show the new cards instead. Ctrl+Shift+G, the
+canvas button after the pencil in the tab rail, and "Open canvas" in the
+palette open and close it. Drag the pane's left edge to resize it (320 px up to
+60 % of the width), double click it for the default.
+
+Cards are listed newest first. A card's buttons copy it (the image, or an SVG's
+source, or the path of the file), expand it to fill the pane (Esc or Back
+returns) and delete it; Clear in the header deletes all of them, after asking.
+Copying an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
+copies kept in `~/.local/share/kansei/canvas/`, so they outlive the original
+file and come back with their tab after a restart. Closing a tab leaves its
+cards on disk; Kansei removes them 14 days after the first start that finds
+the canvas without a tab.
+
+In a dev build, `kansei` on your PATH may be an installed release, which can be
+older and lack `show`: run the dev binary instead
+(`src-tauri/target/debug/kansei show shot.png`).
+
 **Project accents**: every workspace project has a colour from the terminal
 palette (red, yellow, green, cyan, blue, magenta), picked from a hash of its
 path or set in the Projects panel's Edit sheet (Accent: Auto or one of the
@@ -550,7 +593,8 @@ Ctrl+Shift+H opens Hooks and Ctrl+Shift+, Settings (Plugins has no key; use
 the palette), Ctrl+Shift+P toggles the command palette (see
 [Panels](#panels)), Ctrl+Shift+\\ toggles the split terminal and Ctrl+Shift+Space the
 prompt scratchpad (see [Run](#run); inside it Ctrl+Enter sends, Ctrl+Shift+Enter
-pastes, Ctrl+L clears, Esc returns to the terminal), Ctrl+Shift+F finds in the terminal (see [Run](#run); Enter and Shift+Enter step, Esc closes), Esc closes the editor sheet, the palette and the
+pastes, Ctrl+L clears, Esc returns to the terminal), Ctrl+Shift+G toggles the
+canvas (see [Run](#run); inside it Esc leaves an expanded card), Ctrl+Shift+F finds in the terminal (see [Run](#run); Enter and Shift+Enter step, Esc closes), Esc closes the editor sheet, the palette and the
 Projects, Board and Calendar sheets, Ctrl+S saves in the editor, Ctrl+Enter saves the Edit sheet,
 Ctrl+Shift+C / V copy and paste in the terminal.
 

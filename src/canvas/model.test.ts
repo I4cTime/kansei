@@ -13,6 +13,7 @@ import {
   kindLabel,
   nextUnseen,
   pixelSize,
+  readErrorText,
   roomToAutoOpen,
   sortCards,
   unseenText,
@@ -94,6 +95,14 @@ describe("clampCanvasWidth", () => {
     expect(clampCanvasWidth(2000, 0)).toBe(2000);
     expect(clampCanvasWidth(9000, 0)).toBe(4000);
     expect(clampCanvasWidth(Number.NaN, 0)).toBe(480);
+  });
+});
+
+describe("readErrorText", () => {
+  it("says the prefix once", () => {
+    expect(readErrorText("no")).toBe("Could not read the canvas: no");
+    expect(readErrorText("could not read the canvas: /x/cards is not a directory")).toBe("Could not read the canvas: /x/cards is not a directory");
+    expect(readErrorText("  ")).toBe("Could not read the canvas");
   });
 });
 

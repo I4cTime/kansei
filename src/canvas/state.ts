@@ -14,7 +14,7 @@ import { store, toastError, toastInfo } from "../app/store";
 import { streaks } from "../app/streaks";
 import { activeTabAtom, tabsAtom, updateTab } from "../app/tabState";
 import { focusTerminal } from "../app/terminals";
-import { arrivedIds, copyActions, nextUnseen, roomToAutoOpen, sortCards, type CanvasCard, type CopyAction } from "./model";
+import { arrivedIds, copyActions, nextUnseen, readErrorText, roomToAutoOpen, sortCards, type CanvasCard, type CopyAction } from "./model";
 
 /** Cards per canvas id, newest first; a canvas not read yet has no entry. */
 export const cardsAtom = atom<Record<string, CanvasCard[]>>({});
@@ -80,8 +80,9 @@ export async function loadCards(id: string): Promise<void> {
     // The tab closed meanwhile, or a newer read already worked.
     if (followed.get(id) !== f || seq < f.done) return;
     f.failed = Math.max(f.failed, seq);
-    store.set(errorsAtom, { ...store.get(errorsAtom), [id]: e instanceof Error ? e.message : String(e) });
-    if (streaks.fail(streak)) toastError(e, "Could not read the canvas");
+    const text = readErrorText(e instanceof Error ? e.message : String(e));
+    store.set(errorsAtom, { ...store.get(errorsAtom), [id]: text });
+    if (streaks.fail(streak)) toastError(text);
     return;
   }
   if (followed.get(id) !== f || seq < f.done) return;

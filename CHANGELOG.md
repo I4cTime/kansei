@@ -54,6 +54,29 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Canvas** (2026-12-31). A pane to the right of the terminal for what a
+  terminal cannot draw. Any program in a tab adds a card with
+  `kansei show [--kind <kind>] [--title <text>] <path | ->`; the tab's pty gets
+  `KANSEI_CANVAS`, which names its canvas. This first stage shows images (PNG,
+  JPEG, GIF, WebP, AVIF, SVG, recognised by their bytes; up to 32 MiB and 64
+  megapixels each). Charts, documents, pages, audio and video, the pop-out
+  window and the tools for Claude follow in later builds. The pane opens by
+  itself when a card arrives in the active tab, or on switching to a tab with
+  new cards, without taking the keyboard from the terminal; with the setting
+  off, or in a row under 640 px, a dot on the tab and a count on the rail's new
+  canvas button show them instead. Ctrl+Shift+G, that button and the palette's
+  "Open canvas" and "Close canvas" toggle it. Each card can be copied (the
+  image through `wl-copy` or `xclip`, an SVG's source, the file's path),
+  expanded and deleted; Clear, also "Clear canvas" in the palette, asks first.
+  Cards are copies in the data dir (`canvas/`), at most 200 cards and 1 GiB per
+  tab, and come back with their tab after a restart (`canvas` and `canvasOpen`
+  per tab in tabs.json); a closed tab's canvas is removed 14 days after the
+  first start that finds it without a tab. Settings, This app, Canvas: "Open the
+  pane when a card arrives" (`canvasAutoOpen`, default on); the pane's width is
+  `canvasWidth` (default 480). New commands `canvas_watch`, `canvas_list`,
+  `canvas_text`, `canvas_path`, `canvas_copy_image`, `canvas_delete`,
+  `canvas_clear` and `canvas_gc`, the event `canvas:changed`, and a read-only
+  `kcanvas:` protocol that serves card images to the webview.
 - **Plugins panel** (2026-12-14). A new sidebar panel after Skills lists the
   installed Claude Code plugins (`~/.claude/plugins/installed_plugins.json`)
   grouped by marketplace, with a search box over names, descriptions and

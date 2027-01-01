@@ -24,7 +24,9 @@ depends=(
   'hicolor-icon-theme'
 )
 makedepends=('cargo' 'nodejs' 'pnpm' 'git')
-optdepends=('claude-code: the CLI the terminal tabs run')
+optdepends=('claude-code: the CLI the terminal tabs run'
+            'wl-clipboard: copy an image from a canvas card on Wayland'
+            'xclip: copy an image from a canvas card on X11')
 # Keep the symbol table so stacks the watchdog captures (eu-stack) name the
 # Rust frames: makepkg must not strip, and build() turns off Cargo's own
 # release-profile strip. No separate debug package.

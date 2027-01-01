@@ -183,7 +183,7 @@ describe("canvas reads", () => {
     await settle();
     expect(ids("c-b")).toEqual(["3"]);
     // The newest read failed, so Retry stays on offer until one works.
-    expect(store.get(s.errorsAtom)).toEqual({ "c-b": "disk gone" });
+    expect(store.get(s.errorsAtom)).toEqual({ "c-b": "Could not read the canvas: disk gone" });
     void s.loadCards("c-b");
     calls[4].ok([at("4")]);
     await settle();
@@ -198,7 +198,7 @@ describe("canvas reads", () => {
     calls[0].fail(new Error("no"));
     calls[1].fail(new Error("no"));
     await settle();
-    expect(store.get(s.errorsAtom)).toEqual({ "c-a": "no" });
+    expect(store.get(s.errorsAtom)).toEqual({ "c-a": "Could not read the canvas: no" });
     expect(ids("c-a")).toHaveLength(1);
     expect(toasts()).toEqual(["error: Could not read the canvas: no"]);
     void s.loadCards("c-a");

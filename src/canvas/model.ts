@@ -58,6 +58,16 @@ export function roomToAutoOpen(row: number): boolean {
   return row <= 0 || row >= CANVAS_AUTO_OPEN_MIN;
 }
 
+/**
+ * The text for a failed canvas read. The Rust side already starts its own
+ * message with "could not read the canvas", so that is not said twice.
+ */
+export function readErrorText(message: string): string {
+  const m = message.trim();
+  if (/^could not read the canvas\b/i.test(m)) return m.charAt(0).toUpperCase() + m.slice(1);
+  return m ? `Could not read the canvas: ${m}` : "Could not read the canvas";
+}
+
 /** Newest first, by id; the given array is not changed. */
 export function sortCards(cards: readonly CanvasCard[]): CanvasCard[] {
   return [...cards].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
