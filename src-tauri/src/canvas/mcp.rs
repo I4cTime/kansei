@@ -161,11 +161,12 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             "Show an HTML page: an interactive demo, a layout mock-up, a visual explanation. Use \
              chart, document or image instead when one of those fits. A card appears in the canvas \
              pane next to the terminal, and the page opens in a window of its own when the user \
-             presses \"Open page\". It has no network at all, so everything must be inline: styles \
-             and scripts in the page, images and fonts as data: URLs; no CDN scripts, no web \
-             fonts, no remote images, no fetch. Scripts run; links, forms, pop-ups, dialogs and \
-             storage do not work. Give either html or path, not both. Limit: 4 MiB. The user can \
-             use the page and copy its source; nothing comes back to you.",
+             presses \"Open page\", not before. Scripts run, but the page has no network at all, no \
+             name lookup, no storage and no sound, so everything must be inline: styles and scripts \
+             in the page, images and fonts as data: URLs; no CDN scripts, no web fonts, no fetch. \
+             Links, forms, pop-ups, dialogs and clipboard access from script do not work. Give \
+             either html or path, not both. Limit: 4 MiB. The user can use the page and copy its \
+             source; nothing comes back to you.",
             json!({
                 "html": { "type": "string", "description": "The complete HTML document" },
                 "path": {

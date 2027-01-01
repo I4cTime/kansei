@@ -9,11 +9,10 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,24 +21,87 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::store;
 
+/// How a helper ends when it was not simply closed.
+pub(super) const NOT_ISOLATED: i32 = 3;
+pub(super) const NO_VIEW: i32 = 4;
+pub(super) const BAD_INPUT: i32 = 5;
+pub(super) const OUT_OF_MEMORY: i32 = 6;
+pub(super) const CRASHED: i32 = 7;
+/// Debug builds only: with this set, a helper prints every title its page gives
+/// itself to stderr, so a probe page can report what it found.
+pub(super) const PROBE: &str = "KANSEI_PAGE_PROBE";
+
 const MAX_OPEN: usize = 4;
 /// How long a child may take to end once its stdin is closed.
 const GRACE: Duration = Duration::from_secs(2);
 /// No end is reported sooner than this after the start: the webview has to
 /// have the answer of `canvas_open_page` first.
 const SETTLE: Duration = Duration::from_millis(300);
-/// The last bytes of a child's stderr that are kept.
-const TAIL: usize = 4096;
 
 /// The limits of a page's scope. The kernel enforces them on every process in
 /// it; going over the memory ends them all.
 const LIMITS: [&str; 5] = [
-    "MemoryMax=1G",
+    "MemoryMax=768M",
     "MemorySwapMax=0",
     "OOMPolicy=kill",
     "TasksMax=256",
     "CPUQuota=150%",
 ];
+
+/// What a page's processes get of Kansei's environment, when it is set; also
+/// everything that starts with one of [`PASSED_PREFIXES`]. A list of what may
+/// pass, not of what may not: Kansei's own environment can hold tokens, and
+/// some variables load code into a program or turn WebKit's sandbox off.
+const PASSED: [&str; 13] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "WAYLAND_DISPLAY",
+    // For `systemd-run`; the helper drops it.
+    "DBUS_SESSION_BUS_ADDRESS",
+    "GTK_THEME",
+    "GDK_SCALE",
+    "KANSEI_NVIDIA_ENV",
+];
+const PASSED_PREFIXES: [&str; 2] = ["LC_", "XCURSOR_"];
+
+type Vars = Vec<(OsString, OsString)>;
+
+/// The environment of a page's processes, out of `vars`. `debug`: a debug
+/// build, which may have the probe channel. On X11 WebKit would hand the page's
+/// process the X socket, which separates nothing, so there has to be Wayland.
+fn environment(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+    debug: bool,
+) -> Result<Vars, &'static str> {
+    let passed = |name: &str| {
+        PASSED.contains(&name)
+            || PASSED_PREFIXES.iter().any(|p| name.starts_with(p))
+            || (debug && name == PROBE)
+    };
+    // Inside an AppImage WebKit's own programs live under a mount in `/tmp`,
+    // which the helper hides, and nobody has tried a bundle yet: refuse with a
+    // reason that says so, not with a page that "stopped working".
+    let mut bundled = false;
+    let vars: Vars = vars
+        .inspect(|(name, value)| bundled |= name == "APPIMAGE" && !value.is_empty())
+        .filter(|(name, _)| name.to_str().is_some_and(passed))
+        .collect();
+    if bundled {
+        return Err("page windows are not available in the AppImage yet");
+    }
+    let wayland =
+        |(name, value): &(OsString, OsString)| name == "WAYLAND_DISPLAY" && !value.is_empty();
+    if !vars.iter().any(wayland) {
+        return Err("page windows need a Wayland session");
+    }
+    Ok(vars)
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -59,6 +121,7 @@ fn argv(unit: &str, program: &Path, asset: &Path, title: &str) -> Vec<OsString> 
     .map(Into::into)
     .into();
     args.push(format!("--unit={unit}").into());
+    args.push("--description=Kansei page window".into());
     for limit in LIMITS {
         args.extend(["-p".into(), limit.into()]);
     }
@@ -74,37 +137,25 @@ fn argv(unit: &str, program: &Path, asset: &Path, title: &str) -> Vec<OsString> 
 }
 
 /// What the card says about a page that ended; None after a normal close.
-/// `asked`: Kansei ended it. `stderr` is the end of what it printed.
-fn reason(asked: bool, code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<String> {
-    let told = || {
-        let last = |ours: bool| {
-            stderr
-                .lines()
-                .rev()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| line.strip_prefix("kansei: ").ok_or(line))
-                .find_map(|line| match line {
-                    Ok(line) => Some(line),
-                    Err(line) => (!ours).then_some(line),
-                })
-        };
-        last(true).or_else(|| last(false)).map(|line| {
-            let line: String = line.chars().take(300).collect();
-            line.trim_end_matches('.').to_owned()
-        })
+/// `asked`: Kansei ended it.
+fn reason(asked: bool, code: Option<i32>, signal: Option<i32>) -> Option<String> {
+    let why = match (code, signal) {
+        _ if asked => return None,
+        (Some(0), _) => return None,
+        // The kernel ends the scope with SIGKILL when it is over its limit.
+        (Some(OUT_OF_MEMORY), _) | (None, Some(libc::SIGKILL)) => {
+            return Some("This page was stopped: it used too much memory".into());
+        }
+        (Some(CRASHED), _) | (None, _) => {
+            return Some("This page stopped working".into());
+        }
+        (Some(NOT_ISOLATED), _) => "it could not be isolated on this system",
+        (Some(NO_VIEW), _) => "the page view could not start",
+        (Some(BAD_INPUT), _) => "the page file could not be read",
+        // `systemd-run` itself (1), or GTK when it loses the compositor.
+        _ => "the page window could not be started",
     };
-    match (code, signal) {
-        _ if asked => None,
-        (Some(0), _) => None,
-        // The kernel ends the scope this way when it is over its limit.
-        (_, Some(libc::SIGKILL)) => Some("This page was stopped: it used too much memory".into()),
-        (Some(code), _) => Some(format!(
-            "Could not open the page: {}",
-            told().unwrap_or_else(|| format!("its process ended with code {code}"))
-        )),
-        _ => Some("This page stopped working".into()),
-    }
+    Some(format!("Could not open the page: {why}"))
 }
 
 /// An open page. Everything of a child ends with its scope.
@@ -176,27 +227,6 @@ fn clear_scope(unit: &str) {
     let _ = cmd.status();
 }
 
-/// Read to the end and keep the last [`TAIL`] bytes: a child whose stderr is
-/// not read would block.
-fn tail(mut from: impl Read) -> String {
-    let (mut kept, mut buf) = (Vec::new(), [0; 1024]);
-    while let Ok(n @ 1..) = from.read(&mut buf) {
-        kept.extend(&buf[..n]);
-        kept.drain(..kept.len().saturating_sub(TAIL));
-    }
-    String::from_utf8_lossy(&kept).into_owned()
-}
-
-fn tail_in_background(stderr: Option<ChildStderr>) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    if let Some(stderr) = stderr {
-        let _ = thread::Builder::new()
-            .name("canvas-page-err".into())
-            .spawn(move || tx.send(tail(stderr)));
-    }
-    rx
-}
-
 /// Canvas id and card id.
 type Key = (String, String);
 type OpenPages = Arc<Mutex<HashMap<Key, Arc<Page>>>>;
@@ -215,13 +245,16 @@ impl Pages {
         format!("kansei-page-{}-{n}.scope", std::process::id())
     }
 
-    /// Start the page of a card with `spawn`, whose child must have stdin and
-    /// stderr piped. `on_end` gets the reason when it has ended.
+    /// Start the page of a card with `spawn`, whose child must have stdin
+    /// piped. `still_there` is asked once the page is on the list: a card that
+    /// was deleted just before was not found open by its deletion, so the page
+    /// is ended here. `on_end` gets the reason when it has ended.
     fn start(
         &self,
         key: Key,
         unit: String,
         spawn: impl FnOnce() -> Result<Child, String>,
+        still_there: impl FnOnce() -> Result<(), String>,
         on_start: impl FnOnce(),
         on_end: impl FnOnce(Option<String>) + Send + 'static,
     ) -> Result<(), String> {
@@ -235,7 +268,6 @@ impl Pages {
         }
         let mut child = spawn()?;
         let started = Instant::now();
-        let stderr = tail_in_background(child.stderr.take());
         let page = Arc::new(Page {
             unit,
             stdin: Mutex::new(child.stdin.take()),
@@ -249,17 +281,13 @@ impl Pages {
             move || {
                 let status = page.wait();
                 clear_scope(&page.unit);
-                // Ends with the last process that could write to it.
-                let stderr = stderr
-                    .recv_timeout(Duration::from_secs(1))
-                    .unwrap_or_default();
                 lock(&all).remove(&key);
                 *lock(&page.ended) = true;
                 page.ended_cv.notify_all();
                 let (code, signal) = status.map_or((None, None), |s| {
                     (s.code(), std::os::unix::process::ExitStatusExt::signal(&s))
                 });
-                let why = reason(page.asked.load(Ordering::SeqCst), code, signal, &stderr);
+                let why = reason(page.asked.load(Ordering::SeqCst), code, signal);
                 thread::sleep(SETTLE.saturating_sub(started.elapsed()));
                 on_end(why);
             }
@@ -274,6 +302,11 @@ impl Pages {
             page.kill();
             let _ = page.wait();
             return Err(format!("Could not open the page: {e}"));
+        }
+        drop(open);
+        if let Err(e) = still_there() {
+            self.end_where(|canvas, card| (canvas, card) == (&key.0, &key.1));
+            return Err(e);
         }
         on_start();
         Ok(())
@@ -347,28 +380,25 @@ fn emit(app: &AppHandle, (canvas_id, card_id): Key, open: bool, reason: Option<S
     let _ = app.emit("canvas:page", event);
 }
 
-/// The command that shows `asset`. Its environment is the app's, without what
-/// belongs to an AppImage (`program` sets its own again) or to a session.
-fn command(systemd_run: &Path, args: &[OsString]) -> Command {
+/// The command for one page, with `vars` as its whole environment. What it
+/// prints goes nowhere: a page could have a say in it.
+fn command(systemd_run: &Path, args: &[OsString], vars: Vars) -> Command {
     let mut cmd = Command::new(systemd_run);
     cmd.args(args)
+        .env_clear()
+        .envs(vars)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .env_remove(super::ENV);
-    for var in crate::pty::CLAUDE_SESSION_VARS {
-        cmd.env_remove(var);
-    }
-    crate::pty::drop_appimage_vars(|var| {
-        cmd.env_remove(var);
-    });
+        .stderr(Stdio::null());
     cmd
 }
 
 /// Open the window of a page card. Blocks: call it off the main thread.
 pub fn open(app: &AppHandle, root: &Path, canvas_id: &str, card_id: &str) -> Result<(), String> {
     let fail = |why: &dyn std::fmt::Display| format!("Could not open the page: {why}");
-    let (card, asset) = store::page(&super::canvas_dir(root, canvas_id)?, card_id)?;
+    let canvas = super::canvas_dir(root, canvas_id)?;
+    let (card, asset) = store::page(&canvas, card_id)?;
+    let vars = environment(std::env::vars_os(), cfg!(debug_assertions)).map_err(|e| fail(&e))?;
     let pages = app.state::<Pages>();
     let unit = pages.unit();
     let key = (canvas_id.to_owned(), card_id.to_owned());
@@ -382,10 +412,11 @@ pub fn open(app: &AppHandle, root: &Path, canvas_id: &str, card_id: &str) -> Res
                 .ok_or_else(|| fail(&"systemd-run was not found"))?;
             let program = super::own_program().map_err(|e| fail(&e))?;
             let args = argv(&unit, &program, &asset, &card.title);
-            command(&systemd_run, &args)
+            command(&systemd_run, &args, vars)
                 .spawn()
                 .map_err(|e| fail(&format_args!("could not run systemd-run: {e}")))
         },
+        || store::page(&canvas, card_id).map(|_| ()),
         move || emit(&started.0, started.1, true, None),
         move |reason| {
             if let Some(why) = &reason {
@@ -398,6 +429,8 @@ pub fn open(app: &AppHandle, root: &Path, canvas_id: &str, card_id: &str) -> Res
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -422,8 +455,9 @@ mod tests {
                 "--collect",
                 "--expand-environment=no",
                 "--unit=kansei-page-1-0.scope",
+                "--description=Kansei page window",
                 "-p",
-                "MemoryMax=1G",
+                "MemoryMax=768M",
                 "-p",
                 "MemorySwapMax=0",
                 "-p",
@@ -444,51 +478,119 @@ mod tests {
     }
 
     #[test]
+    fn only_listed_variables_reach_a_page() {
+        let given = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/u"),
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_RUNTIME_DIR", "/run/user/1"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x"),
+            ("LC_ALL", "C.UTF-8"),
+            ("XCURSOR_SIZE", "24"),
+            ("KANSEI_PAGE_PROBE", "1"),
+            ("GITHUB_TOKEN", "x"),
+            ("SNAP", "x"),
+            ("SNAP_NAME", "x"),
+            ("SNAP_REVISION", "x"),
+            ("LD_PRELOAD", "x"),
+            ("LD_LIBRARY_PATH", "x"),
+            ("GTK_MODULES", "x"),
+            ("GST_PLUGIN_PATH", "x"),
+            ("WEBKIT_ENABLE_DEBUG_PERMISSIONS_IN_SANDBOX", "1"),
+            ("WAYLAND_SOCKET", "3"),
+            ("KANSEI_CANVAS", "x"),
+            ("PATH_X", "x"),
+            ("XLC_ALL", "x"),
+            ("home", "x"),
+        ];
+        let vars = |left_out: &'static str| {
+            let set = given.iter().filter(move |(name, _)| *name != left_out);
+            set.map(|(name, value)| ((*name).into(), (*value).into()))
+        };
+        let names = |debug| -> Vec<String> {
+            let vars = environment(vars(""), debug).unwrap();
+            vars.into_iter()
+                .map(|(name, _)| name.into_string().unwrap())
+                .collect()
+        };
+        let want = [
+            "PATH",
+            "HOME",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "LC_ALL",
+            "XCURSOR_SIZE",
+        ];
+        assert_eq!(names(false), want);
+        assert_eq!(names(true), [&want[..], &["KANSEI_PAGE_PROBE"]].concat());
+
+        let bundled = [
+            ("WAYLAND_DISPLAY".into(), "wayland-1".into()),
+            ("APPIMAGE".into(), "/opt/Kansei.AppImage".into()),
+        ];
+        assert_eq!(
+            environment(bundled.into_iter(), false),
+            Err("page windows are not available in the AppImage yet")
+        );
+
+        let no_wayland = Err("page windows need a Wayland session");
+        assert_eq!(environment(vars("WAYLAND_DISPLAY"), true), no_wayland);
+        let empty = [("WAYLAND_DISPLAY".into(), "".into())];
+        assert_eq!(environment(empty.into_iter(), true), no_wayland);
+    }
+
+    /// The child sees the given variables and nothing of this process.
+    #[test]
+    fn the_environment_is_replaced() {
+        let vars = vec![("LC_ALL".into(), "C".into())];
+        let out = command(Path::new("/usr/bin/env"), &[], vars)
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "LC_ALL=C\n");
+    }
+
+    #[test]
     fn every_end_has_its_reason() {
-        let noise = "Gtk-Message: x\nkansei: no user namespaces.\n\n(WebKit:1): warning\n";
-        for (asked, code, signal, stderr, want) in [
-            (false, Some(0), None, noise, None),
-            (true, None, Some(libc::SIGKILL), "", None),
-            (true, Some(4), None, noise, None),
-            (
-                false,
-                None,
-                Some(libc::SIGKILL),
-                noise,
-                Some("This page was stopped: it used too much memory"),
-            ),
-            (
-                false,
-                None,
-                Some(libc::SIGTRAP),
-                noise,
-                Some("This page stopped working"),
-            ),
-            (false, None, None, "", Some("This page stopped working")),
+        let memory = Some("This page was stopped: it used too much memory");
+        let stopped = Some("This page stopped working");
+        for (asked, code, signal, want) in [
+            (false, Some(0), None, None),
+            (true, None, Some(libc::SIGKILL), None),
+            (true, Some(4), None, None),
+            (true, Some(7), None, None),
+            (false, Some(6), None, memory),
+            (false, None, Some(libc::SIGKILL), memory),
+            (false, Some(7), None, stopped),
+            (false, None, Some(libc::SIGTRAP), stopped),
+            (false, None, None, stopped),
             (
                 false,
                 Some(3),
                 None,
-                noise,
-                Some("Could not open the page: no user namespaces"),
+                Some("Could not open the page: it could not be isolated on this system"),
             ),
-            // systemd-run itself.
             (
                 false,
-                Some(1),
+                Some(4),
                 None,
-                "Failed to connect to bus: No medium found\n",
-                Some("Could not open the page: Failed to connect to bus: No medium found"),
+                Some("Could not open the page: the page view could not start"),
             ),
             (
                 false,
                 Some(5),
                 None,
-                " \n",
-                Some("Could not open the page: its process ended with code 5"),
+                Some("Could not open the page: the page file could not be read"),
+            ),
+            (
+                false,
+                Some(1),
+                None,
+                Some("Could not open the page: the page window could not be started"),
             ),
         ] {
-            let got = reason(asked, code, signal, stderr);
+            let got = reason(asked, code, signal);
             assert_eq!(got.as_deref(), want, "{code:?} {signal:?}");
         }
     }
@@ -511,14 +613,6 @@ mod tests {
         assert_eq!(event(false, Some("x"))["reason"], "x");
     }
 
-    #[test]
-    fn stderr_is_kept_from_the_end() {
-        let long = format!("{}\nlast", "x".repeat(3 * TAIL));
-        let kept = tail(long.as_bytes());
-        assert_eq!(kept.len(), TAIL);
-        assert!(kept.ends_with("x\nlast"));
-    }
-
     fn key(canvas: &str, card: &str) -> Key {
         (canvas.into(), card.into())
     }
@@ -535,10 +629,13 @@ mod tests {
             // No such unit: clearing it does nothing.
             "kansei-page-test.scope".into(),
             || {
-                command(Path::new("/bin/sh"), &["-c".into(), script.into()])
+                let vars = std::env::vars_os().filter(|(name, _)| name == "PATH");
+                let args = ["-c".into(), script.into()];
+                command(Path::new("/bin/sh"), &args, vars.collect())
                     .spawn()
                     .map_err(|e| e.to_string())
             },
+            || Ok(()),
             || {},
             move |reason| tx.send(reason).unwrap(),
         )?;
@@ -577,10 +674,12 @@ mod tests {
     fn a_page_that_ends_on_its_own_says_why() {
         let pages = Pages::default();
         let begun = Instant::now();
-        let ended = start(&pages, key("a", "1"), "echo 'kansei: no luck' >&2; exit 3").unwrap();
+        let ended = start(&pages, key("a", "1"), "exit 3").unwrap();
         assert_eq!(
             ended.recv_timeout(SOON),
-            Ok(Some("Could not open the page: no luck".into()))
+            Ok(Some(
+                "Could not open the page: it could not be isolated on this system".into()
+            ))
         );
         assert!(begun.elapsed() >= SETTLE);
         let ended = start(&pages, key("a", "1"), "kill -9 $$").unwrap();
@@ -596,10 +695,33 @@ mod tests {
             key("a", "1"),
             "x".into(),
             || Err("no".into()),
+            || panic!("asked"),
             || panic!("started"),
             |_| {},
         );
         assert_eq!(res, Err("no".into()));
+        assert!(lock(&pages.open).is_empty());
+    }
+
+    /// The deletion came before the page was on the list, so it ended nothing.
+    #[test]
+    fn a_page_whose_card_went_meanwhile_is_ended() {
+        let pages = Pages::default();
+        let (tx, rx) = mpsc::channel();
+        let res = pages.start(
+            key("a", "1"),
+            "kansei-page-test.scope".into(),
+            || {
+                command(Path::new("/bin/cat"), &[], Vec::new())
+                    .spawn()
+                    .map_err(|e| e.to_string())
+            },
+            || Err("no such card".into()),
+            || panic!("started"),
+            move |reason| tx.send(reason).unwrap(),
+        );
+        assert_eq!(res, Err("no such card".into()));
+        assert_eq!(rx.recv_timeout(SOON), Ok(None));
         assert!(lock(&pages.open).is_empty());
     }
 

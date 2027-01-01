@@ -2,21 +2,27 @@
 //! process of its own (CONTRACT.md "Page cards in a window of their own").
 //!
 //! The page is HTML with scripts that nobody vouches for. What keeps it in:
-//! this process and everything it starts have no network device (a network
-//! namespace of their own), the scope it is started in ([`super::pages`]) has
-//! kernel limits, WebKit's own sandbox is on, and one content security policy
-//! replaces whatever the page brings. Nothing of the app is here: no Tauri, no
-//! message handler, no URI scheme. When one of these cannot be had, the page is
-//! not shown.
+//! this process and everything it starts have no network device and see no
+//! socket that answers for the network, the session or the system (namespaces
+//! of their own, [`isolate`]), the scope it is started in ([`super::pages`])
+//! has kernel limits, WebKit's own sandbox is on, and one content security
+//! policy replaces whatever the page brings. Nothing of the app is here: no
+//! Tauri, no message handler, no URI scheme. When one of these cannot be had,
+//! the page is not shown.
 //!
 //! Exit codes: 0 closed, 3 could not isolate, 4 could not start the view, 5 bad
-//! arguments or file. The last line on stderr that starts with "kansei: " says
-//! why.
+//! arguments or file, 6 the page used too much memory, 7 the page's process
+//! ended by itself. A line on stderr says why, for a run by hand.
 
 use std::cell::Cell;
-use std::ffi::OsString;
-use std::fs::OpenOptions;
+use std::ffi::{CString, OsString};
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
+use std::net::ToSocketAddrs;
+use std::os::fd::{IntoRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -27,16 +33,33 @@ use gtk::glib;
 use gtk::prelude::*;
 use webkit2gtk::{
     AuthenticationRequestExt, ColorChooserRequestExt, DownloadExt, FileChooserRequestExt,
-    HardwareAccelerationPolicy, LoadEvent, MemoryPressureSettings, NetworkProxyMode,
-    NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, Settings, SettingsExt, UserContentManager,
+    HardwareAccelerationPolicy, LoadEvent, MemoryPressureSettings, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings, PermissionRequestExt,
+    PolicyDecision, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
+    ResponsePolicyDecisionExt, Settings, SettingsExt, URIRequestExt, UserContentManager,
     WebContext, WebContextExt, WebProcessTerminationReason, WebView, WebViewExt,
     WebsiteDataManager, WebsiteDataManagerExt,
 };
 
-const NOT_ISOLATED: i32 = 3;
-const NO_VIEW: i32 = 4;
-const BAD_INPUT: i32 = 5;
+use super::pages::{BAD_INPUT, CRASHED, NO_VIEW, NOT_ISOLATED, OUT_OF_MEMORY, PROBE};
+
+/// Sockets that are files, which a network namespace does not hide. They all
+/// go with `/run`; the self-test tries these by name. The first four answer
+/// name lookups, and a looked up name can carry data out: WebKit resolves
+/// `<link rel=dns-prefetch>` without asking any policy.
+const HIDDEN: [&str; 5] = [
+    "/run/systemd/resolve/io.systemd.Resolve",
+    "/run/systemd/resolve/io.systemd.Resolve.Monitor",
+    "/run/avahi-daemon/socket",
+    "/run/nscd/socket",
+    "/run/dbus/system_bus_socket",
+];
+/// A name only systemd-resolved knows, and answers by itself: looking it up
+/// works where its socket can be reached and sends nothing anywhere.
+const RESOLVED_NAME: &str = "_localdnsstub";
+/// No socket has this name. With it WebKit finds no Wayland socket to give the
+/// page's process.
+const NO_DISPLAY: &str = "kansei-page-none";
 
 /// Replaces every policy of the page. `sandbox` gives it an origin of its own,
 /// so there is nothing stored or shared it could reach.
@@ -45,16 +68,20 @@ const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe
     base-uri 'none'; form-action 'none'";
 /// Nothing listens there, and the namespace has no device to reach it by.
 const NO_PROXY: &str = "http://127.0.0.1:9";
-/// In MB. WebKit ends a page over it, and the window can say so; the scope's
-/// limit ends the window too.
+/// In MB. WebKit ends a page over it; the scope's limit is for a page that
+/// keeps WebKit from looking.
 const MEMORY_LIMIT: u32 = 512;
 
+const NOTICE: &str =
+    "Page made by a tool. Do not type passwords here, and check anything you copy from it.";
 const NOT_RESPONDING: &str = "This page is not responding";
-const OUT_OF_MEMORY: &str = "This page was stopped: it used too much memory";
-const STOPPED: &str = "This page stopped working";
 
-/// Environment that would switch WebKit's sandbox off or open an inspector port.
-const UNSAFE_ENV: [&str; 3] = [
+/// The session bus, a cache outside the private one, and what would switch
+/// WebKit's sandbox off or open an inspector port. Kansei passes only the first
+/// on; the rest is for a start by hand.
+const REMOVED_ENV: [&str; 5] = [
+    "DBUS_SESSION_BUS_ADDRESS",
+    "GST_REGISTRY",
     "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",
     "WEBKIT_INSPECTOR_SERVER",
     "WEBKIT_INSPECTOR_HTTP_SERVER",
@@ -81,17 +108,180 @@ fn id_map(id: u32) -> String {
     format!("{id} {id} 1\n")
 }
 
-/// Move this process into a user and a network namespace of its own. What it
-/// starts later is in them too. There is no network device in the new one; its
-/// loopback is not up either.
+/// A connection to the compositor. Made before its socket goes out of sight;
+/// GTK takes it over through `WAYLAND_SOCKET`.
+fn connect_wayland(runtime: &Path) -> Result<RawFd, String> {
+    let display = std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|d| !d.is_empty())
+        .ok_or("there is no Wayland session")?;
+    // An absolute `display` replaces the directory.
+    let fd = UnixStream::connect(runtime.join(display))
+        .map_err(|e| format!("no connection to the Wayland session: {e}"))?
+        .into_raw_fd();
+    // SAFETY: a descriptor this process owns; no memory is involved.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } != 0 {
+        return Err(format!(
+            "the Wayland connection: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(fd)
+}
+
+/// mount(2).
+fn mount(
+    source: &str,
+    target: &Path,
+    kind: &str,
+    flags: libc::c_ulong,
+    options: &str,
+) -> io::Result<()> {
+    let target = CString::new(target.as_os_str().as_bytes())?;
+    let (source, kind, options) = (
+        CString::new(source)?,
+        CString::new(kind)?,
+        CString::new(options)?,
+    );
+    // SAFETY: four C strings that outlive the call.
+    let res = unsafe {
+        libc::mount(
+            source.as_ptr(),
+            target.as_ptr(),
+            kind.as_ptr(),
+            flags,
+            options.as_ptr().cast(),
+        )
+    };
+    match res {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Cover the places where programs keep their sockets with empty directories,
+/// in a mount namespace of our own: `/run`, `/tmp`, `/var/tmp` and `original`,
+/// the session's runtime directory, when that is elsewhere. All of it at once,
+/// so a service nobody thought of is hidden too. Returns the new runtime
+/// directory, for user `uid`.
+fn hide_sockets(original: &Path, uid: u32) -> Result<PathBuf, String> {
+    let at = |what: &Path, e: io::Error| format!("{}: {e}", what.display());
+    // The kernel already keeps our mounts from going back to the namespace
+    // this one was copied from, as another user namespace owns that one. This
+    // also keeps later mounts from coming in.
+    let root = Path::new("/");
+    mount("none", root, "none", libc::MS_REC | libc::MS_PRIVATE, "").map_err(|e| at(root, e))?;
+    // The working directory would still be the one below a new mount.
+    std::env::set_current_dir(root).map_err(|e| at(root, e))?;
+    let original = original.canonicalize().map_err(|e| at(original, e))?;
+    let empty = |dir: &Path, mode: &str| {
+        let flags = libc::MS_NOSUID | libc::MS_NODEV;
+        let options = format!("size=64m,mode={mode}");
+        mount("tmpfs", dir, "tmpfs", flags, &options).map_err(|e| at(dir, e))
+    };
+    let run = Path::new("/run");
+    // First: it can be below one of the others.
+    if !original.starts_with(run) {
+        empty(&original, "0700")?;
+    }
+    empty(run, "0755")?;
+    empty(Path::new("/tmp"), "1777")?;
+    let var_tmp = Path::new("/var/tmp");
+    // A link leads to one of the above.
+    if var_tmp.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        empty(var_tmp, "1777")?;
+    }
+    let users = run.join("user");
+    let runtime = users.join(uid.to_string());
+    for (dir, mode) in [(&users, 0o755), (&runtime, 0o700)] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(dir)
+            .map_err(|e| at(dir, e))?;
+    }
+    Ok(runtime)
+}
+
+/// Every path below `dir`, parents first.
+fn below(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut all = Vec::new();
+    for entry in dir.read_dir()? {
+        let entry = entry?;
+        all.push(entry.path());
+        if entry.file_type()?.is_dir() {
+            all.extend(below(&entry.path())?);
+        }
+    }
+    Ok(all)
+}
+
+/// What could still reach a name service or a bus. `buses`: where the session's
+/// could be. `run`: all there should be in `/run`.
+fn self_test(buses: [&Path; 2], run: [&Path; 3]) -> Result<(), String> {
+    let mut sockets = HIDDEN.iter().map(Path::new).chain(buses);
+    if let Some(open) = sockets.find(|path| UnixStream::connect(path).is_ok()) {
+        return Err(format!("{} still answers", open.display()));
+    }
+    if (RESOLVED_NAME, 0).to_socket_addrs().is_ok() {
+        return Err("names are still looked up".into());
+    }
+    let found = below(Path::new("/run")).map_err(|e| format!("/run: {e}"))?;
+    match found.iter().find(|path| !run.contains(&path.as_path())) {
+        Some(other) => Err(format!("{} is still there", other.display())),
+        None => Ok(()),
+    }
+}
+
+/// Move this process into a user, a network and a mount namespace of its own.
+/// What it starts later is in them too. There is no network device in the new
+/// one (its loopback is not up either), and no socket of a service of the
+/// session or the system; the compositor is reached over one connection made
+/// before.
 ///
 /// Must run while the process has one thread, or the kernel refuses.
-fn isolate() -> io::Result<()> {
+fn isolate() -> Result<(), String> {
+    let original = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .ok_or("XDG_RUNTIME_DIR is not set")?;
+    let wayland = connect_wayland(&original)?;
+    enter_namespaces().map_err(|e| format!("no namespaces: {e}"))?;
+    // SAFETY: a getter that cannot fail.
+    let runtime = hide_sockets(&original, unsafe { libc::getuid() })?;
+    let cache = runtime.join("cache");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&cache)
+        .map_err(|e| format!("{}: {e}", cache.display()))?;
+    let set: [(&str, OsString); 6] = [
+        ("WAYLAND_SOCKET", wayland.to_string().into()),
+        ("WAYLAND_DISPLAY", NO_DISPLAY.into()),
+        ("GDK_BACKEND", "wayland".into()),
+        ("NO_AT_BRIDGE", "1".into()),
+        ("XDG_RUNTIME_DIR", runtime.clone().into()),
+        ("XDG_CACHE_HOME", cache.clone().into()),
+    ];
+    for (name, value) in set {
+        // SAFETY: no thread has been started yet.
+        unsafe { std::env::set_var(name, value) };
+    }
+    for name in REMOVED_ENV {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(name) };
+    }
+    drop_capabilities().map_err(|e| format!("capabilities: {e}"))?;
+    self_test(
+        [&original.join("bus"), &runtime.join("bus")],
+        [Path::new("/run/user"), &runtime, &cache],
+    )
+}
+
+fn enter_namespaces() -> io::Result<()> {
     // SAFETY: getters that cannot fail. Asked first: in the new namespace both
     // are the overflow id until the maps are written.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let namespaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS;
     // SAFETY: no memory is involved.
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
+    if unsafe { libc::unshare(namespaces) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let write = |name: &str, text: &str| {
@@ -103,8 +293,7 @@ fn isolate() -> io::Result<()> {
     // Without this the kernel refuses a gid map from a normal user.
     write("setgroups", "deny")?;
     write("uid_map", &id_map(uid))?;
-    write("gid_map", &id_map(gid))?;
-    drop_capabilities()
+    write("gid_map", &id_map(gid))
 }
 
 /// The new namespaces come with every capability over them. Nothing here needs
@@ -120,9 +309,25 @@ fn drop_capabilities() -> io::Result<()> {
     }
 }
 
+/// The variable that makes WebKit leave its sandbox out or open it up, if the
+/// environment has it. WebKit takes itself for a snap when all three are set.
+fn weakens_sandbox(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+    const DEBUG: &str = "WEBKIT_ENABLE_DEBUG_PERMISSIONS_IN_SANDBOX";
+    if ["SNAP", "SNAP_NAME", "SNAP_REVISION"]
+        .iter()
+        .all(|v| is_set(v))
+    {
+        return Some("SNAP");
+    }
+    is_set(DEBUG).then_some(DEBUG)
+}
+
 /// Make sure WebKit's sandbox will be there. WebKit leaves it out without a
 /// word inside a container, and aborts when `bwrap` fails.
 fn check_sandbox() -> Result<(), String> {
+    if let Some(var) = weakens_sandbox(|var| std::env::var_os(var).is_some()) {
+        return Err(format!("{var} is set, which weakens WebKit's sandbox"));
+    }
     let container = ["/.flatpak-info", "/.dockerenv", "/run/.containerenv"]
         .iter()
         .find(|p| Path::new(p).exists());
@@ -163,13 +368,15 @@ fn settings() -> Settings {
     s.set_enable_webrtc(false);
     s.set_enable_media_stream(false);
     s.set_enable_encrypted_media(false);
+    s.set_enable_webaudio(false);
+    s.set_enable_mediasource(false);
     s.set_enable_developer_extras(false);
     s.set_enable_html5_local_storage(false);
     s.set_enable_html5_database(false);
     s.set_enable_offline_web_application_cache(false);
     s.set_enable_page_cache(false);
-    s.set_enable_hyperlink_auditing(false);
-    s.set_enable_dns_prefetching(false);
+    // Link pings and name prefetching have no working switch in WebKitGTK 2.54:
+    // the policy stops the first, the missing name services the second.
     s.set_javascript_can_access_clipboard(false);
     s.set_javascript_can_open_windows_automatically(false);
     s.set_allow_file_access_from_file_urls(false);
@@ -178,12 +385,7 @@ fn settings() -> Settings {
     s.set_allow_modal_dialogs(false);
     s.set_enable_fullscreen(false);
     s.set_enable_back_forward_navigation_gestures(false);
-    // A page has no way to tell anyone anything. For the isolation proof a
-    // debug build can be asked to print the page's console to the helper's
-    // stdout; a release build never does.
-    s.set_enable_write_console_messages_to_stdout(
-        cfg!(debug_assertions) && std::env::var_os("KANSEI_PAGE_CONSOLE").is_some(),
-    );
+    s.set_enable_write_console_messages_to_stdout(false);
     s
 }
 
@@ -209,6 +411,16 @@ fn context() -> WebContext {
     context
 }
 
+/// Whether a navigation goes to `about:blank`, where `load_bytes` puts a page.
+fn is_to_blank(decision: &PolicyDecision) -> bool {
+    decision
+        .downcast_ref::<NavigationPolicyDecision>()
+        .and_then(|d| d.navigation_action())
+        .and_then(|action| action.request())
+        .and_then(|request| request.uri())
+        .is_some_and(|uri| uri == "about:blank")
+}
+
 /// Everything a page can ask of its window gets a no.
 fn refuse_all(view: &WebView) {
     let (opened, answered) = (Cell::new(false), Cell::new(false));
@@ -216,7 +428,7 @@ fn refuse_all(view: &WebView) {
         let allowed = match kind {
             // The first one is the `load_bytes` below; nothing of the page has
             // run before it.
-            PolicyDecisionType::NavigationAction => !opened.replace(true),
+            PolicyDecisionType::NavigationAction => !opened.replace(true) && is_to_blank(decision),
             PolicyDecisionType::Response => {
                 let main = decision
                     .downcast_ref::<ResponsePolicyDecision>()
@@ -256,10 +468,34 @@ fn refuse_all(view: &WebView) {
     });
     // No file or text can be dropped into the page.
     view.drag_dest_unset();
+    // Nor dragged out of it. Not right here: GTK still uses the drag after this
+    // signal, and cancelling frees it. The button is still down by then.
+    view.connect_drag_begin(|_, drag| {
+        let drag = drag.clone();
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            drag.drag_cancel();
+            glib::ControlFlow::Break
+        });
+    });
 }
 
-/// The bar above a page that does not answer, hidden until then.
-fn unresponsive_bar(view: &WebView) -> gtk::Box {
+/// The bar that says what this window shows. The page cannot draw over it. It
+/// has the theme's own text and background, so it is as readable as any label.
+fn notice() -> gtk::Box {
+    let label = gtk::Label::new(Some(NOTICE));
+    label.set_line_wrap(true);
+    label.set_xalign(0.0);
+    label.set_margin(8);
+    let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    bar.pack_start(&label, false, false, 0);
+    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    bar.pack_start(&line, false, false, 0);
+    bar
+}
+
+/// The bar above a page that does not answer, hidden until then. `stop_page`
+/// ends the page.
+fn unresponsive_bar(view: &WebView, stop_page: impl Fn() + 'static) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     bar.set_margin(8);
     bar.pack_start(&gtk::Label::new(Some(NOT_RESPONDING)), false, false, 0);
@@ -268,10 +504,7 @@ fn unresponsive_bar(view: &WebView) -> gtk::Box {
     bar.show_all();
     bar.hide();
     bar.set_no_show_all(true);
-    stop.connect_clicked({
-        let view = view.clone();
-        move |_| view.terminate_web_process()
-    });
+    stop.connect_clicked(move |_| stop_page());
     view.connect_is_web_process_responsive_notify({
         let bar = bar.clone();
         move |view| bar.set_visible(!view.is_web_process_responsive())
@@ -318,17 +551,34 @@ fn show(html: &[u8], title: &str) -> Result<(), Failure> {
         return Err(no_view("the page's policy was not taken".into()));
     }
     refuse_all(&view);
+    if cfg!(debug_assertions) && std::env::var_os(PROBE).is_some() {
+        view.connect_title_notify(|view| {
+            eprintln!("PROBE {}", view.title().unwrap_or_default());
+        });
+    }
 
+    // The window is to go: what the page's process does from now on is not
+    // its own doing.
+    let asked = Rc::new(Cell::new(false));
+    let close = {
+        let asked = asked.clone();
+        move || {
+            asked.set(true);
+            gtk::main_quit();
+        }
+    };
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let bar = unresponsive_bar(&view);
+    content.pack_start(&notice(), false, false, 0);
+    let bar = unresponsive_bar(&view, close.clone());
     content.pack_start(&bar, false, false, 0);
     content.pack_start(&view, true, true, 0);
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    // The card's title, whatever the page calls itself.
     window.set_title(&format!("{title} - page"));
     window.set_default_size(900, 700);
     window.add(&content);
-    window.connect_delete_event(|_, _| {
-        gtk::main_quit();
+    window.connect_delete_event(move |_, _| {
+        close();
         glib::Propagation::Stop
     });
 
@@ -341,25 +591,21 @@ fn show(html: &[u8], title: &str) -> Result<(), Failure> {
             }
         }
     });
-    let never_started = Rc::new(Cell::new(false));
+    let failure: Rc<Cell<Option<(i32, &str)>>> = Rc::default();
     view.connect_web_process_terminated({
-        let never_started = never_started.clone();
-        move |view, why| {
-            if !loaded.get() && why == WebProcessTerminationReason::Crashed {
-                never_started.set(true);
-                gtk::main_quit();
+        let (failure, asked) = (failure.clone(), asked.clone());
+        move |_, why| {
+            if asked.replace(true) {
                 return;
             }
-            let text = match why {
-                WebProcessTerminationReason::ExceededMemoryLimit => OUT_OF_MEMORY,
-                _ => STOPPED,
-            };
-            // Nothing loads the page again.
-            bar.hide();
-            content.remove(view);
-            let label = gtk::Label::new(Some(text));
-            content.pack_start(&label, true, true, 0);
-            label.show();
+            failure.set(Some(match why {
+                WebProcessTerminationReason::ExceededMemoryLimit => {
+                    (OUT_OF_MEMORY, "the page used too much memory")
+                }
+                _ if !loaded.get() => (NO_VIEW, "WebKit's page process did not start"),
+                _ => (CRASHED, "the page's process ended"),
+            }));
+            gtk::main_quit();
         }
     });
 
@@ -372,11 +618,12 @@ fn show(html: &[u8], title: &str) -> Result<(), Failure> {
     );
     window.show_all();
     gtk::main();
+    asked.set(true);
     view.terminate_web_process();
-    if never_started.get() {
-        return Err(no_view("WebKit's page process did not start".into()));
+    match failure.take() {
+        Some((code, why)) => Err((code, why.to_owned())),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn page_view(args: &[OsString]) -> Result<(), Failure> {
@@ -386,16 +633,7 @@ fn page_view(args: &[OsString]) -> Result<(), Failure> {
     ))?;
     let html = super::store::page_html(&file)
         .map_err(|e| (BAD_INPUT, format!("could not read the page: {e}")))?;
-    isolate().map_err(|e| {
-        (
-            NOT_ISOLATED,
-            format!("it could not be cut off from the network: {e}"),
-        )
-    })?;
-    for var in UNSAFE_ENV {
-        // SAFETY: no thread has been started yet.
-        unsafe { std::env::remove_var(var) };
-    }
+    isolate().map_err(|e| (NOT_ISOLATED, format!("the page could not be isolated: {e}")))?;
     crate::nvidia_workarounds();
     check_sandbox().map_err(|e| (NO_VIEW, e))?;
     show(&html, &title)
@@ -454,6 +692,34 @@ mod tests {
         f.set_len(super::super::store::Kind::Page.cap() + 1)
             .unwrap();
         assert_eq!(go(), BAD_INPUT);
+    }
+
+    #[test]
+    fn a_variable_that_weakens_the_sandbox_is_found() {
+        let debug = "WEBKIT_ENABLE_DEBUG_PERMISSIONS_IN_SANDBOX";
+        for (set, want) in [
+            (&["PATH"][..], None),
+            (&["SNAP", "SNAP_NAME"], None),
+            (&["SNAP", "SNAP_NAME", "SNAP_REVISION"], Some("SNAP")),
+            (&[debug], Some(debug)),
+        ] {
+            assert_eq!(weakens_sandbox(|var| set.contains(&var)), want, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn lists_everything_below_a_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("a/b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::write(&b, "").unwrap();
+        // Not followed.
+        let link = tmp.path().join("a/up");
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+        let mut found = below(tmp.path()).unwrap();
+        found.sort();
+        assert_eq!(found, [a, b, link]);
+        assert!(below(&tmp.path().join("none")).is_err());
     }
 
     #[test]

@@ -4819,8 +4819,9 @@ Opening:
   with stdin a pipe that Kansei keeps open and stdout and stderr discarded,
   and records the child per (canvas, card); the card is checked again after
   the record is made. `--expand-environment=no` keeps `${VAR}` in a title
-  literal (systemd 254 or newer; on older systems the page is refused with
-  systemd's message).
+  literal (systemd 254 or newer; on older systems `systemd-run` fails and
+  the page is refused with "Could not open the page: the page window could
+  not be started").
 - The child's environment is cleared and rebuilt from a fixed list: `PATH`,
   `HOME`, `USER`, `LANG`, `LC_*`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_DATA_DIRS`, `WAYLAND_DISPLAY`,
@@ -4834,6 +4835,10 @@ Opening:
   opened ("Could not open the page: page windows need a Wayland session").
   On X11 WebKit would hand the page's process the X socket, which separates
   nothing.
+- Pages are refused inside the AppImage ("Could not open the page: page
+  windows are not available in the AppImage yet"): WebKit's programs live
+  under a mount in `/tmp` there, which the helper hides, and no bundle has
+  been tried.
 - Without `systemd-run`, or when the helper cannot isolate itself or start
   WebKit's sandbox, the page is not opened and the card says why. No
   protection is dropped silently.
@@ -4845,7 +4850,9 @@ Opening:
   Reasons, from how the helper ended: exit 6 or a SIGKILL Kansei did not
   send, "This page was stopped: it used too much memory"; exit 7 or another
   signal, "This page stopped working"; any other non-zero exit, "Could not
-  open the page: <why>". The closing event is held until 300 ms after the
+  open the page: <why>" with a fixed text per code (3 "it could not be
+  isolated on this system", 4 "the page view could not start", 5 "the page
+  file could not be read", else "the page window could not be started"). The closing event is held until 300 ms after the
   start so that it follows the command's answer.
 - Helpers are ended (stdin closed, SIGKILL after 2 s, then `systemctl
   --user kill` of the unit) when their card is deleted or trimmed away, the
@@ -4859,25 +4866,26 @@ with the other headless commands, before Tauri):
 2. While still single-threaded: `unshare(CLONE_NEWUSER | CLONE_NEWNET |
    CLONE_NEWNS)`, `setgroups` deny, the uid and gid maps to itself. Then,
    in its own mount namespace:
-   - an empty tmpfs over `$XDG_RUNTIME_DIR` (this removes the session bus,
-     PulseAudio and PipeWire, the keyring and gpg agents, the accessibility
-     bus and the Wayland socket's name);
-   - `/dev/null` bound over every name service socket that exists:
-     `/run/systemd/resolve/io.systemd.Resolve`,
-     `/run/systemd/resolve/io.systemd.Resolve.Monitor`,
-     `/run/avahi-daemon/socket`, `/run/nscd/socket`, and over
-     `/run/dbus/system_bus_socket`. A network namespace does not hide
-     sockets that are files, and a name lookup through systemd-resolved
-     would carry data out in a host name (`<link rel=dns-prefetch>` has no
-     policy check in WebKit);
-   - a private cache directory inside the tmpfs as `XDG_CACHE_HOME`.
+   - mounts made private, the working directory moved to `/`;
+   - an empty tmpfs over all of `/run`, over `/tmp` and over `/var/tmp`
+     (64 MB each, charged to the scope), and over the old runtime directory
+     if it was elsewhere. A network namespace does not hide sockets that
+     are files: the session and system buses, PulseAudio and PipeWire, the
+     keyring and gpg agents, the accessibility bus, the Wayland socket's
+     name, and the name services (systemd-resolved, avahi, nscd) all live
+     there, and a name lookup through systemd-resolved would carry data out
+     in a host name. Hidden by default, not by a list;
+   - a new `/run/user/<uid>` (0700) as `XDG_RUNTIME_DIR`, with a private
+     cache directory in it as `XDG_CACHE_HOME`.
    Then the environment: `WAYLAND_SOCKET=<fd>` with `WAYLAND_DISPLAY` set
    to a name that does not exist (WebKit then has no Wayland socket to give
    the page's process, which could otherwise type into other windows
    through the compositor's virtual keyboard), `GDK_BACKEND=wayland`,
    `DBUS_SESSION_BUS_ADDRESS` and `GST_REGISTRY` removed, `NO_AT_BRIDGE=1`.
-   Then all capabilities are dropped. Last, a self-test: a name lookup
-   must fail. Any failure in this step ends the helper with exit 3 and a
+   Then all capabilities are dropped. Last, a self-test: `/run`
+   holds only what the helper made, the old bus and name service sockets do
+   not connect, and a lookup of `_localdnsstub` (which systemd-resolved
+   answers itself) fails. Any failure in this step ends the helper with exit 3 and a
    one-line message.
 3. Applies the NVIDIA workarounds of `main()`. Refuses to start (exit 4)
    inside a container, without `bwrap` or `xdg-dbus-proxy`, or when a trial
@@ -4934,8 +4942,13 @@ Plugin commands are limited to `main` by the capability file.
 
 Known limits:
 
-- A page window has no sound, is not in the accessibility tree, and takes
-  its theme from `GTK_THEME` only.
+- A page window has no sound and is not in the accessibility tree. Its
+  theme comes from `GTK_THEME` and the GTK settings file, not from the
+  desktop's live setting.
+- Socket files under the home directory stay visible to the helper and to
+  WebKit's network process (not to the page's process).
+- Systems that keep their programs under `/run` (NixOS) cannot open pages:
+  the helper refuses with exit 4.
 - A page controls its whole content area below the fixed bar and can
   imitate any other program there. Nothing typed into it can leave, but it
   can show it or try to get the user to carry it elsewhere.
@@ -4948,8 +4961,8 @@ Known limits:
   runs with the helper's view of the system (no network device, no name
   service, an empty runtime directory, the user's files readable). It
   refuses `file:` loads the helper did not grant.
-- Untested: the AppImage (WebKit's sandbox may not find the bundled
-  libraries), and systems older than systemd 254.
+- Not available in the AppImage; untested on systems older than systemd
+  254.
 - The invoke guard is tested on Tauri's mock runtime only; the app has no
   second webview to try it with.
 
