@@ -5264,5 +5264,9 @@ card breaks when its file is moved; the theme of a pop-out follows the
 main window only while that is open, which it always is; `media-src`
 allows `http://127.0.0.1:*`, so script in a webview (there is none from
 card content) could send blind GETs to local ports; a local program can
-hold the listener's 8 places and stop media from playing.
+hold the listener's 8 places and stop media from playing; each pop-out
+is a web process of its own (about 230 MB resident, about 50 MB of it
+private, in a built app); a video with sound starts on Play because the
+click is a user gesture, so a script-made click without one leaves the
+player paused with its controls.
 
