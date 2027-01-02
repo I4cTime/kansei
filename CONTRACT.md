@@ -4866,8 +4866,8 @@ Opening:
 The helper, `kansei page-view <file> --title <text>` (dispatched in `main()`
 with the other headless commands, before Tauri):
 
-1. `setsid()`, so the helper has no controlling terminal. Reads the file
-   (`O_NOFOLLOW`, a regular file, at most 4 MiB) and closes it. Connects to
+1. Reads the file (`O_NOFOLLOW`, a regular file, at most 4 MiB) and closes
+   it. `setsid()`, so the helper has no controlling terminal. Connects to
    the Wayland socket and keeps that one descriptor, close-on-exec.
 2. While still single-threaded: `unshare(CLONE_NEWUSER | CLONE_NEWNET |
    CLONE_NEWNS | CLONE_NEWIPC)`, `setgroups` deny, the uid and gid maps to itself. Then,
@@ -4946,12 +4946,14 @@ with the other headless commands, before Tauri):
    closes and the card says why; there is no message in the window and
    nothing is reloaded.
 10. The primary selection: WebKit gives a page's selection to the desktop
-    whenever a script makes one, with no click and no focus. Before every
-    round of its main loop the helper asks whether one of its windows owns
-    the primary selection; when it does and there was no button, key or
-    touch input in the view in the last second (and the user had not made
-    the current selection), the helper clears it. After 10 such takes the
-    page is ended with exit 8. Selections the user makes are left alone.
+    whenever a script makes one, with no click and no focus. A page window
+    never keeps the primary selection: before every round of its main loop
+    the helper asks whether one of its windows owns it, and if so gives it
+    up at once, also when the user made the selection (GDK cannot tell a
+    later take by a script from the user's, and a script that keeps taking
+    can win the selection back from another program). Takes with no
+    button, key or touch input in the view in the second before are
+    counted, and after 10 the page is ended with exit 8.
 11. Closing the window: `terminate_web_process()`, then quit. The helper
     also quits when its stdin reaches end of file (Kansei asked, or Kansei
     is gone), and ends itself 3 s later if its main loop hangs. Exit
@@ -4987,11 +4989,11 @@ Known limits:
   can show it or try to get the user to carry it elsewhere.
 - A copy made in a page (Ctrl+C, or a click the page turns into a copy)
   can put other text on the clipboard than what was shown, as on any web
-  page. For a second after any input in its window, and for as long as a
-  selection the user made there is the primary selection, a page can
-  change the primary selection's text. An unprompted take, though cleared
-  at once, still empties what the user had selected elsewhere. The bar
-  says to check what is copied.
+  page. The bar says to check what is copied.
+- Middle-click paste out of a page window does not work, because the
+  window never keeps the primary selection. A take by a page, though given
+  up at once, still empties what the user had selected elsewhere (up to
+  ten times without input before the page is ended).
 - Limits are per window: four windows can hold about 3 GB and six cores.
 - WebKit's process for its own network code is not sandboxed by WebKit; it
   runs with the helper's view of the system (no network device, no name
@@ -5029,6 +5031,7 @@ opens in about 0.5 s and rests at about 150 MB.
 
 Left for the user, because they need a real pointer or keyboard: a real
 copy from a page and what lands on the clipboard; middle-click paste of a
-selection made by dragging; a `<select>` opened near the top against the
+selection made in a page (expected: nothing of the page is pasted); a
+`<select>` opened near the top against the
 fixed bar; dragging a link out of the page; the "not responding" bar and
 "Stop page".

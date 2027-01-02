@@ -88,7 +88,8 @@ const NOT_RESPONDING: &str = "This page is not responding";
 /// and a user namespace does not change that.
 const DEVICES: [&str; 5] = ["null", "zero", "full", "random", "urandom"];
 
-/// A selection the page makes this long after real input counts as the user's.
+/// A selection made this long after real input is taken to be the user's doing:
+/// it is given up like any other, but not held against the page.
 const INPUT_COUNTS: Duration = Duration::from_millis(1000);
 /// A page that took the primary selection this often by itself is ended.
 const MAX_TAKES: u32 = 10;
@@ -610,24 +611,20 @@ fn notice() -> Result<gtk::Label, glib::Error> {
     Ok(label)
 }
 
-/// Who changed the primary selection. WebKit hands a page's selection to the
-/// desktop whenever a script makes one, with no click and no focus, which
-/// replaces what the user has selected elsewhere.
+/// How often the page took the primary selection by itself. WebKit hands a
+/// page's selection to the desktop whenever a script makes one, with no click
+/// and no focus, which replaces what the user has selected elsewhere.
 #[derive(Default)]
 struct Takes {
-    /// The selection is ours, and the user made it.
-    allowed: bool,
     input: Option<Instant>,
     count: u32,
 }
 
 impl Takes {
-    /// True when the page just took the selection by itself. `ours`: this
-    /// process owns it.
-    fn unprompted(&mut self, ours: bool, now: Instant) -> bool {
+    /// True when nothing the user did just now explains a take.
+    fn unprompted(&self, now: Instant) -> bool {
         let recent = |input| now.saturating_duration_since(input) < INPUT_COUNTS;
-        self.allowed = ours && (self.allowed || self.input.is_some_and(recent));
-        ours && !self.allowed
+        !self.input.is_some_and(recent)
     }
 
     /// Count one; true when it was one too many.
@@ -709,8 +706,18 @@ fn watch(hooks: Hooks) {
     }
 }
 
-/// Give the primary selection up whenever the page took it by itself, and call
-/// `end_page` when it does not stop.
+/// Never let this window own the primary selection: give it up whenever the
+/// page has it, and call `end_page` when the page keeps taking it by itself.
+///
+/// Not even a selection the user made in the page is kept. While GDK names
+/// this process as the owner it cannot tell a take by the user from a later one
+/// by a script, and a script that takes again and again can win the selection
+/// back from another program (GDK drops the compositor's "cancelled" for a
+/// source it has already replaced). So middle-click paste out of a page does
+/// not work; Ctrl+C does.
+///
+/// The clear works because GDK then destroys its selection source, and the
+/// compositor withdraws the offer with it.
 ///
 /// GDK tells nobody on Wayland when this process takes a selection: its
 /// owner-change event comes only with the keyboard focus and never names an
@@ -732,17 +739,16 @@ fn guard_selection(view: &WebView, end_page: impl Fn() + 'static) {
     let clipboard = gtk::Clipboard::for_display(&display, &gdk::SELECTION_PRIMARY);
     watch(Hooks {
         ready: Box::new({
-            let takes = takes.clone();
             move || {
-                let owner = gdk::selection_owner_get_for_display(&display, &gdk::SELECTION_PRIMARY);
-                takes
-                    .borrow_mut()
-                    .unprompted(owner.is_some(), Instant::now())
+                gdk::selection_owner_get_for_display(&display, &gdk::SELECTION_PRIMARY).is_some()
             }
         }),
         run: Box::new(move || {
             clipboard.clear();
-            if takes.borrow_mut().too_many() {
+            let mut takes = takes.borrow_mut();
+            let end = takes.unprompted(Instant::now()) && takes.too_many();
+            drop(takes);
+            if end {
                 end_page();
             }
         }),
@@ -980,24 +986,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_selection_without_input_is_the_pages_own() {
+    fn only_takes_without_input_count_against_the_page() {
         let mut takes = Takes::default();
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        assert!(!takes.unprompted(false, at(0)));
-        // No input at all, and again after it was given up.
-        assert!(takes.unprompted(true, at(1)));
-        assert!(!takes.unprompted(false, at(2)));
-        assert!(takes.unprompted(true, at(3)));
-        // The user's own stays, however long.
+        // No input at all.
+        assert!(takes.unprompted(at(1)));
+        // Within a second of input, and after it.
         takes.input = Some(at(100));
-        assert!(!takes.unprompted(true, at(1000)));
-        assert!(!takes.unprompted(true, at(60_000)));
-        // Lost to another program, then taken by the page.
-        assert!(!takes.unprompted(false, at(60_001)));
-        assert!(takes.unprompted(true, at(60_002)));
-        takes.input = Some(at(70_000));
-        assert!(takes.unprompted(true, at(71_000)));
+        assert!(!takes.unprompted(at(100)));
+        assert!(!takes.unprompted(at(1099)));
+        assert!(takes.unprompted(at(1100)));
+        assert!(takes.unprompted(at(60_000)));
 
         let ends: Vec<_> = (0..MAX_TAKES).filter(|_| takes.too_many()).collect();
         assert_eq!(ends, [MAX_TAKES - 1]);
