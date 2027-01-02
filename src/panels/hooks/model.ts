@@ -54,26 +54,33 @@ export function readHooks(raw: unknown): HooksMap {
   return out;
 }
 
-/** Drop empty matchers, empty groups and empty events; normalise timeouts. */
-export function cleanHooks(h: HooksMap): HooksMap {
+/** Drop empty matchers, groups without rows and events without groups. Rows stay as typed. */
+export function dropEmptyGroups(h: HooksMap): HooksMap {
   const out: HooksMap = {};
   for (const [event, groups] of Object.entries(h)) {
     const gs = groups
-      .map((g) => {
-        const { matcher, hooks, ...rest } = g;
-        const entries = hooks.map((e) => {
-          const x: HookEntry = { ...e };
-          if (x.type === "command") x.command = (x.command ?? "").trim();
-          if (x.timeout === undefined || x.timeout === null || Number.isNaN(x.timeout) || (x.timeout as number) <= 0) delete x.timeout;
-          return x;
-        }).filter((e) => e.type !== "command" || e.command);
-        const m = (matcher ?? "").trim();
-        return { ...(m ? { matcher: m } : {}), hooks: entries, ...rest } as MatcherGroup;
-      })
-      .filter((g) => g.hooks.length > 0);
+      .filter((g) => g.hooks.length > 0)
+      .map(({ matcher, hooks, ...rest }) => ({ ...(matcher ? { matcher } : {}), hooks, ...rest }) as MatcherGroup);
     if (gs.length) out[event] = gs;
   }
   return out;
+}
+
+/** What a save writes: text trimmed, timeouts normalised, blank commands and then empty groups dropped. */
+export function cleanHooks(h: HooksMap): HooksMap {
+  const out: HooksMap = {};
+  for (const [event, groups] of Object.entries(h)) {
+    out[event] = groups.map((g) => {
+      const entries = g.hooks.map((e) => {
+        const x: HookEntry = { ...e };
+        if (x.type === "command") x.command = (x.command ?? "").trim();
+        if (x.timeout === undefined || x.timeout === null || Number.isNaN(x.timeout) || (x.timeout as number) <= 0) delete x.timeout;
+        return x;
+      }).filter((e) => e.type !== "command" || e.command);
+      return { ...g, matcher: (g.matcher ?? "").trim(), hooks: entries };
+    });
+  }
+  return dropEmptyGroups(out);
 }
 
 /** Return a new settings object with `hooks` replaced, keeping every other key and the key order. */
@@ -93,3 +100,11 @@ export function applyHooks(settings: Record<string, unknown>, hooks: HooksMap): 
 }
 
 export const sameHooks = (a: HooksMap, b: HooksMap) => JSON.stringify(cleanHooks(a)) === JSON.stringify(cleanHooks(b));
+
+/** How the hooks form is seeded and compared (useDraft); the panel adds `keyOf`. */
+export const hooksDraft = {
+  draftOf: (d: { hooks: HooksMap }): HooksMap => structuredClone(d.hooks),
+  same: sameHooks,
+  // A blank row the user just added counts as touched; a group without rows does not.
+  shapeOf: dropEmptyGroups,
+};

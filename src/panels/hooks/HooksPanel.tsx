@@ -9,7 +9,7 @@ import { joinPath, tildify } from "../shared/paths";
 import { ScopeSwitch, useScope } from "../shared/ScopeSwitch";
 import { refreshProject } from "../../app/project";
 import { useAreaReload } from "../../app/watch";
-import { EVENTS, EVENT_INFO, applyHooks, readHooks, sameHooks, type HookEntry, type HooksMap, type MatcherGroup } from "./model";
+import { EVENTS, EVENT_INFO, applyHooks, hooksDraft, readHooks, type HookEntry, type HooksMap, type MatcherGroup } from "./model";
 
 export function HooksPanel() {
   const toast = useToast();
@@ -40,8 +40,7 @@ export function HooksPanel() {
   );
   const form = useDraft(loaded.data, fileKey, {
     keyOf: (d) => d.key,
-    draftOf: (d) => structuredClone(d.hooks),
-    same: sameHooks,
+    ...hooksDraft,
   });
   const { base, draft, dirty } = form;
   const loadError = base?.error ?? null;

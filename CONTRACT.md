@@ -3647,7 +3647,7 @@ it before the watch existed is not missed.
   returns data: it never sets component state, so a result that lost the
   race (an older load, another scope's load) reaches nothing.
 - Form drafts (`src/panels/shared/draft.ts`, tested in `draft.test.ts`):
-  `useDraft(data, currentKey, { keyOf, draftOf, same })` seeds the draft in
+  `useDraft(data, currentKey, { keyOf, draftOf, same, shapeOf? })` seeds the draft in
   one place, from the result `useLoad` accepted. The decision is the pure
   `seedDecision(seededKey, nextKey, touched)`: another file (scope or
   project switch) or no draft yet: seed; same file and the draft untouched:
@@ -3658,8 +3658,13 @@ it before the watch existed is not missed.
   gate) uses the panel's `same`, which may ignore input that is not worth
   saving yet (an empty hook row); touched is `sameShape`, structural equality
   with the draft of the base (drafts are plain JSON data: keys sorted, object
-  entries holding an empty array dropped). So an empty row the user just
-  added survives a reload without a bar. When an edit brings a touched draft
+  entries holding an empty array dropped), after the panel's optional
+  `shapeOf` dropped what holds no input. Hooks passes `dropEmptyGroups`
+  (`hooks/model.ts`, the last step of `cleanHooks`, which a save uses too):
+  a group without rows, whatever its matcher, and an empty matcher count as
+  absent. So an empty row the user just added survives a reload without a
+  bar, and a group whose added row was removed again does not hold the form
+  back. When an edit brings a touched draft
   back to the shape of its base while `diskMoved` is set, the form goes to
   the newest result at once (`edited`), so it never sits on stale data
   without a bar. A result of the same shape as the edit counts as untouched,
