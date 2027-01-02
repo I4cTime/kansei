@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
+use super::media;
 use super::store::{self, Added, Input, Kind, NewCard, Source};
 
 /// Protocol versions this server speaks, newest first.
@@ -42,6 +43,12 @@ const NOT_A_DOCUMENT: &str = "The document tool only shows .md, .markdown and .t
 const NOT_A_PAGE: &str = "The page tool only shows .html and .htm files, and none that is hidden or \
     in a hidden folder (a name that starts with a dot), after links are followed. For any other \
     file, ask the user to run: kansei show --kind page <path>";
+
+/// The same rule for audio and video.
+const NOT_MEDIA: &str = "The media tool only plays .mp3, .wav, .ogg, .oga, .opus, .flac, .m4a, .aac, \
+    .mp4, .m4v, .webm, .mkv and .mov files, and none that is hidden or in a hidden folder (a name \
+    that starts with a dot), after links are followed. For any other file, ask the user to run: \
+    kansei show <path>";
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -177,14 +184,17 @@ fn tool(kind: Kind) -> (&'static str, Value, &'static [&'static str]) {
             &[],
         ),
         Kind::Media => (
-            "Play an audio or video file in the canvas pane next to the terminal. The file is not \
-             copied, so it has to stay where it is. Types: mp3, wav, ogg, oga, opus, flac, m4a, \
-             aac, mp4, m4v, webm, mkv, mov. The user can play it and copy its path; nothing comes \
-             back to you.",
+            "Show a player for an audio or video file in the canvas pane next to the terminal: a \
+             recording, a rendered clip, generated speech. Nothing plays until the user presses \
+             Play. The file is not copied, so it has to stay where it is: when it is moved or \
+             deleted the card stops working. Types: mp3, wav, ogg, oga, opus, flac, m4a, aac, \
+             mp4, m4v, webm, mkv, mov; which of them play depends on the codecs on the user's \
+             system. The user can copy the file's path; nothing comes back to you.",
             json!({
                 "path": {
                     "type": "string",
-                    "description": "Absolute path of an audio or video file; it has to be inside the session's folder or the temp folder",
+                    "description": "Absolute path of an audio or video file inside the session's \
+                        folder or the temp folder, not hidden and not in a hidden folder",
                 },
             }),
             &["path"],
@@ -288,12 +298,12 @@ fn file_input(path: String, roots: &[PathBuf]) -> Result<Input, String> {
     }
 }
 
-/// The file the `path` of a document or a page names, by a stricter rule: text
-/// is where secrets are, and the user sees all of it. `names` are the endings
-/// it may have, `refusal` is the answer for any other file. It looks at the resolved path,
-/// so a link with a good name does not help. What is above the root is not
+/// The file the `path` of a document, a page or a media card names, by a
+/// stricter rule: a tool shows what was made to be looked at, not whatever lies
+/// in a project. `names` are the endings it may have, `refusal` is the answer for
+/// any other file. It looks at the resolved path, so a link with a good name does not help. What is above the root is not
 /// asked: a session may well run inside a hidden folder.
-fn text_input(
+fn named_input(
     path: String,
     roots: &[PathBuf],
     names: &[&str],
@@ -332,15 +342,21 @@ fn new_card(
         let text = text_arg(&mut args, inline)?;
         match (text, text_arg(&mut args, "path")?) {
             (Some(text), None) => Ok(Input::Inline(Box::new(Cursor::new(text)))),
-            (None, Some(path)) => text_input(path, roots, names, refusal),
+            (None, Some(path)) => named_input(path, roots, names, refusal),
             (Some(_), Some(_)) => Err(format!("give either {inline} or path, not both")),
             (None, None) => Err(format!("{inline} or path is missing")),
         }
     };
     let input = match kind {
-        Kind::Image | Kind::Media => file_input(
+        Kind::Image => file_input(
             text_arg(&mut args, "path")?.ok_or("path is missing")?,
             roots,
+        )?,
+        Kind::Media => named_input(
+            text_arg(&mut args, "path")?.ok_or("path is missing")?,
+            roots,
+            &media::extensions(),
+            NOT_MEDIA,
         )?,
         Kind::Document => one_of("markdown", &["md", "markdown", "txt"], NOT_A_DOCUMENT)?,
         Kind::Page => one_of("html", &["html", "htm"], NOT_A_PAGE)?,
@@ -794,7 +810,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["image", "chart", "document", "page"]);
+        assert_eq!(names, ["image", "chart", "document", "page", "media"]);
         assert_eq!(list[0]["inputSchema"]["required"], json!(["path"]));
         assert_eq!(list[0]["inputSchema"]["additionalProperties"], false);
     }
@@ -1087,7 +1103,7 @@ mod tests {
         // A hidden folder that is a root of its own is allowed.
         let open = |roots: &[PathBuf]| {
             let path = root.join(".git/a.md").to_str().unwrap().to_owned();
-            text_input(path, roots, &["md"], "no").is_ok()
+            named_input(path, roots, &["md"], "no").is_ok()
         };
         assert!(!open(&roots));
         assert!(open(&[root.clone(), root.join(".git")]));
@@ -1260,7 +1276,6 @@ mod tests {
         for (kind, args) in [
             (Kind::Document, json!({ "path": file })),
             (Kind::Document, json!({ "path": file, "markdown": null })),
-            (Kind::Media, json!({ "path": file })),
         ] {
             let card = make(kind, args).unwrap();
             assert!(matches!(card.input, Input::File(_)));
@@ -1271,10 +1286,36 @@ mod tests {
             (Kind::Document, json!({ "path": "a.md" })),
             (Kind::Page, json!({ "path": file })),
             (Kind::Media, json!({})),
+            (Kind::Media, json!({ "path": file })),
             (Kind::Document, json!({ "path": "/etc/passwd" })),
             (Kind::Media, json!({ "path": "/etc/passwd" })),
         ] {
             assert!(make(kind, args).is_err());
+        }
+    }
+
+    #[test]
+    fn the_media_tool_takes_a_media_file_in_plain_sight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir(root.join(".cache")).unwrap();
+        for name in ["a.MP4", "a.txt", ".b.mp3", ".cache/c.ogg"] {
+            fs::write(root.join(name), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("a.txt"), root.join("link.mp4")).unwrap();
+        let roots = [root.clone()];
+        let make = |name: &str| {
+            let args = json!({ "path": root.join(name) });
+            let Value::Object(args) = args else { panic!() };
+            new_card(Kind::Media, args, &roots).map(|_| ())
+        };
+        assert_eq!(make("a.MP4"), Ok(()));
+        for name in ["a.txt", ".b.mp3", ".cache/c.ogg", "link.mp4"] {
+            assert_eq!(make(name), Err(NOT_MEDIA.into()), "{name}");
+        }
+        for ext in media::extensions() {
+            assert!(NOT_MEDIA.contains(&format!(".{ext}")));
+            assert!(tool(Kind::Media).0.contains(ext));
         }
     }
 
@@ -1286,11 +1327,6 @@ mod tests {
             (request("tools/call", json!({})), INVALID_PARAMS),
             (
                 request("tools/call", json!({ "name": "nope" })),
-                INVALID_PARAMS,
-            ),
-            // A kind of the store, but not a tool.
-            (
-                request("tools/call", json!({ "name": "media" })),
                 INVALID_PARAMS,
             ),
             (

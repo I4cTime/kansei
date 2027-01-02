@@ -2,14 +2,17 @@
 //!
 //! Every tab owns a canvas, a directory `<data>/canvas/<canvasId>/`. Its cards
 //! are `cards/<cardId>/` with a `card.json` and at most one content file,
-//! `asset` ([`store`]). Producers are short-lived runs of this same binary
+//! `asset` ([`store`]); a media card names the user's file instead ([`media`]),
+//! which [`media_server`] plays.
+//! Producers are short-lived runs of this same binary
 //! (`kansei show`, [`cli`]; the MCP server, [`mcp`]; the image hook, [`hook`])
 //! which find their canvas in `$KANSEI_CANVAS`; they share nothing with the app
 //! but the directory, so they work when it is not running. Claude tabs learn of
 //! the last two from the files of [`wiring`]. The app notices new cards by polling ([`poll`]) and hands their
 //! content to the webview over the `kcanvas` URI scheme ([`protocol`]). A page is
 //! never drawn there: it gets a process with a window of its own ([`pages`] starts
-//! it, [`page_view`] is what runs in it).
+//! it, [`page_view`] is what runs in it). Any other card can have a second window
+//! of the app ([`popout`]).
 //!
 //! This module holds the paths and id rules, `setup`, `gc` and the commands.
 
@@ -19,10 +22,13 @@ mod clipboard;
 pub mod hook;
 mod image;
 pub mod mcp;
+mod media;
+pub mod media_server;
 #[cfg(target_os = "linux")]
 pub mod page_view;
 pub mod pages;
 pub mod poll;
+pub mod popout;
 pub mod protocol;
 mod store;
 mod wiring;
@@ -296,14 +302,20 @@ fn emit_changed(app: &AppHandle, canvas_id: &str) {
     let _ = app.emit("canvas:changed", ChangedEvent { canvas_id });
 }
 
-/// Close the page windows whose card is gone, whoever removed it: a command, or
-/// another process that made room for a new card.
-fn end_orphaned_pages(app: &AppHandle) {
+/// Close the page windows and forget the media URLs whose card is gone, whoever removed it: a command, or
+/// another process that made room for a new card. A pop-out stays and says that
+/// its card was deleted; it goes with its canvas.
+fn end_orphans(app: &AppHandle) {
     let Ok(root) = root() else { return };
-    app.state::<pages::Pages>().end_where(|canvas, card| {
-        let dir = root.join(canvas).join("cards").join(card);
-        matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == io::ErrorKind::NotFound)
-    });
+    app.state::<pages::Pages>()
+        .end_where(|canvas, card| is_gone(&root.join(canvas).join("cards").join(card)));
+    popout::close_where(app, |canvas| is_gone(&root.join(canvas)));
+    app.state::<media_server::MediaServer>()
+        .forget_where(|canvas, card| is_gone(&root.join(canvas).join("cards").join(card)));
+}
+
+fn is_gone(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
 /// Log a problem with a path the first time it is seen: the list is read again
@@ -317,16 +329,21 @@ fn note_once(path: &Path, what: &str, why: &str) {
 }
 
 /// The canvases of the open tabs, for the poll thread. Changes after this
-/// returns are reported; what is already there is not. The page windows of a
-/// tab that is not among them any more are closed.
+/// returns are reported; what is already there is not. The page windows and the
+/// pop-outs of a tab that is not among them any more are closed: a pop-out would
+/// not hear of its card any more.
 #[tauri::command]
 pub async fn canvas_watch(
+    app: AppHandle,
     state: State<'_, poll::CanvasState>,
     pages: State<'_, pages::Pages>,
     ids: Vec<String>,
 ) -> Result<(), String> {
     state.watch(&root()?, &ids)?;
     pages.end_where(|canvas, _| !ids.iter().any(|id| id == canvas));
+    popout::close_where(&app, |canvas| !ids.iter().any(|id| id == canvas));
+    app.state::<media_server::MediaServer>()
+        .forget_where(|canvas, _| !ids.iter().any(|id| id == canvas));
     Ok(())
 }
 
@@ -338,6 +355,16 @@ pub async fn canvas_list(canvas_id: String) -> Result<Vec<CanvasCard>, String> {
             note_once(&dir, "skipped card", &why);
         }
         Ok(cards)
+    })
+    .await
+}
+
+/// One card, for a window that shows nothing else.
+#[tauri::command]
+pub async fn canvas_card(canvas_id: String, card_id: String) -> Result<CanvasCard, String> {
+    blocking(move || {
+        let (card, _) = store::get(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
+        Ok(card)
     })
     .await
 }
@@ -355,7 +382,7 @@ pub async fn canvas_delete(
 ) -> Result<(), String> {
     blocking(move || {
         store::delete(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
-        end_orphaned_pages(&app);
+        end_orphans(&app);
         emit_changed(&app, &canvas_id);
         Ok(())
     })
@@ -367,7 +394,7 @@ pub async fn canvas_clear(app: AppHandle, canvas_id: String) -> Result<(), Strin
     blocking(move || {
         let res = store::clear(&canvas_dir(&root()?, &canvas_id)?);
         // Some cards may be gone even when one could not be removed.
-        end_orphaned_pages(&app);
+        end_orphans(&app);
         emit_changed(&app, &canvas_id);
         res
     })
@@ -378,7 +405,7 @@ pub async fn canvas_clear(app: AppHandle, canvas_id: String) -> Result<(), Strin
 pub async fn canvas_gc(app: AppHandle, keep: Vec<String>) -> Result<(), String> {
     blocking(move || {
         let swept = gc(&root()?, &keep.into_iter().collect(), SystemTime::now());
-        end_orphaned_pages(&app);
+        end_orphans(&app);
         if swept.removed > 0 {
             crate::watchdog::note(&format!(
                 "canvas: gc removed {} old canvases",
@@ -420,6 +447,46 @@ pub async fn canvas_copy_png(
 #[tauri::command]
 pub async fn canvas_path(canvas_id: String, card_id: String) -> Result<String, String> {
     blocking(move || store::path(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
+}
+
+/// Whether the file of a media card is still there, and its size now.
+#[tauri::command]
+pub async fn canvas_media_info(
+    canvas_id: String,
+    card_id: String,
+) -> Result<store::MediaInfo, String> {
+    blocking(move || store::media_info(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
+}
+
+/// The URL that plays a media card, on a listener of the app's own.
+#[tauri::command]
+pub async fn canvas_media_url(
+    app: AppHandle,
+    canvas_id: String,
+    card_id: String,
+) -> Result<String, String> {
+    blocking(move || {
+        app.state::<media_server::MediaServer>()
+            .url(&root()?, &canvas_id, &card_id)
+    })
+    .await
+}
+
+/// Open a link of a document in the browser.
+#[tauri::command]
+pub async fn canvas_open_link(url: String) -> Result<(), String> {
+    blocking(move || popout::open_link(&url)).await
+}
+
+/// Show a card in a second window of the app, or bring the one it has to the
+/// front.
+#[tauri::command]
+pub async fn canvas_popout(
+    app: AppHandle,
+    canvas_id: String,
+    card_id: String,
+) -> Result<(), String> {
+    blocking(move || popout::open(&app, &root()?, &canvas_id, &card_id)).await
 }
 
 /// Show a page card in a window of its own. Resolves when its process has been

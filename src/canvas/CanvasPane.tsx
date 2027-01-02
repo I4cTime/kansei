@@ -138,7 +138,7 @@ function Empty() {
     <div data-canvas-empty className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-xs text-fg-muted">
       <PanelRight size={28} strokeWidth={1.5} />
       <p className="m-0 max-w-[300px] leading-relaxed">
-        Nothing here yet. Claude can show charts, images, documents and pages in this pane. From a shell tab:{" "}
+        Nothing here yet. Claude can show charts, images, documents, pages and media in this pane. From a shell tab:{" "}
         <code className="font-mono text-fg">kansei show &lt;file&gt;</code>
       </p>
     </div>
@@ -219,7 +219,7 @@ function CardList({ cards, canvasId, now, hidden, onFocusPane }: { cards: Canvas
       <div ref={scroller} data-canvas-list className="absolute inset-0 overflow-x-hidden overflow-y-auto" style={{ overflowAnchor: "none" }} onScroll={note}>
         <div ref={content} className="flex flex-col gap-2 p-2">
           {cards.map((c) => (
-            <Card key={c.id} card={c} canvasId={canvasId} now={now} listHeight={height} onFocusPane={onFocusPane} />
+            <Card key={c.id} card={c} canvasId={canvasId} now={now} covered={hidden} listHeight={height} onFocusPane={onFocusPane} />
           ))}
         </div>
       </div>

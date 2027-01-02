@@ -8,10 +8,10 @@ import { Button } from "../../app/ui";
 import type { Doc, DocView } from "../document/cache";
 import { MarkdownView } from "../document/MarkdownView";
 import { DOC_LIST_MAX, type CanvasCard } from "../model";
-import { expandCard, loadDocument, peekDocument } from "../state";
+import { loadDocument, peekDocument } from "../cardState";
 import { useNear } from "./useNear";
 
-export function DocumentCard({ card, canvasId, expanded, onFocusPane }: { card: CanvasCard; canvasId: string; expanded: boolean; onFocusPane?: () => void }) {
+export function DocumentCard({ card, canvasId, expanded, onShowAll }: { card: CanvasCard; canvasId: string; expanded: boolean; /** In the list: expand it. */ onShowAll?: () => void }) {
   const view: DocView = expanded ? "whole" : "list";
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -97,10 +97,7 @@ export function DocumentCard({ card, canvasId, expanded, onFocusPane }: { card: 
             size="sm"
             className="pointer-events-auto border border-border bg-bg-raised text-fg"
             data-canvas-show-all
-            onClick={() => {
-              expandCard(card.id, canvasId);
-              onFocusPane?.();
-            }}
+            onClick={onShowAll}
           >
             Show all
           </Button>

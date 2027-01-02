@@ -156,8 +156,9 @@ pub fn handle<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::media::tests::MP4;
     use super::super::store::tests::{
-        CHART, PNG, SVG, each_hostile_file, in_time, inline, of_kind,
+        CHART, PNG, SVG, each_hostile_file, in_time, inline, media_file, of_kind,
     };
     use super::*;
     use std::fs;
@@ -277,8 +278,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let canvas = tmp.path().join("tab-1");
         let refused = |id: &str, what: &str| {
-            let uri = format!("kcanvas://localhost/tab-1/{id}/asset");
-            for method in [Method::GET, Method::HEAD] {
+            let uri = |part: &str| format!("kcanvas://localhost/tab-1/{id}/{part}");
+            for (method, uri) in [
+                (Method::GET, uri("asset")),
+                (Method::HEAD, uri("asset")),
+                (Method::GET, uri("media")),
+                (Method::HEAD, uri("media")),
+            ] {
                 let res = respond(tmp.path(), &request(method, &uri));
                 assert_eq!(res.status(), 404, "{what}");
                 let mime = res.headers().get("content-type");
@@ -290,6 +296,15 @@ mod tests {
             let card = store::add(&canvas, of_kind(kind, content.as_bytes())).unwrap();
             refused(&card.id, kind.as_str());
         }
+
+        // Media has a listener of its own (`media_server`), and one planted as
+        // an asset is no image either.
+        let clip = tmp.path().join("clip.mp4");
+        fs::write(&clip, MP4).unwrap();
+        let card = store::add(&canvas, media_file(&clip)).unwrap();
+        refused(&card.id, "media");
+        fs::write(canvas.join("cards").join(&card.id).join("asset"), PNG).unwrap();
+        refused(&card.id, "media with an asset");
 
         // Written by hand, or by a build that had pages.
         let card = store::add(&canvas, of_kind(Kind::Document, b"<p>x</p>")).unwrap();

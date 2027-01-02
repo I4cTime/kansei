@@ -9,7 +9,7 @@ import { ImageOff } from "lucide-react";
 import { Button } from "../../app/ui";
 import { canvas } from "../../lib/ipc";
 import { IMAGE_MAX_SHARE, cardBytes, cardRender, cardTitle, imageLabel, isSvg, type CanvasCard } from "../model";
-import { approveCard, approvedAtom } from "../state";
+import { approveCard, approvedAtom } from "../cardState";
 
 type ImageCardProps = {
   card: CanvasCard;

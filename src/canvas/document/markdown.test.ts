@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+vi.mock("../../lib/ipc", () => ({ canvas: { openLink: async () => null } }));
 vi.mock("../../app/store", () => ({ toastError: () => {} }));
 const { MarkdownView } = await import("./MarkdownView");
 const { cutText, imageText, LIST_TEXT_MAX, MAX_ELEMENTS, webLink } = await import("./markdown");

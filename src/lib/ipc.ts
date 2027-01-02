@@ -1,7 +1,8 @@
 // Typed wrappers over Tauri invoke/listen. Shared contract, see CONTRACT.md.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { cardUrl, type CanvasCard } from "../canvas/model";
+import type { ActiveTheme } from "../app/theme/dom";
 
 export type Paths = {
   home: string;
@@ -560,6 +561,11 @@ export const theme = {
   /** Fires when theme.name or colors.toml changes, appears or vanishes (polled every 2 s). */
   onOmarchy: (cb: (t: OmarchyTheme | null) => void): Promise<UnlistenFn> =>
     listen<OmarchyTheme | null>("theme:omarchy", (ev) => cb(ev.payload)),
+  /** The main window tells the pop-out windows the theme it applied; one that opens asks for it. Window to window, no command. */
+  sendApplied: (t: ActiveTheme) => emit("theme:applied", t),
+  onApplied: (cb: (t: ActiveTheme) => void): Promise<UnlistenFn> => listen<ActiveTheme>("theme:applied", (ev) => cb(ev.payload)),
+  askApplied: () => emit("theme:ask"),
+  onAsked: (cb: () => void): Promise<UnlistenFn> => listen("theme:ask", () => cb()),
   /** Writes ~/.config/omarchy/themes/<slug>/; with apply runs `omarchy theme set <slug>` detached. Returns the theme dir. */
   exportOmarchy: (a: { slug: string; name: string; palette: Record<string, string>; apply: boolean }) =>
     invoke<string>("theme_export_omarchy", a),
@@ -631,6 +637,9 @@ export const activity = {
   notify: (a: { title: string; body: string }) => invoke<boolean>("notify", a),
 };
 
+/** A media card's file now. */
+export type MediaInfo = { exists: boolean; bytes: number };
+
 /** `reason`: why the window ended, when it was not simply closed. */
 export type CanvasPageEvent = { canvasId: string; cardId: string; open: boolean; reason?: string | null };
 
@@ -640,6 +649,8 @@ export const canvas = {
   watch: (ids: string[]) => invoke<null>("canvas_watch", { ids }),
   /** Newest first. */
   list: (canvasId: string) => invoke<CanvasCard[]>("canvas_list", { canvasId }),
+  /** One card; rejects with "This card was deleted" when it is gone. */
+  card: (canvasId: string, cardId: string) => invoke<CanvasCard>("canvas_card", { canvasId, cardId }),
   /** The stored text of a card (an SVG image's source, a page's HTML). */
   text: (canvasId: string, cardId: string) => invoke<string>("canvas_text", { canvasId, cardId }),
   remove: (canvasId: string, cardId: string) => invoke<null>("canvas_delete", { canvasId, cardId }),
@@ -653,7 +664,14 @@ export const canvas = {
   /** Put a chart card's drawing (base64 PNG, no data URL prefix) on the clipboard. */
   copyPng: (canvasId: string, cardId: string, pngBase64: string) => invoke<null>("canvas_copy_png", { canvasId, cardId, pngBase64 }),
   /** The card's content URL on the kcanvas protocol. */
-  url: (canvasId: string, cardId: string, name?: "asset" | "media") => cardUrl(convertFileSrc("", "kcanvas"), canvasId, cardId, name),
+  url: (canvasId: string, cardId: string) => cardUrl(convertFileSrc("", "kcanvas"), canvasId, cardId),
+  /** Show a card in a window of its own, or focus the one it has; rejects when too many are open. Main window only. */
+  popout: (canvasId: string, cardId: string) => invoke<null>("canvas_popout", { canvasId, cardId }),
+  mediaInfo: (canvasId: string, cardId: string) => invoke<MediaInfo>("canvas_media_info", { canvasId, cardId }),
+  /** Where a media card's file plays from: Rust's listener on 127.0.0.1, as WebKitGTK plays no custom scheme. Rejects when the file is gone. */
+  mediaUrl: (canvasId: string, cardId: string) => invoke<string>("canvas_media_url", { canvasId, cardId }),
+  /** Open a document's http or https link in the browser. */
+  openLink: (url: string) => invoke<null>("canvas_open_link", { url }),
   /** Open a page card in a window of its own, outside the app; rejects with the reason when it cannot. */
   openPage: (canvasId: string, cardId: string) => invoke<null>("canvas_open_page", { canvasId, cardId }),
   closePage: (canvasId: string, cardId: string) => invoke<null>("canvas_close_page", { canvasId, cardId }),

@@ -141,6 +141,11 @@ export function isSvg(card: Pick<CanvasCard, "mime">): boolean {
   return card.mime.split(";")[0].trim().toLowerCase() === "image/svg+xml";
 }
 
+/** Whether a media card is audio; anything else is shown as video. */
+export function isAudio(card: Pick<CanvasCard, "media" | "mime">): boolean {
+  return (card.media ?? card.mime.split("/")[0]) === "audio";
+}
+
 /** Whether the pane may draw the card by itself. Without a known value an SVG asks and the other types do not. */
 export function cardRender(card: Pick<CanvasCard, "mime" | "render">): "auto" | "ask" {
   if (card.render === "auto" || card.render === "ask") return card.render;
@@ -162,8 +167,8 @@ export type CopyAction = { id: "image" | "source" | "path" | "png" | "csv" | "js
 /**
  * What Copy offers for a card, the main action first. An image: the picture
  * (for an SVG its text) and its path (canvas_path). A chart: the drawing, the
- * data and the spec. A document: its text. A page: its HTML. Nothing for the
- * kinds this build does not draw.
+ * data and the spec. A document: its text. A page: its HTML. Media:
+ * the path. Nothing for a kind this build does not know.
  */
 export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction[] {
   if (card.kind === "chart") {
@@ -175,13 +180,14 @@ export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction
   }
   if (card.kind === "document") return [{ id: "text", label: "Copy text" }];
   if (card.kind === "page") return [{ id: "source", label: "Copy source" }];
+  if (card.kind === "media") return [{ id: "path", label: "Copy path" }];
   if (card.kind !== "image") return [];
   return [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }, { id: "path", label: "Copy path" }];
 }
 
 /** A card's content URL under the kcanvas base ("kcanvas://localhost/"); the slashes stay as they are. */
-export function cardUrl(base: string, canvasId: string, cardId: string, name: "asset" | "media" = "asset"): string {
-  return `${base.replace(/\/+$/, "")}/${canvasId}/${cardId}/${name}`;
+export function cardUrl(base: string, canvasId: string, cardId: string): string {
+  return `${base.replace(/\/+$/, "")}/${canvasId}/${cardId}/asset`;
 }
 
 /**
