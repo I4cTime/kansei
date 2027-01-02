@@ -4636,11 +4636,12 @@ Rust (`canvas/store.rs`, `mcp.rs`, `cli.rs`):
   case, with no part of its path below the root starting with a dot, after
   links are followed: a tool must not be a way to put a `.env` on screen and
   into the data dir. `kansei show` has no such rule (the user runs it).
-- Settings allow exactly three tools by name: image, chart, document.
-- `page` is not a supported kind: `store::add` refuses it before reading
-  anything ("pages are not supported in this build", exit 1), `tools/list`
-  does not offer it, and the "unknown kind" message lists supported kinds
-  only.
+- Settings allow exactly three tools by name: image, chart, document
+  (four with `page` since the page window stage, below).
+- In this stage `page` was not a supported kind: `store::add` refused it
+  before reading anything ("pages are not supported in this build", exit
+  1) and `tools/list` did not offer it. Replaced by "Page cards in a window
+  of their own" below.
 - The `kcanvas` protocol serves image cards only and never answers with
   `text/html`; a card of any other kind is 404, a hand-written one included.
 
@@ -4775,8 +4776,10 @@ ordinary dash is still plain.
 ### Page cards in a window of their own (design, 2027-01-01; kansei#63)
 
 A page card is HTML that Kansei stores but never draws in its own webview.
-The card in the pane has a title, the size and two actions: "Open page" and
-"Copy source". "Open page" starts a helper process, `kansei page-view`, that
+The card in the pane has a title, the size, "Open page" (while its window
+is open: "Open in its own window" and "Close page", command
+`canvas_close_page`), the copy action "Copy source", and under them the
+reason when a page was stopped or could not be opened. "Open page" starts a helper process, `kansei page-view`, that
 owns one window with one bare WebKitWebView. Nothing of the app is in that
 process: no wry, no Tauri, no message handler, no app URI scheme.
 
@@ -4792,7 +4795,7 @@ would share the GTK main thread with the terminals.
 What a page can and cannot do: scripts run; nothing is loaded from
 anywhere (styles, scripts, images and fonts must be inline or `data:`
 URLs); there is no network, no name lookup, no storage, no sound, no
-clipboard access from script, no files. Nothing comes back from a page to
+clipboard access from script, and a page cannot read files. Nothing comes back from a page to
 Kansei or to Claude except how its helper ended.
 
 Store, producers:
@@ -4826,7 +4829,8 @@ Opening:
   `HOME`, `USER`, `LANG`, `LC_*`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_DATA_DIRS`, `WAYLAND_DISPLAY`,
   `DBUS_SESSION_BUS_ADDRESS` (`systemd-run` needs it; the helper drops it),
-  `GTK_THEME`, `XCURSOR_*`, `GDK_SCALE`, `KANSEI_NVIDIA_ENV`, and in debug
+  `LANGUAGE`, `TZ`, `GTK_THEME`, `XCURSOR_*`, `GDK_SCALE`, `GDK_DPI_SCALE`,
+  `KANSEI_NVIDIA_ENV`, and in debug
   builds `KANSEI_PAGE_PROBE`. No token or key in Kansei's environment
   reaches a page's processes, and no variable that turns WebKit's sandbox
   off (`SNAP*`, `WEBKIT_*`) or loads code (`LD_PRELOAD`, `GTK_MODULES`,
@@ -4849,7 +4853,8 @@ Opening:
   when a helper starts and when it ends. A normal close carries no reason.
   Reasons, from how the helper ended: exit 6 or a SIGKILL Kansei did not
   send, "This page was stopped: it used too much memory"; exit 7 or another
-  signal, "This page stopped working"; any other non-zero exit, "Could not
+  signal, "This page stopped working"; exit 8, "This page was stopped: it
+  kept changing the selection"; any other non-zero exit, "Could not
   open the page: <why>" with a fixed text per code (3 "it could not be
   isolated on this system", 4 "the page view could not start", 5 "the page
   file could not be read", else "the page window could not be started"). The closing event is held until 300 ms after the
@@ -4861,10 +4866,11 @@ Opening:
 The helper, `kansei page-view <file> --title <text>` (dispatched in `main()`
 with the other headless commands, before Tauri):
 
-1. Reads the file (`O_NOFOLLOW`, a regular file, at most 4 MiB) and closes
-   it. Connects to the Wayland socket and keeps that one descriptor.
+1. `setsid()`, so the helper has no controlling terminal. Reads the file
+   (`O_NOFOLLOW`, a regular file, at most 4 MiB) and closes it. Connects to
+   the Wayland socket and keeps that one descriptor, close-on-exec.
 2. While still single-threaded: `unshare(CLONE_NEWUSER | CLONE_NEWNET |
-   CLONE_NEWNS)`, `setgroups` deny, the uid and gid maps to itself. Then,
+   CLONE_NEWNS | CLONE_NEWIPC)`, `setgroups` deny, the uid and gid maps to itself. Then,
    in its own mount namespace:
    - mounts made private, the working directory moved to `/`;
    - an empty tmpfs over all of `/run`, over `/tmp` and over `/var/tmp`
@@ -4876,16 +4882,28 @@ with the other headless commands, before Tauri):
      there, and a name lookup through systemd-resolved would carry data out
      in a host name. Hidden by default, not by a list;
    - a new `/run/user/<uid>` (0700) as `XDG_RUNTIME_DIR`, with a private
-     cache directory in it as `XDG_CACHE_HOME`.
-   Then the environment: `WAYLAND_SOCKET=<fd>` with `WAYLAND_DISPLAY` set
-   to a name that does not exist (WebKit then has no Wayland socket to give
+     cache directory in it as `XDG_CACHE_HOME`;
+   - a small `/dev` in place of the host's (a tmpfs moved over it): `null`,
+     `zero`, `full`, `random`, `urandom`, a `tty` that is `null`, empty
+     `shm` and `pts`, and the `fd` links. No `uinput` (writable by the user
+     on many desktops: a keyboard at kernel level), no terminals, no sound
+     or video devices, no GPU nodes (GTK then draws in software;
+     `LP_NUM_THREADS=0` keeps Mesa from starting a thread per core);
+   - the home directory read-only, with everything mounted below it
+     (`mount_setattr`, Linux 5.12 or newer), and `~/.ssh` and `~/.gnupg`
+     empty; `/var/lib/sss/pipes` empty where it exists.
+   Then the environment: `WAYLAND_DISPLAY` set to a name that does not
+   exist and, just before GTK starts, `WAYLAND_SOCKET=<fd>` (libwayland
+   takes the descriptor, keeps it from child processes and removes the
+   variable; WebKit then has no Wayland socket to give
    the page's process, which could otherwise type into other windows
    through the compositor's virtual keyboard), `GDK_BACKEND=wayland`,
    `DBUS_SESSION_BUS_ADDRESS` and `GST_REGISTRY` removed, `NO_AT_BRIDGE=1`.
    Then all capabilities are dropped. Last, a self-test: `/run`
    holds only what the helper made, the old bus and name service sockets do
-   not connect, and a lookup of `_localdnsstub` (which systemd-resolved
-   answers itself) fails. Any failure in this step ends the helper with exit 3 and a
+   not connect, a lookup of `_localdnsstub` (which systemd-resolved
+   answers itself) fails, `/dev/uinput` and `/dev/snd` do not open, and a
+   file cannot be made in the home directory. Any failure in this step ends the helper with exit 3 and a
    one-line message.
 3. Applies the NVIDIA workarounds of `main()`. Refuses to start (exit 4)
    inside a container, without `bwrap` or `xdg-dbus-proxy`, or when a trial
@@ -4894,7 +4912,9 @@ with the other headless commands, before Tauri):
    `gtk::init`, a plain `gtk::Window` (900 x 700, title "<card title> -
    page"). In it, top to bottom: a fixed bar that the page cannot draw
    over, "Page made by a tool. Do not type passwords here, and check
-   anything you copy from it."; the "not responding" bar (hidden until
+   anything you copy from it." (fixed colours that do not follow the theme
+   or dim when the window is not focused: #f2f2f2 on #2b2b2b with an amber
+   line below); the "not responding" bar (hidden until
    needed); the view. The view is a `webkit2gtk::WebView` on a fresh
    `WebContext` with an ephemeral `WebsiteDataManager`,
    `set_sandbox_enabled(true)`, memory pressure settings (limit 512 MB,
@@ -4925,11 +4945,18 @@ with the other headless commands, before Tauri):
    once: 6 when WebKit stopped it for memory, 7 otherwise. The window
    closes and the card says why; there is no message in the window and
    nothing is reloaded.
-10. Closing the window: `terminate_web_process()`, then quit. The helper
+10. The primary selection: WebKit gives a page's selection to the desktop
+    whenever a script makes one, with no click and no focus. Before every
+    round of its main loop the helper asks whether one of its windows owns
+    the primary selection; when it does and there was no button, key or
+    touch input in the view in the last second (and the user had not made
+    the current selection), the helper clears it. After 10 such takes the
+    page is ended with exit 8. Selections the user makes are left alone.
+11. Closing the window: `terminate_web_process()`, then quit. The helper
     also quits when its stdin reaches end of file (Kansei asked, or Kansei
     is gone), and ends itself 3 s later if its main loop hangs. Exit
     codes: 0 closed, 3 could not isolate, 4 could not start the view, 5 bad
-    arguments or file, 6 and 7 as above.
+    arguments or file, 6, 7 and 8 as above.
 
 Debug builds only: with `KANSEI_PAGE_PROBE` set, the helper prints every
 change of the page's `document.title` to stderr, one line each, so a probe
@@ -4945,8 +4972,14 @@ Known limits:
 - A page window has no sound and is not in the accessibility tree. Its
   theme comes from `GTK_THEME` and the GTK settings file, not from the
   desktop's live setting.
-- Socket files under the home directory stay visible to the helper and to
-  WebKit's network process (not to the page's process).
+- The home directory stays readable (not writable) for the helper and
+  WebKit's network process, and socket files under it can still be
+  connected to; the page's own process sees neither. Those two processes
+  can also send signals to the user's other processes, and where
+  `ptrace_scope` is 0 the network process could attach to the helper.
+  Reaching any of this takes a working exploit of the page's process and
+  then of the network process, and nothing read can be sent anywhere.
+- Needs Linux 5.12 or newer; on older kernels pages are refused (exit 3).
 - Systems that keep their programs under `/run` (NixOS) cannot open pages:
   the helper refuses with exit 4.
 - A page controls its whole content area below the fixed bar and can
@@ -4954,8 +4987,11 @@ Known limits:
   can show it or try to get the user to carry it elsewhere.
 - A copy made in a page (Ctrl+C, or a click the page turns into a copy)
   can put other text on the clipboard than what was shown, as on any web
-  page; after a click in its window a page may also be able to set the
-  primary selection. The bar says to check what is copied.
+  page. For a second after any input in its window, and for as long as a
+  selection the user made there is the primary selection, a page can
+  change the primary selection's text. An unprompted take, though cleared
+  at once, still empties what the user had selected elsewhere. The bar
+  says to check what is copied.
 - Limits are per window: four windows can hold about 3 GB and six cores.
 - WebKit's process for its own network code is not sandboxed by WebKit; it
   runs with the helper's view of the system (no network device, no name
@@ -4979,18 +5015,20 @@ responsive throughout. `<link rel=preconnect>` is not stopped by the
 policy (the proxy and the namespace stopped it), which is why the layers
 below the policy are required.
 
-To prove live before this ships, on the build with the changes above:
+Proved live on the hardened build (2027-01-01, through `KANSEI_PAGE_PROBE`):
+the probe list again with the same results; 0 of 14 unique host names
+looked up through `dns-prefetch`, `preconnect` and images (read from
+systemd-resolved's cache with `resolvectl query --network=no`, with a
+control; `resolvectl monitor` needs authentication and was not used), and
+`getent ahosts` fails inside the helper's namespaces; no socket file under
+`/run`, `/tmp` or `/var/tmp` for any of the helper's processes, and only the
+helper itself holds the Wayland connection; no web audio, `play()` refused;
+the yielding allocator ends with exit 6 and the card shows the memory
+reason, the non-yielding one is ended by the kernel at 768 MB; a window
+opens in about 0.5 s and rests at about 150 MB.
 
-- The probe list again, through `KANSEI_PAGE_PROBE`.
-- Name lookups: with `resolvectl monitor` running, a page that adds
-  `dns-prefetch`, `preconnect` and image links to unique host names: none
-  may appear.
-- The page draws with no Wayland socket for its process; the fixed bar is
-  there and a `<select>` opened near the top does not cover it.
-- Primary selection and clipboard after one click; a drag out of the page.
-- The three stress inputs again (one at a time, by hand): the card now
-  shows the memory reason when WebKit's own limit stops a page.
-- The helper ends when Kansei exits and when Kansei is killed.
-- NVIDIA: no protocol error and no stall with the page window on a hidden
-  workspace; the window has class `kansei-page`.
-- Start time and memory per page window.
+Left for the user, because they need a real pointer or keyboard: a real
+copy from a page and what lands on the clipboard; middle-click paste of a
+selection made by dragging; a `<select>` opened near the top against the
+fixed bar; dragging a link out of the page; the "not responding" bar and
+"Stop page".

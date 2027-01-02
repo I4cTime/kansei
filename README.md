@@ -95,6 +95,8 @@ it runs. Until the first tag, build from source as below.
   for the Board panel only.
 - `wl-clipboard` (Wayland) or `xclip` (X11), only for copying images from the
   canvas (see [Run](#run)).
+- For page cards in the canvas only: a Wayland session, Linux 5.12 or newer,
+  systemd 254 or newer with user scopes, `bubblewrap` and `xdg-dbus-proxy`.
 - Omarchy is optional: when it is present, themes can follow it.
 
 ### Arch Linux (and Omarchy)
@@ -337,12 +339,13 @@ some-plotter | kansei show --kind image -     # stdin needs --kind
 kansei show sales.json                        # a chart, see below
 kansei show notes.md                          # a markdown document
 some-report | kansei show --kind document -
+kansei show report.html                       # a page, in a window of its own
 ```
 
 The full form is `kansei show [--kind <kind>] [--title <text>] <path | ->`. It
 prints the card's id, and it works in Kansei's tabs only: the tab's
-`KANSEI_CANVAS` variable names its canvas. This build shows images, charts
-and documents.
+`KANSEI_CANVAS` variable names its canvas. This build shows images, charts,
+documents and pages.
 
 Images are PNG, JPEG, GIF, WebP, AVIF and SVG, recognised by the file's bytes,
 not its name (a name with another extension needs `--kind image`). An image can
@@ -387,32 +390,56 @@ One with more than 5000 parts (table cells count) is plain text in the list,
 and "Show all" formats it, up to 50000 parts. One that is over that, is nested
 too deeply or takes more than 5 seconds to format stays plain text.
 
-HTML pages, audio and video cards and a pop-out window are coming in later
+A page is an HTML file of up to 4 MiB (`.html`, `.htm`, or `--kind page`).
+Kansei never draws it in its own window. The card shows its size and an "Open
+page" button, and nothing runs until you press that; the page then opens in a
+window of its own and the button becomes "Close page". Scripts run, but
+everything has to be inline: styles and scripts in the page, images and fonts as
+`data:` URLs. A page has no network, no name lookups, no storage and no sound,
+it cannot read files, and nothing comes back from it to Kansei or Claude.
+
+Each page runs in a helper process, apart from the app and its terminals, with
+at most 768 MB of memory, 256 tasks and one and a half CPU cores. When a page
+stops by itself or cannot be opened, the card says why, for example "This page
+was stopped: it used too much memory". At most four page windows can be open, and
+each closes when its card is deleted, its tab closes or Kansei exits. A page can
+imitate another program inside its own area, so a bar above it, which the page
+cannot draw over, always says "Page made by a tool. Do not type passwords here,
+and check anything you copy from it."
+
+Pages need Linux with Wayland and the rest of what
+[Requirements](#requirements) lists for them; when something is missing, the
+page is not opened. They do not open from the AppImage yet, and screen readers
+cannot see a page window.
+
+Audio and video cards and a pop-out window for the canvas are coming in later
 builds.
 
-Claude tabs get a `kansei_canvas` MCP server with three tools so far, `image`,
-`chart` and `document` (`mcp__kansei_canvas__image`,
-`mcp__kansei_canvas__chart`, `mcp__kansei_canvas__document`), so you can ask
-Claude to show you a screenshot, to chart some numbers or to lay out a plan;
-none of them asks for permission first. `image` shows files inside the tab's
-folder or the temp folder only; for any other file run `kansei show` yourself.
-`document` takes the text itself or a `.md`, `.markdown` or `.txt` file inside
-those folders and not in a hidden folder; for any other file run
-`kansei show --kind document <path>` yourself. Images Claude opens with
-its Read tool appear as cards on their own (not SVGs, which Claude reads as
-text), each one once while its card is there, and Kansei keeps a copy of each
-until you delete the card. Both are toggles in Settings, This app, Canvas: "Give
-Claude the canvas tools" (`canvas` in prefs.json, for tabs started after the
-change) and "Show images Claude reads" (`canvasAutoImages`, needs the first
-one). Nothing in `~/.claude` changes: Kansei keeps the files in its data dir
-(`canvas/mcp.json`, `canvas/settings.json`, `canvas/settings-hooks.json`) and
-passes them to `claude` with `--mcp-config` and `--settings`. A tab with its own
-`--settings` gets no permission rule and no automatic images, and gets the tools
-only when its arguments begin with a `--` option, so Claude may ask before it
-shows a card there. A tab with its own `--mcp-config` or `--strict-mcp-config`
-does not get the tools, only the automatic images. A tab started with
-`--restricted`, `--safe-mode` or `--bare` gets none of it. As with any Claude
-Code hook, the folder has to be trusted first.
+Claude tabs get a `kansei_canvas` MCP server with four tools so far, `image`,
+`chart`, `document` and `page` (`mcp__kansei_canvas__image`,
+`mcp__kansei_canvas__chart`, `mcp__kansei_canvas__document`,
+`mcp__kansei_canvas__page`), so you can ask Claude to show you a screenshot, to
+chart some numbers, to lay out a plan or to mock up a page; none of them asks
+for permission first. `image` shows files inside the tab's folder or the temp
+folder only; for any other file run `kansei show` yourself. `document` takes the
+text itself or a `.md`, `.markdown` or `.txt` file inside those folders and not
+in a hidden folder, and `page` takes the HTML itself or a `.html` or `.htm` file
+by the same rule; for any other file run `kansei show --kind document <path>` or
+`--kind page <path>` yourself. Images Claude opens with its Read tool appear as
+cards on their own (not SVGs, which Claude reads as text), each one once while
+its card is there, and Kansei keeps a copy of each until you delete the card.
+Both are toggles in Settings, This app, Canvas: "Give Claude the canvas tools"
+(`canvas` in prefs.json, for tabs started after the change) and "Show images
+Claude reads" (`canvasAutoImages`, needs the first one). Nothing in `~/.claude`
+changes: Kansei keeps the files in its data dir (`canvas/mcp.json`,
+`canvas/settings.json`, `canvas/settings-hooks.json`) and passes them to
+`claude` with `--mcp-config` and `--settings`. A tab with its own `--settings`
+gets no permission rule and no automatic images, and gets the tools only when
+its arguments begin with a `--` option, so Claude may ask before it shows a card
+there. A tab with its own `--mcp-config` or `--strict-mcp-config` does not get
+the tools, only the automatic images. A tab started with `--restricted`,
+`--safe-mode` or `--bare` gets none of it. As with any Claude Code hook, the
+folder has to be trusted first.
 
 The pane opens by itself when a card arrives in the active tab, or when you
 switch to a tab with new cards, and the keyboard stays in the terminal. Turn
@@ -426,13 +453,13 @@ palette open and close it. Drag the pane's left edge to resize it (320 px up to
 
 Cards are listed newest first. A card's buttons copy it (an image, an SVG's
 source or the path of the file; a chart as an image, its data as CSV or its spec
-as JSON; a document as its text), expand it to fill the pane (Esc or Back
-returns) and delete it; Clear in the header deletes all of them, after asking.
-Copying as an image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are
-copies kept in `~/.local/share/kansei/canvas/`, so they outlive the original
-file and come back with their tab after a restart. Closing a tab leaves its
-cards on disk; Kansei removes them 14 days after the first start that finds the
-canvas without a tab.
+as JSON; a document as its text; a page as its source), expand it to fill the
+pane (Esc or Back returns) and delete it; Clear in the header deletes all of
+them, after asking. Copying as an image needs `wl-clipboard` on Wayland or
+`xclip` on X11. Cards are copies kept in `~/.local/share/kansei/canvas/`, so
+they outlive the original file and come back with their tab after a restart.
+Closing a tab leaves its cards on disk; Kansei removes them 14 days after the
+first start that finds the canvas without a tab.
 
 In a dev build, `kansei` on your PATH may be an installed release, which can be
 older and lack `show`: run the dev binary instead
@@ -687,6 +714,9 @@ replaces an older `tsukue` package. Node and pnpm from mise are not pacman
 packages, so `makepkg -si` would try to install the repo `nodejs` and `pnpm`;
 to build with the mise ones instead, use `makepkg -f --nodeps` and then
 `sudo pacman -U kansei-*.pkg.tar.zst`.
+
+Page cards in the canvas need `bubblewrap`, `xdg-dbus-proxy` and `systemd`; on
+Arch the first two come with `webkit2gtk-4.1`.
 
 ## Diagnosing a hang
 

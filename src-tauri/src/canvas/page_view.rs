@@ -12,25 +12,25 @@
 //!
 //! Exit codes: 0 closed, 3 could not isolate, 4 could not start the view, 5 bad
 //! arguments or file, 6 the page used too much memory, 7 the page's process
-//! ended by itself. A line on stderr says why, for a run by hand.
+//! ended by itself, 8 the page kept taking the primary selection. A line on stderr says why, for a run by hand.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CString, OsString};
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::net::ToSocketAddrs;
-use std::os::fd::{IntoRawFd, RawFd};
+use std::os::fd::IntoRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use webkit2gtk::{
     AuthenticationRequestExt, ColorChooserRequestExt, DownloadExt, FileChooserRequestExt,
     HardwareAccelerationPolicy, LoadEvent, MemoryPressureSettings, NavigationPolicyDecision,
@@ -41,7 +41,9 @@ use webkit2gtk::{
     WebsiteDataManager, WebsiteDataManagerExt,
 };
 
-use super::pages::{BAD_INPUT, CRASHED, NO_VIEW, NOT_ISOLATED, OUT_OF_MEMORY, PROBE};
+use super::pages::{
+    BAD_INPUT, CRASHED, NO_VIEW, NOT_ISOLATED, OUT_OF_MEMORY, PROBE, TOOK_SELECTION,
+};
 
 /// Sockets that are files, which a network namespace does not hide. They all
 /// go with `/run`; the self-test tries these by name. The first four answer
@@ -74,7 +76,22 @@ const MEMORY_LIMIT: u32 = 512;
 
 const NOTICE: &str =
     "Page made by a tool. Do not type passwords here, and check anything you copy from it.";
+/// The same with and without focus and in every theme: a theme may fade what is
+/// in a window without focus until it is hard to read.
+const NOTICE_CSS: &str = "*, *:backdrop { background: #2b2b2b; color: #f2f2f2; \
+    border: 0 solid #e5a50a; border-bottom-width: 2px; padding: 6px 10px; \
+    opacity: 1; text-shadow: none; transition: none; }";
 const NOT_RESPONDING: &str = "This page is not responding";
+
+/// What is left of the host's `/dev`: enough for WebKit, and nothing that
+/// types (`uinput`), records or draws. The rest of it is writable for the user,
+/// and a user namespace does not change that.
+const DEVICES: [&str; 5] = ["null", "zero", "full", "random", "urandom"];
+
+/// A selection the page makes this long after real input counts as the user's.
+const INPUT_COUNTS: Duration = Duration::from_millis(1000);
+/// A page that took the primary selection this often by itself is ended.
+const MAX_TAKES: u32 = 10;
 
 /// The session bus, a cache outside the private one, and what would switch
 /// WebKit's sandbox off or open an inspector port. Kansei passes only the first
@@ -108,24 +125,15 @@ fn id_map(id: u32) -> String {
     format!("{id} {id} 1\n")
 }
 
-/// A connection to the compositor. Made before its socket goes out of sight;
-/// GTK takes it over through `WAYLAND_SOCKET`.
-fn connect_wayland(runtime: &Path) -> Result<RawFd, String> {
+/// A connection to the compositor, made before its socket goes out of sight.
+/// Closed on exec, so nothing this process starts has it.
+fn connect_wayland(runtime: &Path) -> Result<UnixStream, String> {
     let display = std::env::var_os("WAYLAND_DISPLAY")
         .filter(|d| !d.is_empty())
         .ok_or("there is no Wayland session")?;
     // An absolute `display` replaces the directory.
-    let fd = UnixStream::connect(runtime.join(display))
-        .map_err(|e| format!("no connection to the Wayland session: {e}"))?
-        .into_raw_fd();
-    // SAFETY: a descriptor this process owns; no memory is involved.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } != 0 {
-        return Err(format!(
-            "the Wayland connection: {}",
-            io::Error::last_os_error()
-        ));
-    }
-    Ok(fd)
+    UnixStream::connect(runtime.join(display))
+        .map_err(|e| format!("no connection to the Wayland session: {e}"))
 }
 
 /// mount(2).
@@ -158,13 +166,85 @@ fn mount(
     }
 }
 
-/// Cover the places where programs keep their sockets with empty directories,
-/// in a mount namespace of our own: `/run`, `/tmp`, `/var/tmp` and `original`,
-/// the session's runtime directory, when that is elsewhere. All of it at once,
-/// so a service nobody thought of is hidden too. Returns the new runtime
-/// directory, for user `uid`.
-fn hide_sockets(original: &Path, uid: u32) -> Result<PathBuf, String> {
+/// Make the mount at `target` and all below it read-only. mount_setattr(2)
+/// (Linux 5.12) and not a remount: that does one mount at a time and wants every
+/// flag it has repeated.
+fn make_read_only(target: &Path) -> io::Result<()> {
+    const MOUNT_ATTR_RDONLY: u64 = 1;
+    let target = CString::new(target.as_os_str().as_bytes())?;
+    // `struct mount_attr`: set, clear, propagation, user namespace.
+    let attr = [MOUNT_ATTR_RDONLY, 0, 0, 0];
+    // SAFETY: a C string and a struct of the given size, both outlive the call.
+    let res = unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::AT_RECURSIVE,
+            attr.as_ptr(),
+            size_of_val(&attr),
+        )
+    };
+    match res {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// An empty directory in memory over `dir`. What is written there counts
+/// towards the memory limit of the scope.
+fn empty(dir: &Path, mode: &str) -> io::Result<()> {
+    let flags = libc::MS_NOSUID | libc::MS_NODEV;
+    let options = format!("size=64m,mode={mode}");
+    mount("tmpfs", dir, "tmpfs", flags, &options)
+}
+
+/// Replace `/dev`. The new one is put together at `aside`, where the host's
+/// nodes can still be named, and moved over the old one when it is complete.
+fn small_dev(aside: &Path) -> io::Result<()> {
+    DirBuilder::new().create(aside)?;
+    empty(aside, "0755")?;
+    let dev = Path::new("/dev");
+    let bind = |from: &str, name: &str| {
+        let node = aside.join(name);
+        File::create(&node)?;
+        let from = dev.join(from);
+        let from = from.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        mount(from, &node, "none", libc::MS_BIND, "")
+    };
+    for name in DEVICES {
+        bind(name, name)?;
+    }
+    // `bwrap` gives up without this one.
+    bind("null", "tty")?;
+    for (name, mode) in [("shm", 0o1777), ("pts", 0o755)] {
+        let dir = aside.join(name);
+        DirBuilder::new().create(&dir)?;
+        // Not when it is made: the umask would apply.
+        std::fs::set_permissions(&dir, Permissions::from_mode(mode))?;
+    }
+    for (name, to) in [
+        ("fd", ""),
+        ("stdin", "/0"),
+        ("stdout", "/1"),
+        ("stderr", "/2"),
+    ] {
+        symlink(format!("/proc/self/fd{to}"), aside.join(name))?;
+    }
+    let from = aside.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    mount(from, dev, "none", libc::MS_MOVE, "")?;
+    std::fs::remove_dir(aside)
+}
+
+/// Take what a page has no business with out of sight, in a mount namespace of
+/// our own. Empty directories cover the places where programs keep their
+/// sockets: `/run`, `/tmp`, `/var/tmp` and `original`, the session's runtime
+/// directory, when that is elsewhere. All of it at once, so a service nobody
+/// thought of is hidden too. `/dev` is a small one, `home` is read-only and has
+/// no keys. Returns the new runtime directory, for user `uid`.
+fn hide_host(original: &Path, home: &Path, uid: u32) -> Result<PathBuf, String> {
     let at = |what: &Path, e: io::Error| format!("{}: {e}", what.display());
+    let cover = |dir: &Path, mode: &str| empty(dir, mode).map_err(|e| at(dir, e));
     // The kernel already keeps our mounts from going back to the namespace
     // this one was copied from, as another user namespace owns that one. This
     // also keeps later mounts from coming in.
@@ -173,23 +253,36 @@ fn hide_sockets(original: &Path, uid: u32) -> Result<PathBuf, String> {
     // The working directory would still be the one below a new mount.
     std::env::set_current_dir(root).map_err(|e| at(root, e))?;
     let original = original.canonicalize().map_err(|e| at(original, e))?;
-    let empty = |dir: &Path, mode: &str| {
-        let flags = libc::MS_NOSUID | libc::MS_NODEV;
-        let options = format!("size=64m,mode={mode}");
-        mount("tmpfs", dir, "tmpfs", flags, &options).map_err(|e| at(dir, e))
-    };
+
+    // First the two that can be below one of the others.
     let run = Path::new("/run");
-    // First: it can be below one of the others.
     if !original.starts_with(run) {
-        empty(&original, "0700")?;
+        cover(&original, "0700")?;
     }
-    empty(run, "0755")?;
-    empty(Path::new("/tmp"), "1777")?;
+    let text = home.to_str().ok_or("HOME is not text")?;
+    // Only a mount can be made read-only, so it has to be one.
+    mount(text, home, "none", libc::MS_BIND | libc::MS_REC, "").map_err(|e| at(home, e))?;
+    for keys in [".ssh", ".gnupg"].map(|name| home.join(name)) {
+        if keys.is_dir() {
+            cover(&keys, "0700")?;
+        }
+    }
+    make_read_only(home).map_err(|e| at(home, e))?;
+
+    cover(run, "0755")?;
+    cover(Path::new("/tmp"), "1777")?;
     let var_tmp = Path::new("/var/tmp");
     // A link leads to one of the above.
     if var_tmp.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        empty(var_tmp, "1777")?;
+        cover(var_tmp, "1777")?;
     }
+    // Another name service, with its sockets in a place of its own.
+    let sss = Path::new("/var/lib/sss/pipes");
+    if sss.is_dir() {
+        cover(sss, "0755")?;
+    }
+    small_dev(&run.join("dev")).map_err(|e| format!("/dev: {e}"))?;
+
     let users = run.join("user");
     let runtime = users.join(uid.to_string());
     for (dir, mode) in [(&users, 0o755), (&runtime, 0o700)] {
@@ -214,15 +307,27 @@ fn below(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(all)
 }
 
-/// What could still reach a name service or a bus. `buses`: where the session's
-/// could be. `run`: all there should be in `/run`.
-fn self_test(buses: [&Path; 2], run: [&Path; 3]) -> Result<(), String> {
+/// What could still reach a name service, a bus, an input device or the files in
+/// `home`. `buses`: where the session's could be. `run`: all there should be in
+/// `/run`.
+fn self_test(buses: [&Path; 2], run: [&Path; 3], home: &Path) -> Result<(), String> {
     let mut sockets = HIDDEN.iter().map(Path::new).chain(buses);
     if let Some(open) = sockets.find(|path| UnixStream::connect(path).is_ok()) {
         return Err(format!("{} still answers", open.display()));
     }
     if (RESOLVED_NAME, 0).to_socket_addrs().is_ok() {
         return Err("names are still looked up".into());
+    }
+    if let Some(open) = ["/dev/uinput", "/dev/snd"]
+        .iter()
+        .find(|path| File::open(path).is_ok())
+    {
+        return Err(format!("{open} still opens"));
+    }
+    let file = home.join(format!(".kansei-page-{}", std::process::id()));
+    if File::create_new(&file).is_ok() {
+        let _ = std::fs::remove_file(&file);
+        return Err("the home folder can still be written to".into());
     }
     let found = below(Path::new("/run")).map_err(|e| format!("/run: {e}"))?;
     match found.iter().find(|path| !run.contains(&path.as_path())) {
@@ -231,32 +336,42 @@ fn self_test(buses: [&Path; 2], run: [&Path; 3]) -> Result<(), String> {
     }
 }
 
-/// Move this process into a user, a network and a mount namespace of its own.
+/// Move this process into a user, a network, a mount and an IPC namespace of its
+/// own.
 /// What it starts later is in them too. There is no network device in the new
 /// one (its loopback is not up either), and no socket of a service of the
 /// session or the system; the compositor is reached over one connection made
-/// before.
+/// before, which this returns.
 ///
 /// Must run while the process has one thread, or the kernel refuses.
-fn isolate() -> Result<(), String> {
-    let original = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .ok_or("XDG_RUNTIME_DIR is not set")?;
+fn isolate() -> Result<UnixStream, String> {
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .ok_or_else(|| format!("{name} is not set"))
+    };
+    let (original, home) = (dir("XDG_RUNTIME_DIR")?, dir("HOME")?);
+    // Away from the terminal Kansei may have been started from. Fails for the
+    // leader of a process group, which this is only when a shell started it.
+    // SAFETY: no memory is involved.
+    unsafe { libc::setsid() };
     let wayland = connect_wayland(&original)?;
     enter_namespaces().map_err(|e| format!("no namespaces: {e}"))?;
     // SAFETY: a getter that cannot fail.
-    let runtime = hide_sockets(&original, unsafe { libc::getuid() })?;
+    let runtime = hide_host(&original, &home, unsafe { libc::getuid() })?;
     let cache = runtime.join("cache");
     DirBuilder::new()
         .mode(0o700)
         .create(&cache)
         .map_err(|e| format!("{}: {e}", cache.display()))?;
     let set: [(&str, OsString); 6] = [
-        ("WAYLAND_SOCKET", wayland.to_string().into()),
         ("WAYLAND_DISPLAY", NO_DISPLAY.into()),
         ("GDK_BACKEND", "wayland".into()),
         ("NO_AT_BRIDGE", "1".into()),
+        // Without the GPU's nodes GTK's GL is Mesa's software one, which would
+        // start two threads for every core: all there may be, on a large machine.
+        ("LP_NUM_THREADS", "0".into()),
         ("XDG_RUNTIME_DIR", runtime.clone().into()),
         ("XDG_CACHE_HOME", cache.clone().into()),
     ];
@@ -272,14 +387,17 @@ fn isolate() -> Result<(), String> {
     self_test(
         [&original.join("bus"), &runtime.join("bus")],
         [Path::new("/run/user"), &runtime, &cache],
-    )
+        &home,
+    )?;
+    Ok(wayland)
 }
 
 fn enter_namespaces() -> io::Result<()> {
     // SAFETY: getters that cannot fail. Asked first: in the new namespace both
     // are the overflow id until the maps are written.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let namespaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS;
+    let namespaces =
+        libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | libc::CLONE_NEWIPC;
     // SAFETY: no memory is involved.
     if unsafe { libc::unshare(namespaces) } != 0 {
         return Err(io::Error::last_os_error());
@@ -479,18 +597,156 @@ fn refuse_all(view: &WebView) {
     });
 }
 
-/// The bar that says what this window shows. The page cannot draw over it. It
-/// has the theme's own text and background, so it is as readable as any label.
-fn notice() -> gtk::Box {
+/// The bar that says what this window shows. The page cannot draw over it.
+fn notice() -> Result<gtk::Label, glib::Error> {
+    let css = gtk::CssProvider::new();
+    css.load_from_data(NOTICE_CSS.as_bytes())?;
     let label = gtk::Label::new(Some(NOTICE));
     label.set_line_wrap(true);
     label.set_xalign(0.0);
-    label.set_margin(8);
-    let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    bar.pack_start(&label, false, false, 0);
-    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
-    bar.pack_start(&line, false, false, 0);
-    bar
+    // Above the user's own style sheet; for this widget only.
+    let first = gtk::STYLE_PROVIDER_PRIORITY_USER + 1;
+    label.style_context().add_provider(&css, first);
+    Ok(label)
+}
+
+/// Who changed the primary selection. WebKit hands a page's selection to the
+/// desktop whenever a script makes one, with no click and no focus, which
+/// replaces what the user has selected elsewhere.
+#[derive(Default)]
+struct Takes {
+    /// The selection is ours, and the user made it.
+    allowed: bool,
+    input: Option<Instant>,
+    count: u32,
+}
+
+impl Takes {
+    /// True when the page just took the selection by itself. `ours`: this
+    /// process owns it.
+    fn unprompted(&mut self, ours: bool, now: Instant) -> bool {
+        let recent = |input| now.saturating_duration_since(input) < INPUT_COUNTS;
+        self.allowed = ours && (self.allowed || self.input.is_some_and(recent));
+        ours && !self.allowed
+    }
+
+    /// Count one; true when it was one too many.
+    fn too_many(&mut self) -> bool {
+        self.count += 1;
+        self.count >= MAX_TAKES
+    }
+}
+
+/// Input that can make a selection: buttons, a pointer that drags, keys, touch.
+fn selects(event: &gdk::Event) -> bool {
+    use gdk::EventType as T;
+    match event.event_type() {
+        T::ButtonPress | T::DoubleButtonPress | T::TripleButtonPress | T::ButtonRelease => true,
+        T::KeyPress | T::TouchBegin | T::TouchUpdate | T::TouchEnd => true,
+        T::MotionNotify => event
+            .state()
+            .is_some_and(|s| s.contains(gdk::ModifierType::BUTTON1_MASK)),
+        _ => false,
+    }
+}
+
+/// A source of the main loop that only looks: `ready` is asked before every
+/// round, and `run` is called at once when it says yes.
+#[repr(C)]
+struct Watch {
+    source: glib::ffi::GSource,
+    /// Never freed: the source lasts as long as the process.
+    hooks: *const Hooks,
+}
+
+struct Hooks {
+    ready: Box<dyn Fn() -> bool>,
+    run: Box<dyn Fn()>,
+}
+
+unsafe extern "C" fn watch_prepare(
+    source: *mut glib::ffi::GSource,
+    timeout: *mut i32,
+) -> glib::ffi::gboolean {
+    // SAFETY: GLib passes the source made in `watch` and a place for the
+    // timeout; the hooks are never freed.
+    unsafe {
+        *timeout = -1;
+        ((*(*source.cast::<Watch>()).hooks).ready)().into()
+    }
+}
+
+unsafe extern "C" fn watch_dispatch(
+    source: *mut glib::ffi::GSource,
+    _: glib::ffi::GSourceFunc,
+    _: glib::ffi::gpointer,
+) -> glib::ffi::gboolean {
+    // SAFETY: as above.
+    unsafe { ((*(*source.cast::<Watch>()).hooks).run)() };
+    glib::ffi::GTRUE
+}
+
+/// Add a [`Watch`] ahead of everything else in the main loop.
+fn watch(hooks: Hooks) {
+    static FUNCS: glib::ffi::GSourceFuncs = glib::ffi::GSourceFuncs {
+        prepare: Some(watch_prepare),
+        check: None,
+        dispatch: Some(watch_dispatch),
+        finalize: None,
+        closure_callback: None,
+        closure_marshal: None,
+    };
+    let hooks = Box::into_raw(Box::new(hooks));
+    // SAFETY: GLib only reads the functions, and allocates a zeroed `Watch`,
+    // which starts with its `GSource`. The context keeps a reference.
+    unsafe {
+        let source =
+            glib::ffi::g_source_new((&raw const FUNCS).cast_mut(), size_of::<Watch>() as u32);
+        (*source.cast::<Watch>()).hooks = hooks;
+        glib::ffi::g_source_set_priority(source, 2 * glib::ffi::G_PRIORITY_HIGH);
+        glib::ffi::g_source_attach(source, std::ptr::null_mut());
+        glib::ffi::g_source_unref(source);
+    }
+}
+
+/// Give the primary selection up whenever the page took it by itself, and call
+/// `end_page` when it does not stop.
+///
+/// GDK tells nobody on Wayland when this process takes a selection: its
+/// owner-change event comes only with the keyboard focus and never names an
+/// owner. What it does know is whether one of its own windows is the owner, so
+/// that is asked in every round of the main loop, which is after WebKit took it
+/// and before GDK sends that to the compositor.
+fn guard_selection(view: &WebView, end_page: impl Fn() + 'static) {
+    let takes = Rc::new(RefCell::new(Takes::default()));
+    view.connect_event({
+        let takes = takes.clone();
+        move |_, event| {
+            if selects(event) {
+                takes.borrow_mut().input = Some(Instant::now());
+            }
+            glib::Propagation::Proceed
+        }
+    });
+    let display = view.display();
+    let clipboard = gtk::Clipboard::for_display(&display, &gdk::SELECTION_PRIMARY);
+    watch(Hooks {
+        ready: Box::new({
+            let takes = takes.clone();
+            move || {
+                let owner = gdk::selection_owner_get_for_display(&display, &gdk::SELECTION_PRIMARY);
+                takes
+                    .borrow_mut()
+                    .unprompted(owner.is_some(), Instant::now())
+            }
+        }),
+        run: Box::new(move || {
+            clipboard.clear();
+            if takes.borrow_mut().too_many() {
+                end_page();
+            }
+        }),
+    });
 }
 
 /// The bar above a page that does not answer, hidden until then. `stop_page`
@@ -530,12 +786,16 @@ fn quit_with_stdin() -> io::Result<()> {
 }
 
 /// Show the page until its window is closed or stdin ends.
-fn show(html: &[u8], title: &str) -> Result<(), Failure> {
+fn show(html: &[u8], title: &str, wayland: UnixStream) -> Result<(), Failure> {
     let no_view = |why: String| (NO_VIEW, why);
     // The window's class on Wayland, and on X11.
     glib::set_prgname(Some("kansei-page"));
+    // GTK takes the connection over, and the variable out again. Set no sooner:
+    // what was started until here has neither.
+    // SAFETY: no thread has been started yet.
+    unsafe { std::env::set_var("WAYLAND_SOCKET", wayland.into_raw_fd().to_string()) };
     gtk::init().map_err(|e| no_view(format!("could not open a window: {e}")))?;
-    gtk::gdk::set_program_class("kansei-page");
+    gdk::set_program_class("kansei-page");
 
     let context = context();
     if !context.is_sandbox_enabled() {
@@ -568,7 +828,8 @@ fn show(html: &[u8], title: &str) -> Result<(), Failure> {
         }
     };
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.pack_start(&notice(), false, false, 0);
+    let notice = notice().map_err(|e| no_view(format!("the notice: {e}")))?;
+    content.pack_start(&notice, false, false, 0);
     let bar = unresponsive_bar(&view, close.clone());
     content.pack_start(&bar, false, false, 0);
     content.pack_start(&view, true, true, 0);
@@ -609,6 +870,16 @@ fn show(html: &[u8], title: &str) -> Result<(), Failure> {
         }
     });
 
+    guard_selection(&view, {
+        let (failure, asked) = (failure.clone(), asked.clone());
+        move || {
+            if !asked.replace(true) {
+                failure.set(Some((TOOK_SELECTION, "the page kept taking the selection")));
+                gtk::main_quit();
+            }
+        }
+    });
+
     quit_with_stdin().map_err(|e| no_view(format!("could not watch stdin: {e}")))?;
     view.load_bytes(
         &glib::Bytes::from(html),
@@ -633,10 +904,11 @@ fn page_view(args: &[OsString]) -> Result<(), Failure> {
     ))?;
     let html = super::store::page_html(&file)
         .map_err(|e| (BAD_INPUT, format!("could not read the page: {e}")))?;
-    isolate().map_err(|e| (NOT_ISOLATED, format!("the page could not be isolated: {e}")))?;
+    let wayland =
+        isolate().map_err(|e| (NOT_ISOLATED, format!("the page could not be isolated: {e}")))?;
     crate::nvidia_workarounds();
     check_sandbox().map_err(|e| (NO_VIEW, e))?;
-    show(&html, &title)
+    show(&html, &title, wayland)
 }
 
 /// Run `kansei page-view` with the arguments after it; returns the exit code.
@@ -705,6 +977,30 @@ mod tests {
         ] {
             assert_eq!(weakens_sandbox(|var| set.contains(&var)), want, "{set:?}");
         }
+    }
+
+    #[test]
+    fn only_a_selection_without_input_is_the_pages_own() {
+        let mut takes = Takes::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!takes.unprompted(false, at(0)));
+        // No input at all, and again after it was given up.
+        assert!(takes.unprompted(true, at(1)));
+        assert!(!takes.unprompted(false, at(2)));
+        assert!(takes.unprompted(true, at(3)));
+        // The user's own stays, however long.
+        takes.input = Some(at(100));
+        assert!(!takes.unprompted(true, at(1000)));
+        assert!(!takes.unprompted(true, at(60_000)));
+        // Lost to another program, then taken by the page.
+        assert!(!takes.unprompted(false, at(60_001)));
+        assert!(takes.unprompted(true, at(60_002)));
+        takes.input = Some(at(70_000));
+        assert!(takes.unprompted(true, at(71_000)));
+
+        let ends: Vec<_> = (0..MAX_TAKES).filter(|_| takes.too_many()).collect();
+        assert_eq!(ends, [MAX_TAKES - 1]);
     }
 
     #[test]

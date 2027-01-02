@@ -27,6 +27,7 @@ pub(super) const NO_VIEW: i32 = 4;
 pub(super) const BAD_INPUT: i32 = 5;
 pub(super) const OUT_OF_MEMORY: i32 = 6;
 pub(super) const CRASHED: i32 = 7;
+pub(super) const TOOK_SELECTION: i32 = 8;
 /// Debug builds only: with this set, a helper prints every title its page gives
 /// itself to stderr, so a probe page can report what it found.
 pub(super) const PROBE: &str = "KANSEI_PAGE_PROBE";
@@ -52,11 +53,13 @@ const LIMITS: [&str; 5] = [
 /// everything that starts with one of [`PASSED_PREFIXES`]. A list of what may
 /// pass, not of what may not: Kansei's own environment can hold tokens, and
 /// some variables load code into a program or turn WebKit's sandbox off.
-const PASSED: [&str; 13] = [
+const PASSED: [&str; 16] = [
     "PATH",
     "HOME",
     "USER",
     "LANG",
+    "LANGUAGE",
+    "TZ",
     "XDG_RUNTIME_DIR",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -66,6 +69,7 @@ const PASSED: [&str; 13] = [
     "DBUS_SESSION_BUS_ADDRESS",
     "GTK_THEME",
     "GDK_SCALE",
+    "GDK_DPI_SCALE",
     "KANSEI_NVIDIA_ENV",
 ];
 const PASSED_PREFIXES: [&str; 2] = ["LC_", "XCURSOR_"];
@@ -145,6 +149,9 @@ fn reason(asked: bool, code: Option<i32>, signal: Option<i32>) -> Option<String>
         // The kernel ends the scope with SIGKILL when it is over its limit.
         (Some(OUT_OF_MEMORY), _) | (None, Some(libc::SIGKILL)) => {
             return Some("This page was stopped: it used too much memory".into());
+        }
+        (Some(TOOK_SELECTION), _) => {
+            return Some("This page was stopped: it kept changing the selection".into());
         }
         (Some(CRASHED), _) | (None, _) => {
             return Some("This page stopped working".into());
@@ -303,12 +310,14 @@ impl Pages {
             let _ = page.wait();
             return Err(format!("Could not open the page: {e}"));
         }
+        // Still under the lock: the waiter needs it before it reports the end,
+        // so the end cannot be told first.
+        on_start();
         drop(open);
         if let Err(e) = still_there() {
             self.end_where(|canvas, card| (canvas, card) == (&key.0, &key.1));
             return Err(e);
         }
-        on_start();
         Ok(())
     }
 
@@ -487,6 +496,9 @@ mod tests {
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x"),
             ("LC_ALL", "C.UTF-8"),
             ("XCURSOR_SIZE", "24"),
+            ("LANGUAGE", "en"),
+            ("TZ", "UTC"),
+            ("GDK_DPI_SCALE", "1.5"),
             ("KANSEI_PAGE_PROBE", "1"),
             ("GITHUB_TOKEN", "x"),
             ("SNAP", "x"),
@@ -521,6 +533,9 @@ mod tests {
             "DBUS_SESSION_BUS_ADDRESS",
             "LC_ALL",
             "XCURSOR_SIZE",
+            "LANGUAGE",
+            "TZ",
+            "GDK_DPI_SCALE",
         ];
         assert_eq!(names(false), want);
         assert_eq!(names(true), [&want[..], &["KANSEI_PAGE_PROBE"]].concat());
@@ -563,6 +578,12 @@ mod tests {
             (false, Some(6), None, memory),
             (false, None, Some(libc::SIGKILL), memory),
             (false, Some(7), None, stopped),
+            (
+                false,
+                Some(8),
+                None,
+                Some("This page was stopped: it kept changing the selection"),
+            ),
             (false, None, Some(libc::SIGTRAP), stopped),
             (false, None, None, stopped),
             (
@@ -708,6 +729,7 @@ mod tests {
     fn a_page_whose_card_went_meanwhile_is_ended() {
         let pages = Pages::default();
         let (tx, rx) = mpsc::channel();
+        let started = tx.clone();
         let res = pages.start(
             key("a", "1"),
             "kansei-page-test.scope".into(),
@@ -717,10 +739,12 @@ mod tests {
                     .map_err(|e| e.to_string())
             },
             || Err("no such card".into()),
-            || panic!("started"),
+            move || started.send(Some("started".into())).unwrap(),
             move |reason| tx.send(reason).unwrap(),
         );
         assert_eq!(res, Err("no such card".into()));
+        // Told as opened, then as closed.
+        assert_eq!(rx.recv_timeout(SOON), Ok(Some("started".into())));
         assert_eq!(rx.recv_timeout(SOON), Ok(None));
         assert!(lock(&pages.open).is_empty());
     }
