@@ -8,7 +8,7 @@ import { ChartView } from "../chart/ChartView";
 import { pieHeight } from "../chart/layout";
 import type { ParseResult } from "../chart/spec";
 import { chartExpandedHeight, chartListHeight, chartWidthBasis, type CanvasCard } from "../model";
-import { loadChart } from "../state";
+import { loadChart } from "../cardState";
 
 type Loaded = ParseResult | { failed: string };
 

@@ -7,9 +7,9 @@ import { useState } from "react";
 import { useAtomValue } from "jotai";
 import { ImageOff } from "lucide-react";
 import { Button } from "../../app/ui";
-import { canvas } from "../../lib/ipc";
+import { cardIpc } from "../../lib/popoutIpc";
 import { IMAGE_MAX_SHARE, cardBytes, cardRender, cardTitle, imageLabel, isSvg, type CanvasCard } from "../model";
-import { approveCard, approvedAtom } from "../state";
+import { approveCard, approvedAtom } from "../cardState";
 
 type ImageCardProps = {
   card: CanvasCard;
@@ -41,7 +41,7 @@ export function ImageCard({ card, canvasId, expanded, listHeight, onFocusPane }:
     </div>
   ) : (
     <img
-      src={canvas.url(canvasId, card.id)}
+      src={cardIpc.url(canvasId, card.id)}
       alt={cardTitle(card)}
       draggable={false}
       loading={expanded ? undefined : "lazy"}

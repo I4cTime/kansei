@@ -101,7 +101,7 @@ pub fn start(app: &AppHandle) {
                 thread::sleep(TICK);
                 let changed = app.state::<CanvasState>().changed(SystemTime::now());
                 if !changed.is_empty() {
-                    super::end_orphaned_pages(&app);
+                    super::end_orphans(&app);
                 }
                 for id in changed {
                     super::emit_changed(&app, &id);

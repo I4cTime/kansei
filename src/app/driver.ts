@@ -70,6 +70,23 @@ declare global {
 
 export function installDriver() {
   if (!import.meta.env.DEV) return;
+  /** A media card's body (the expanded one when there is one) and its player, in the active tab's pane. */
+  const mediaCard = (cardId: string) => {
+    const id = CSS.escape(cardId);
+    const body = document.querySelector<HTMLElement>(`[data-canvas-expanded="${id}"] [data-canvas-media]`) ?? document.querySelector<HTMLElement>(`[data-canvas-card="${id}"] [data-canvas-media]`);
+    if (!body) throw new Error(`no media card ${cardId} in the pane`);
+    return { body, el: body.querySelector<HTMLMediaElement>("audio, video") };
+  };
+  const mediaState = (cardId: string) => {
+    const { body, el } = mediaCard(cardId);
+    const error = body.querySelector<HTMLElement>("[data-canvas-media-error]")?.dataset.canvasMediaError;
+    return {
+      state: el ? (el.ended ? "ended" : el.paused ? "paused" : "playing") : (body.dataset.canvasMedia as "idle" | "error" | "missing"),
+      currentTime: el?.currentTime ?? 0,
+      duration: el && Number.isFinite(el.duration) ? el.duration : null,
+      ...(error === undefined ? {} : { error }),
+    };
+  };
   const helpers = {
     tabs,
     store,
@@ -445,10 +462,12 @@ export function installDriver() {
      * (canvas_list); expand(cardId | null); remove(cardId); clear() (no question), requestClear() (the header's question);
      * copy(cardId, "image" | "source" | "path", for a chart "png" | "csv" | "json", for a document "text", for a page "source") (the card's first action by default; false when it failed or the card does
      * not offer it); render(cardId) draws a card that asks first ("Render it"), approvedAtom (card id -> true) the ones
-     * drawn that way; path(cardId) (canvas_path); url(cardId, "asset" | "media") the kcanvas URL; reload() reads the cards again (as Retry); model is the pure rules.
+     * drawn that way; path(cardId) (canvas_path); url(cardId) the kcanvas URL; reload() reads the cards again (as Retry); model is the pure rules.
      * chart(cardId) the chart's parsed spec, or { error }; text(cardId) the stored text, or { error }.
      * openPage(cardId) and closePage(cardId) a page card's own window (false when refused); pages() card id -> { status: "opening" | "open" | "closed", reason? },
-     * without the closed ones that have no reason. All act on the active tab's canvas.
+     * without the closed ones that have no reason. popout(cardId) opens or focuses the card's own window (false when refused).
+     * Media: play(cardId, { muted }) presses Play, or goes on with a paused player (muted: no sound from the start); seek(cardId, seconds);
+     * media(cardId) -> { state: "idle" | "playing" | "paused" | "ended" | "error" | "missing", currentTime, duration, error? } of the card in the pane. All act on the active tab's canvas.
      */
     canvas: {
       cardsAtom: canvasState.cardsAtom,
@@ -495,13 +514,51 @@ export function installDriver() {
         return id ? canvasState.closePage(cardId, id) : false;
       },
       pages: () => store.get(canvasState.pagesAtom),
+      popout: async (cardId: string) => {
+        const id = store.get(canvasState.canvasIdAtom);
+        return id ? canvasState.popoutCard(cardId, id) : false;
+      },
+      play: async (cardId: string, { muted = false }: { muted?: boolean } = {}) => {
+        const there = mediaCard(cardId);
+        if (there.el) {
+          there.el.muted = muted;
+          await there.el.play();
+          return mediaState(cardId);
+        }
+        const button = there.body.querySelector<HTMLButtonElement>("[data-canvas-play]");
+        if (!button || button.disabled) throw new Error(`card ${cardId} has no Play button to press (${there.body.dataset.canvasMedia})`);
+        // The player comes once Rust has given the address. An observer runs right after it is added, before it loads anything.
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            observer.disconnect();
+            clearTimeout(timer);
+            resolve();
+          };
+          const observer = new MutationObserver(() => {
+            const { body, el } = mediaCard(cardId);
+            if (el) el.muted = muted;
+            if (el || body.dataset.canvasMedia !== "idle") done();
+          });
+          const timer = setTimeout(done, 5000);
+          observer.observe(there.body.closest("article")!, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-canvas-media"] });
+          button.click();
+        });
+        return mediaState(cardId);
+      },
+      seek: (cardId: string, seconds: number) => {
+        const { el } = mediaCard(cardId);
+        if (!el) throw new Error(`card ${cardId} is not playing`);
+        el.currentTime = seconds;
+        return mediaState(cardId);
+      },
+      media: mediaState,
       path: async (cardId: string) => {
         const id = store.get(canvasState.canvasIdAtom);
         return id ? canvasIpc.path(id, cardId) : null;
       },
-      url: (cardId: string, name?: "asset" | "media") => {
+      url: (cardId: string) => {
         const id = store.get(canvasState.canvasIdAtom);
-        return id ? canvasIpc.url(id, cardId, name) : null;
+        return id ? canvasIpc.url(id, cardId) : null;
       },
       reload: async () => {
         const id = store.get(canvasState.canvasIdAtom);

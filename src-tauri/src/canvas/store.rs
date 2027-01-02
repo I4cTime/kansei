@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{chart, create_private_dir, image, older_than, valid_card_id};
+use super::{chart, create_private_dir, image, media, older_than, valid_card_id};
 
 /// Prefix of a card dir that is being written or removed.
 const TMP_PREFIX: &str = ".tmp-";
@@ -140,6 +140,7 @@ pub struct CanvasCard {
     pub sha256: Option<String>,
     /// The absolute path the content was read from; null for inline content.
     pub origin: Option<String>,
+    /// Media cards only. They have no asset: `origin` is the content, resolved.
     pub media: Option<Media>,
     /// Images only, decided when the card is added. Cards from before this
     /// field have none; [`read_card`] settles what it means for the type.
@@ -160,12 +161,9 @@ pub struct NewCard {
     pub input: Input,
 }
 
-/// The kinds [`add`] takes today; the MCP server offers a tool for each.
+/// The kinds [`add`] takes; the MCP server offers a tool for each.
 pub fn supported_kinds() -> impl Iterator<Item = Kind> {
-    Kind::ALL.into_iter().filter(|kind| match kind {
-        Kind::Image | Kind::Chart | Kind::Document | Kind::Page => true,
-        Kind::Media => false,
-    })
+    Kind::ALL.into_iter()
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +207,7 @@ pub fn create_cards(canvas: &Path) -> io::Result<PathBuf> {
 /// Open a regular file of at most `cap` bytes, whatever is at `path`:
 /// `O_NONBLOCK` so a FIFO cannot hold the open up, and the type and size are
 /// asked of the open file, not of the name.
-fn open_regular(path: &Path, cap: u64, flags: i32) -> io::Result<File> {
+pub fn open_regular(path: &Path, cap: u64, flags: i32) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(flags | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -352,6 +350,12 @@ fn title_of(given: Option<&str>, path: Option<&Path>, kind: Kind) -> String {
         .collect()
 }
 
+/// A title as one line of plain text, for a window's title bar: the one in a
+/// `card.json` need not have come from [`add`].
+pub fn plain_title(title: &str, kind: Kind) -> String {
+    title_of(Some(title), None, kind)
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -365,7 +369,12 @@ struct Checked {
     /// See [`CanvasCard`], like `render`.
     sha256: Option<String>,
     render: Option<Render>,
-    content: Content,
+    media: Option<Media>,
+    /// The size of the content, also when it is not stored.
+    bytes: u64,
+    path: Option<PathBuf>,
+    /// What goes into `asset`; None for a media card.
+    asset: Option<Vec<u8>>,
 }
 
 /// What [`add_once`] did.
@@ -407,12 +416,42 @@ fn check_text(kind: Kind, bytes: Vec<u8>) -> Result<String, String> {
     })
 }
 
+/// Check an audio or video file, of which only the first bytes are read. The
+/// card keeps the path with every link resolved: what a link names later is
+/// another file.
+fn check_media(new: NewCard) -> Result<Checked, String> {
+    let Input::File(given) = new.input else {
+        return Err("media needs a file".into());
+    };
+    let path =
+        fs::canonicalize(&given).map_err(|e| format!("could not read {}: {e}", given.display()))?;
+    // It is stored in JSON and copied as text.
+    if path
+        .to_str()
+        .is_none_or(|p| p.chars().any(char::is_control))
+    {
+        return Err("the path of a media file has to be plain text".into());
+    }
+    let file = media::open(&path)?;
+    Ok(Checked {
+        kind: Kind::Media,
+        title: title_of(new.title.as_deref(), Some(&given), Kind::Media),
+        source: new.source,
+        mime: file.format.mime,
+        sha256: None,
+        render: None,
+        media: Some(file.format.media),
+        bytes: file.bytes,
+        path: Some(path),
+        asset: None,
+    })
+}
+
 /// Read the content and check it against its kind's rule.
 fn check(new: NewCard) -> Result<Checked, String> {
     let kind = new.kind;
-    let unsupported = || Err(format!("{} cards are not supported yet", kind.as_str()));
-    if !supported_kinds().any(|k| k == kind) {
-        return unsupported();
+    if kind == Kind::Media {
+        return check_media(new);
     }
     let mut content = read_content(new.input, kind.cap())?;
     let (mime, sha256, render) = match kind {
@@ -443,7 +482,7 @@ fn check(new: NewCard) -> Result<Checked, String> {
             content.bytes = check_text(kind, content.bytes)?.into_bytes();
             ("text/html; charset=utf-8", None, None)
         }
-        Kind::Media => return unsupported(),
+        Kind::Media => return Err("media needs a file".into()),
     };
     Ok(Checked {
         kind,
@@ -452,7 +491,10 @@ fn check(new: NewCard) -> Result<Checked, String> {
         mime,
         sha256,
         render,
-        content,
+        media: None,
+        bytes: content.bytes.len() as u64,
+        path: content.path,
+        asset: Some(content.bytes),
     })
 }
 
@@ -507,13 +549,13 @@ fn store(canvas: &Path, new: Checked, now_ms: u64, limits: &Limits) -> Result<Ca
         created_ms,
         source: new.source,
         mime: new.mime.to_owned(),
-        bytes: new.content.bytes.len() as u64,
+        bytes: new.bytes,
         sha256: new.sha256,
-        origin: new.content.path.as_deref().and_then(origin_of),
-        media: None,
+        origin: new.path.as_deref().and_then(origin_of),
+        media: new.media,
         render: new.render,
     };
-    write_card(&cards, &card, Some(&new.content.bytes)).map_err(fail)?;
+    write_card(&cards, &card, new.asset.as_deref()).map_err(fail)?;
     trim(&cards, &card.id, now_ms, limits);
     Ok(card)
 }
@@ -551,7 +593,8 @@ fn trim(cards: &Path, keep: &str, now_ms: u64, limits: &Limits) {
     let (ahead, mut victims): (Vec<_>, Vec<_>) = card_ids(cards)
         .unwrap_or_default()
         .into_iter()
-        // The size on disk, not the one card.json claims.
+        // The size on disk, not the one card.json claims. A media card has no
+        // asset: it counts as a card and as no bytes.
         .map(|id| {
             let asset = fs::symlink_metadata(cards.join(&id).join("asset"));
             (id, asset.map_or(0, |m| m.len()))
@@ -634,6 +677,17 @@ fn read_card(dir: &Path, id: &str) -> Result<CanvasCard, String> {
         Kind::Image => Some(Render::Auto),
         _ => None,
     };
+    // Both follow from the file's name, whatever the card says.
+    card.media = None;
+    if card.kind == Kind::Media {
+        let format = card
+            .origin
+            .as_deref()
+            .and_then(|o| media::format_of(Path::new(o)))
+            .ok_or("not the path of an audio or video file")?;
+        card.media = Some(format.media);
+        card.mime = format.mime.to_owned();
+    }
     Ok(card)
 }
 
@@ -721,6 +775,34 @@ pub fn open_image(canvas: &Path, id: &str) -> Result<(String, File), String> {
     Ok((card.mime, file))
 }
 
+/// The file of a media card from [`get`], checked again.
+pub fn open_media(card: &CanvasCard) -> Result<media::Opened, String> {
+    match (card.kind, &card.origin) {
+        (Kind::Media, Some(origin)) => media::open(Path::new(origin)),
+        _ => Err("This card has no media".into()),
+    }
+}
+
+/// The file of a media card as it is now.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct MediaInfo {
+    /// A file is where the card says, whatever is in it.
+    pub exists: bool,
+    pub bytes: u64,
+}
+
+pub fn media_info(canvas: &Path, id: &str) -> Result<MediaInfo, String> {
+    let (card, _) = get(canvas, id)?;
+    let Some(origin) = card.origin.filter(|_| card.kind == Kind::Media) else {
+        return Err("This card has no media".into());
+    };
+    let file = fs::symlink_metadata(origin).ok().filter(|m| m.is_file());
+    Ok(MediaInfo {
+        exists: file.is_some(),
+        bytes: file.map_or(0, |m| m.len()),
+    })
+}
+
 /// `png`, a chart card of `canvas` as the webview drew it, as an open file to
 /// hand to another program. The file has no name any more, so nothing is left
 /// to clean up.
@@ -760,6 +842,9 @@ pub fn path(canvas: &Path, id: &str) -> Result<String, String> {
             && !o.chars().any(char::is_control)
             && fs::symlink_metadata(o).is_ok()
     });
+    if card.kind == Kind::Media && origin.is_none() {
+        return Err("the file of this card is gone".into());
+    }
     Ok(origin.unwrap_or_else(|| dir.join("asset").to_string_lossy().into_owned()))
 }
 
@@ -805,6 +890,7 @@ pub fn clear(canvas: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::media::tests::MP4;
     use super::*;
 
     pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01 rest";
@@ -1153,11 +1239,124 @@ pub(super) mod tests {
         let png = add(canvas, inline(PNG)).unwrap();
         assert_eq!(text(canvas, &png.id).unwrap_err(), "this card has no text");
         // A media card has no asset; one planted next to it is not served.
-        let card = add(canvas, chart(CHART)).unwrap();
-        let file = canvas.join("cards").join(&card.id).join("card.json");
-        let json = fs::read_to_string(&file).unwrap();
-        fs::write(&file, json.replace("\"chart\"", "\"media\"")).unwrap();
+        let clip = canvas.join("a.mp4");
+        fs::write(&clip, MP4).unwrap();
+        let card = add(canvas, media_file(&clip)).unwrap();
+        fs::write(canvas.join("cards").join(&card.id).join("asset"), "x").unwrap();
         assert_eq!(text(canvas, &card.id).unwrap_err(), "this card has no text");
+    }
+
+    pub fn media_file(p: &Path) -> NewCard {
+        NewCard {
+            kind: Kind::Media,
+            ..from_file(p)
+        }
+    }
+
+    #[test]
+    fn a_media_card_points_at_its_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let canvas = base.join("c1");
+        let clip = base.join("clip.MP4");
+        fs::write(&clip, MP4).unwrap();
+        let link = base.join("latest.mov");
+        symlink(&clip, &link).unwrap();
+        // The card keeps the file a link names now, and the name it was given.
+        let card = add(&canvas, media_file(&link)).unwrap();
+        let dir = canvas.join("cards").join(&card.id);
+        assert_eq!(names(&dir), ["card.json"]);
+        assert_eq!(
+            card_json(&canvas, &card.id),
+            serde_json::json!({
+                "v": 1, "id": card.id, "kind": "media", "title": "latest.mov",
+                "createdMs": card.created_ms, "source": "cli",
+                "mime": "video/mp4", "bytes": MP4.len(), "sha256": null,
+                "origin": clip, "media": "video",
+            })
+        );
+        assert_eq!(get(&canvas, &card.id).unwrap().0, card);
+        assert_eq!(path(&canvas, &card.id).unwrap(), clip.to_str().unwrap());
+        assert!(open_media(&card).is_ok());
+
+        let info = || media_info(&canvas, &card.id).unwrap();
+        let now = |exists, bytes| MediaInfo { exists, bytes };
+        assert_eq!(info(), now(true, MP4.len() as u64));
+        fs::write(&clip, b"text").unwrap();
+        assert_eq!(info(), now(true, 4));
+        assert!(open_media(&card).is_err());
+        fs::remove_file(&clip).unwrap();
+        assert_eq!(info(), now(false, 0));
+        assert!(path(&canvas, &card.id).is_err());
+        fs::create_dir(&clip).unwrap();
+        assert_eq!(info(), now(false, 0));
+
+        let image = add(&canvas, inline(PNG)).unwrap();
+        assert!(media_info(&canvas, &image.id).is_err());
+        assert!(open_media(&image).is_err());
+        assert_eq!(
+            serde_json::to_value(now(true, 7)).unwrap(),
+            serde_json::json!({ "exists": true, "bytes": 7 })
+        );
+    }
+
+    #[test]
+    fn a_media_card_has_to_name_a_media_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path().join("c1");
+        let err = |name: &str, bytes: &[u8]| {
+            let file = tmp.path().join(name);
+            fs::write(&file, bytes).unwrap();
+            add(&canvas, media_file(&file)).unwrap_err()
+        };
+        for (name, bytes) in [
+            ("notes.mp4", &b"text"[..]),
+            ("a.webm", b"<html>"),
+            ("a.mp3", PNG),
+            ("empty.wav", b""),
+            ("a.txt", MP4),
+        ] {
+            assert_eq!(err(name, bytes), media::REFUSED, "{name}");
+        }
+        assert!(err("a\nb.mp4", MP4).contains("plain text"));
+        assert!(!canvas.exists());
+
+        // The type in card.json does not count, the name does.
+        let clip = tmp.path().join("clip.mp4");
+        fs::write(&clip, MP4).unwrap();
+        let card = add(&canvas, media_file(&clip)).unwrap();
+        let file = canvas.join("cards").join(&card.id).join("card.json");
+        let good = fs::read_to_string(&file).unwrap();
+        fs::write(&file, good.replace("video/mp4", "text/html")).unwrap();
+        assert_eq!(get(&canvas, &card.id).unwrap().0, card);
+        for origin in ["/a/page.html".into(), serde_json::Value::Null] {
+            let mut json: serde_json::Value = serde_json::from_str(&good).unwrap();
+            json["origin"] = origin;
+            fs::write(&file, json.to_string()).unwrap();
+            assert!(get(&canvas, &card.id).is_err());
+        }
+    }
+
+    #[test]
+    fn media_counts_as_a_card_and_not_as_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canvas = tmp.path().join("c1");
+        // Sparse: far over the limit below, and no bytes on disk.
+        let clip = tmp.path().join("clip.mp4");
+        fs::write(&clip, MP4).unwrap();
+        let file = OpenOptions::new().write(true).open(&clip).unwrap();
+        file.set_len(4096 * MIB).unwrap();
+        let limits = Limits {
+            cards: 3,
+            bytes: 100,
+        };
+        let mut ids = Vec::new();
+        for n in 0..4 {
+            let card = add_at(&canvas, media_file(&clip), 1_798_675_200_000 + n, &limits).unwrap();
+            assert_eq!(card.bytes, 4096 * MIB);
+            ids.insert(0, card.id);
+        }
+        assert_eq!(listed(&canvas), ids[..3]);
     }
 
     #[test]
@@ -1175,9 +1374,7 @@ pub(super) mod tests {
         let f = File::create(&big).unwrap();
         f.set_len(Kind::Image.cap() + 1).unwrap();
         assert!(err(from_file(&big)).ends_with("big.png: over the 32 MiB limit"));
-        let media = of_kind(Kind::Media, PNG);
-        assert!(supported_kinds().all(|k| k != Kind::Media));
-        assert_eq!(err(media), "media cards are not supported yet");
+        assert_eq!(err(of_kind(Kind::Media, MP4)), "media needs a file");
         assert!(!canvas.exists());
     }
 

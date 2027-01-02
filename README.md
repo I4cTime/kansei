@@ -97,6 +97,8 @@ it runs. Until the first tag, build from source as below.
   canvas (see [Run](#run)).
 - For page cards in the canvas only: a Wayland session, Linux 5.12 or newer,
   systemd 254 or newer with user scopes, `bubblewrap` and `xdg-dbus-proxy`.
+- For audio and video cards in the canvas only: GStreamer plugins for the
+  formats you play (see [Run](#run)).
 - Omarchy is optional: when it is present, themes can follow it.
 
 ### Arch Linux (and Omarchy)
@@ -346,12 +348,13 @@ kansei show sales.json                        # a chart, see below
 kansei show notes.md                          # a markdown document
 some-report | kansei show --kind document -
 kansei show report.html                       # a page, in a window of its own
+kansei show clip.mp4                          # a player for audio or video
 ```
 
 The full form is `kansei show [--kind <kind>] [--title <text>] <path | ->`. It
 prints the card's id, and it works in Kansei's tabs only: the tab's
-`KANSEI_CANVAS` variable names its canvas. This build shows images, charts,
-documents and pages.
+`KANSEI_CANVAS` variable names its canvas. The kinds are `image`, `chart`,
+`document`, `page` and `media`.
 
 Images are PNG, JPEG, GIF, WebP, AVIF and SVG, recognised by the file's bytes,
 not its name (a name with another extension needs `--kind image`). An image can
@@ -419,20 +422,31 @@ Pages need Linux with Wayland and the rest of what
 page is not opened. They do not open from the AppImage yet, and screen readers
 cannot see a page window.
 
-Audio and video cards and a pop-out window for the canvas are coming in later
-builds.
+A media card (`--kind media`) is a player for an audio file (`.mp3`, `.wav`,
+`.ogg`, `.oga`, `.opus`, `.flac`, `.m4a`, `.aac`) or a video file (`.mp4`,
+`.m4v`, `.webm`, `.mkv`, `.mov`). Kansei checks the first bytes when the card is
+added; nothing else of the file is read until you press Play. The file is not
+copied: when it is moved or deleted, the card shows "File not found: <path>".
+What plays depends on the installed GStreamer plugins. The base and good sets
+cover Opus, Vorbis, MP3, FLAC, WAV, VP8 and VP9 and the WebM, MKV and MP4
+containers. Most MP4 files also need AAC sound and H.264 or H.265. On Arch
+`sudo pacman -S gst-plugins-good gst-libav` brings both sets (WebKitGTK lists
+them as optional). A file that the plugins cannot play shows
+"This file could not be played".
 
-Claude tabs get a `kansei_canvas` MCP server with four tools so far, `image`,
-`chart`, `document` and `page` (`mcp__kansei_canvas__image`,
+Claude tabs get a `kansei_canvas` MCP server with five tools, `image`, `chart`,
+`document`, `page` and `media` (`mcp__kansei_canvas__image`,
 `mcp__kansei_canvas__chart`, `mcp__kansei_canvas__document`,
-`mcp__kansei_canvas__page`), so you can ask Claude to show you a screenshot, to
-chart some numbers, to lay out a plan or to mock up a page; none of them asks
-for permission first. `image` shows files inside the tab's folder or the temp
-folder only; for any other file run `kansei show` yourself. `document` takes the
-text itself or a `.md`, `.markdown` or `.txt` file inside those folders and not
-in a hidden folder, and `page` takes the HTML itself or a `.html` or `.htm` file
-by the same rule; for any other file run `kansei show --kind document <path>` or
-`--kind page <path>` yourself. Images Claude opens with its Read tool appear as
+`mcp__kansei_canvas__page`, `mcp__kansei_canvas__media`), so you can ask Claude
+to show you a screenshot, to chart some numbers, to lay out a plan, to mock up a
+page or to play you a clip; none of them asks for permission first. `image`
+shows files inside the tab's folder or the temp folder only; for any other file
+run `kansei show` yourself. `document` takes the text itself or a `.md`,
+`.markdown` or `.txt` file inside those folders and not in a hidden folder,
+`page` takes the HTML itself or a `.html` or `.htm` file by the same rule, and
+`media` takes an audio or video file by that rule; for any other file run
+`kansei show --kind document <path>`, `--kind page <path>` or
+`--kind media <path>` yourself. Images Claude opens with its Read tool appear as
 cards on their own (not SVGs, which Claude reads as text), each one once while
 its card is there, and Kansei keeps a copy of each until you delete the card.
 Both are toggles in Settings, This app, Canvas: "Give Claude the canvas tools"
@@ -460,13 +474,19 @@ palette open and close it. Drag the pane's left edge to resize it (320 px up to
 
 Cards are listed newest first. A card's buttons copy it (an image, an SVG's
 source or the path of the file; a chart as an image, its data as CSV or its spec
-as JSON; a document as its text; a page as its source), expand it to fill the
-pane (Esc or Back returns) and delete it; Clear in the header deletes all of
-them, after asking. Copying as an image needs `wl-clipboard` on Wayland or
-`xclip` on X11. Cards are copies kept in `~/.local/share/kansei/canvas/`, so
-they outlive the original file and come back with their tab after a restart.
-Closing a tab leaves its cards on disk; Kansei removes them 14 days after the
-first start that finds the canvas without a tab.
+as JSON; a document as its text; a page as its source; an audio or video file as
+its path), expand it to fill the pane (Esc or Back returns), pop it out and
+delete it; Clear in the header deletes all of them, after asking. Copying as an
+image needs `wl-clipboard` on Wayland or `xclip` on X11. Cards are copies kept
+in `~/.local/share/kansei/canvas/`, so they outlive the original file (except
+audio and video, which are not copied) and come back with their tab after a
+restart. Closing a tab leaves its cards on disk; Kansei removes them 14 days
+after the first start that finds the canvas without a tab.
+
+"Pop out" shows a card in a window of its own, 900 x 700 to start with, with the
+card's copy button. Up to six can be open; a second click brings the card's
+window to the front. They close with their tab and with the main window. A page
+card has "Open page" in that place instead.
 
 In a dev build, `kansei` on your PATH may be an installed release, which can be
 older and lack `show`: run the dev binary instead

@@ -198,7 +198,8 @@ describe("copyActions", () => {
   });
 
   it("offers nothing yet for the other kinds", () => {
-    for (const kind of ["media", "later" as "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
+    expect(ids({ kind: "media", origin: "/a/b.mp4" })).toEqual(["path"]);
+    expect(ids({ kind: "later" as "media", origin: "/a/b" })).toEqual([]);
   });
 });
 
@@ -228,7 +229,6 @@ describe("chart size", () => {
 describe("cardUrl / canvasIdOf", () => {
   it("joins under the base with plain slashes", () => {
     expect(cardUrl("kcanvas://localhost/", "c1", A.id)).toBe(`kcanvas://localhost/c1/${A.id}/asset`);
-    expect(cardUrl("kcanvas://localhost", "c1", A.id, "media")).toBe(`kcanvas://localhost/c1/${A.id}/media`);
   });
 
   it("accepts the tab key alphabet only", () => {

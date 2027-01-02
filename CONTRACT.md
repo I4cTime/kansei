@@ -5124,3 +5124,149 @@ selection made in a page (expected: nothing of the page is pasted); a
 `<select>` opened near the top against the
 fixed bar; dragging a link out of the page; the "not responding" bar and
 "Stop page".
+
+### Pop-out and media cards (design, 2027-01-01; kansei#54, kansei#55)
+
+The last two canvas stages, built together. Where this section and the
+stage 1 design above disagree ("Pop-out", the `media` kind, the protocol's
+`media` route), this section holds.
+
+Pop-out:
+
+- `canvas_popout(canvasId, cardId)` (main window only) opens a second Tauri
+  window, label `canvas-<n>`, 900 x 700, title "<card title> - Kansei", on
+  `index.html?popout=<canvasId>/<cardId>`. A card that is already popped out
+  gets its window focused, not a second one. At most 6 pop-out windows
+  ("Close a pop-out window first: 6 are open").
+- `src/main.tsx` checks the query before anything else and renders only
+  `PopoutCard`: the card's body as in the expanded view, its title and its
+  copy actions. No tabs, no ptys, no watchers, no panels, and it never
+  writes `tabs.json` or `prefs.json`. The theme and "your card changed"
+  come through the feed below. A deleted card shows "This card was
+  deleted".
+- The pop-out runs the app's own page, so it is trusted code showing the
+  same content the pane shows. It is still built so that script running in
+  one (a rendering bug) gets next to nothing:
+  - `capabilities/canvas.json` gives `canvas-*` no permission at all
+    (`"permissions": []`): no plugin command and none of Tauri's core
+    commands, so a pop-out can neither listen to an event (`pty:data`
+    carries every terminal) nor emit one (the main window acts on events).
+    The pop-out page calls no plugin command; a test pins both.
+  - The invoke guard lets `main` call everything and a `canvas-*` window
+    call only a fixed list: `canvas_card`, `canvas_text`,
+    `canvas_copy_image`, `canvas_copy_png`, `canvas_path`,
+    `canvas_media_info`, `canvas_media_url`, `canvas_open_link` and
+    `canvas_popout_feed`. Everything else is refused as before ("not
+    allowed from this window").
+  - From a `canvas-*` window the commands that name a card work for that
+    window's own card only ("not this window's card" otherwise).
+  - `canvas_open_link` takes http and https without a user name, at most
+    2000 characters, opened from Rust; from a pop-out at most one a second
+    ("Wait a moment before opening another link").
+  - The `kcanvas` protocol follows the same rule: `main` gets every
+    card, a `canvas-*` window its own card, any other window nothing (the
+    same 404 as a card that does not exist).
+  - A pop-out window cannot leave its page: a navigation is allowed only
+    to the window's own address (origin, path and query; the fragment may
+    differ), so a reload works and neither another site nor the full app
+    loads in it.
+  - `canvas_popout_feed(onEvent)` is how Rust talks to a pop-out, over a
+    Tauri channel, which needs no permission: `{ kind: "theme", theme }`
+    at once when a theme is known and again when it changes, and
+    `{ kind: "changed" }` when the window's canvas changed (the pop-out
+    reads its card again). One feed per window; a second call replaces the
+    first.
+  - `canvas_popout_theme(theme)` (main only) is how the main window hands
+    Rust the theme it applied, at start and on every change; Rust keeps
+    the last one (under 6 KiB, so a feed message is always sent inline)
+    for new pop-outs. There are no theme
+    events.
+- A page card has no Tauri pop-out: its Pop out button is "Open page".
+- When the main window closes, every pop-out window is closed with it and
+  the app exits as before. A pop-out never keeps the app alive.
+- No `kcanvas` URL becomes a top-level document, as before.
+
+Media cards:
+
+- `media`: no `asset`; the card points at `origin`, stored as the resolved
+  path of an existing regular file. The extension decides the type: audio
+  `mp3 wav ogg oga opus flac m4a aac`, video `mp4 m4v webm mkv mov`. The
+  file's first bytes must also be a container that goes with the extension
+  (ID3 or an MPEG audio frame, RIFF/WAVE, OggS, fLaC, ADTS, an ISO `ftyp`
+  box, EBML); anything else is refused ("this is not an audio or video file
+  the canvas plays"). `card.json` has `media: "audio" | "video"`, the mime
+  from the extension, and `bytes` at the time it was added. Files are not
+  copied: videos are large and live in project folders.
+- Producers: `kansei show clip.mp4` (by extension; `--kind media` too), and
+  a fifth tool, `media { path, title? }`, allowed by its exact name. A
+  `path` follows the rule of the `document` tool with the media
+  extensions. No hook.
+- Media does not go through the `kcanvas` protocol, which keeps serving
+  images only. WebKitGTK's media player refuses custom schemes outright up
+  to 2.54.4 (its source element takes `http`, `https` and `blob` only), and
+  from 2.54.5 wry can only hand it a whole buffer, so a large video would
+  sit in memory twice. Media is served by a small HTTP listener inside
+  Kansei instead:
+  - bound to `127.0.0.1` on a port the system picks, started when the first
+    media URL is asked for;
+  - `canvas_media_url(canvasId, cardId)` returns
+    `http://127.0.0.1:<port>/m/<ticket>`: a ticket is 128 random bits,
+    stands for one card, and is forgotten when the card or its canvas goes
+    and when the app exits. Nothing else is served: no listing, no other
+    path, no other file;
+  - every request: GET or HEAD only, a `Host` header of exactly
+    `127.0.0.1:<port>`, a known ticket, and again the checks that the card
+    is a media card and `origin` is still a regular file with the right
+    first bytes; anything else gets an empty 404 (a connection over the
+    limit is just closed);
+  - `Range: bytes=a-b`, `a-` and `-n` (206 with `Content-Range`; 416 when
+    it cannot be met), the whole file with its true `Content-Length`
+    otherwise, sent in pieces of 64 KiB from the open file, so nothing
+    large is held in memory; the card's audio or video mime,
+    `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+    `Accept-Ranges: bytes`, `Connection: close`;
+  - at most 8 connections at a time, 8 KiB of request head, 10 s to send
+    the head and 30 s without progress on a write.
+  CSP: `media-src 'self' http://127.0.0.1:*`. A ticket in a URL is the only
+  thing between another local program and one media file the user was
+  shown anyway.
+- Nothing of a media file is read by the webview until the user presses
+  Play. The card body shows "Audio" or "Video", the file name, the size and
+  a Play button (`data-canvas-play`); Play mounts `<audio controls
+  autoplay>` or `<video controls autoplay>` on the `media` URL. Reason: the
+  decoders run in the app's web process, so a file is decoded only when the
+  user chooses to, as with their own player. Play asks for the media URL
+  first. A playing element stays mounted while its card is.
+- `canvas_media_info(canvasId, cardId)` gives `{ exists, bytes }`; a card
+  whose file is gone shows "File not found: <path>" and "Check again" in place of Play (it
+  asks again; so does the window regaining focus). A
+  file the installed GStreamer cannot play shows "This file could not be
+  played".
+- Copy: "Copy path".
+- Dev driver: `t.canvas.play(cardId, { muted })`, `t.canvas.seek(cardId,
+  seconds)`, `t.canvas.media(cardId)` giving `{ state, currentTime,
+  duration, error }`, and `t.canvas.popout(cardId)`.
+
+To prove live: audio and video play and seek through the listener, in the
+dev instance and in a build that serves the app from `tauri://localhost`
+(a page there must be allowed to load media from `http://127.0.0.1`); a
+200 MB video starts without
+being read whole; a renamed text file is refused; a card whose file is
+deleted says so; a pop-out opens for an image, a chart, a document and a
+media card, copies work in it, a command outside the list is refused from
+it, it closes with the main window, and the watchdog log stays quiet with
+a pop-out on a hidden workspace.
+
+Known limits: media is decoded by GStreamer inside the app's web process,
+which is not sandboxed; which formats play depends on the installed
+GStreamer plugins (AAC sound and software H.264 need `gst-libav`); a media
+card breaks when its file is moved; the theme of a pop-out follows the
+main window only while that is open, which it always is; `media-src`
+allows `http://127.0.0.1:*`, so script in a webview (there is none from
+card content) could send blind GETs to local ports; a local program can
+hold the listener's 8 places and stop media from playing; each pop-out
+is a web process of its own (about 230 MB resident, about 50 MB of it
+private, in a built app); a video with sound starts on Play because the
+click is a user gesture, so a script-made click without one leaves the
+player paused with its controls.
+

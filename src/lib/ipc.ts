@@ -1,7 +1,9 @@
 // Typed wrappers over Tauri invoke/listen. Shared contract, see CONTRACT.md.
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { cardUrl, type CanvasCard } from "../canvas/model";
+import type { CanvasCard } from "../canvas/model";
+import type { ActiveTheme } from "../app/theme/dom";
+import { cardIpc } from "./popoutIpc";
 
 export type Paths = {
   home: string;
@@ -636,24 +638,20 @@ export type CanvasPageEvent = { canvasId: string; cardId: string; open: boolean;
 
 /** The canvas (CONTRACT.md "Canvas"); a canvas id is a tab's `Tab.canvas`. */
 export const canvas = {
+  /** The calls about one card, which a pop-out window makes too. */
+  ...cardIpc,
   /** The canvases of the open tabs; a change in one of them fires canvas:changed. */
   watch: (ids: string[]) => invoke<null>("canvas_watch", { ids }),
   /** Newest first. */
   list: (canvasId: string) => invoke<CanvasCard[]>("canvas_list", { canvasId }),
-  /** The stored text of a card (an SVG image's source, a page's HTML). */
-  text: (canvasId: string, cardId: string) => invoke<string>("canvas_text", { canvasId, cardId }),
   remove: (canvasId: string, cardId: string) => invoke<null>("canvas_delete", { canvasId, cardId }),
   clear: (canvasId: string) => invoke<null>("canvas_clear", { canvasId }),
-  /** The file a card came from while it still exists, else the stored copy. */
-  path: (canvasId: string, cardId: string) => invoke<string>("canvas_path", { canvasId, cardId }),
   /** Remove canvases not in `keep` that are older than 14 days. */
   gc: (keep: string[]) => invoke<null>("canvas_gc", { keep }),
-  /** Put the stored image on the clipboard under its own MIME type. */
-  copyImage: (canvasId: string, cardId: string) => invoke<null>("canvas_copy_image", { canvasId, cardId }),
-  /** Put a chart card's drawing (base64 PNG, no data URL prefix) on the clipboard. */
-  copyPng: (canvasId: string, cardId: string, pngBase64: string) => invoke<null>("canvas_copy_png", { canvasId, cardId, pngBase64 }),
-  /** The card's content URL on the kcanvas protocol. */
-  url: (canvasId: string, cardId: string, name?: "asset" | "media") => cardUrl(convertFileSrc("", "kcanvas"), canvasId, cardId, name),
+  /** Show a card in a window of its own, or focus the one it has; rejects when too many are open. Main window only. */
+  popout: (canvasId: string, cardId: string) => invoke<null>("canvas_popout", { canvasId, cardId }),
+  /** Hand Rust the theme applied here, for the pop-out windows. Main window only. */
+  popoutTheme: (theme: ActiveTheme) => invoke<null>("canvas_popout_theme", { theme }),
   /** Open a page card in a window of its own, outside the app; rejects with the reason when it cannot. */
   openPage: (canvasId: string, cardId: string) => invoke<null>("canvas_open_page", { canvasId, cardId }),
   closePage: (canvasId: string, cardId: string) => invoke<null>("canvas_close_page", { canvasId, cardId }),

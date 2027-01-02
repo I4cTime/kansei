@@ -4,7 +4,7 @@ import type { Tab } from "../app/tabState";
 
 // The Rust side is a map of canvas id -> cards; `push` adds one and fires canvas:changed.
 const rust = vi.hoisted(() => ({ cards: {} as Record<string, unknown[]>, changed: (_id: string) => {}, watch: [] as string[][], gc: [] as string[][], focused: [] as string[], copied: [] as string[], formatted: [] as string[], page: (_e: object) => {}, pages: [] as string[], row: 0 }));
-const ipc = vi.hoisted(() => ({ watch: null as null | ((ids: string[]) => Promise<void>), list: null as null | ((id: string) => Promise<unknown[]>), copy: null as null | (() => Promise<string>), page: null as null | (() => Promise<void>) }));
+const ipc = vi.hoisted(() => ({ watch: null as null | ((ids: string[]) => Promise<void>), list: null as null | ((id: string) => Promise<unknown[]>), copy: null as null | (() => Promise<string>), page: null as null | (() => Promise<void>), popout: null as null | (() => Promise<void>) }));
 vi.mock("../lib/ipc", () => ({
   files: {},
   projects: {},
@@ -21,12 +21,14 @@ vi.mock("../lib/ipc", () => ({
     remove: async (id: string, card: string) => void (rust.cards[id] = rust.cards[id].filter((c) => (c as CanvasCard).id !== card)),
     clear: async (id: string) => void (rust.cards[id] = []),
     gc: async (keep: string[]) => void rust.gc.push(keep),
+    popout: async (id: string, card: string) => (rust.pages.push(`popout ${id} ${card}`), ipc.popout?.()),
     openPage: async (id: string, card: string) => (rust.pages.push(`open ${id} ${card}`), ipc.page?.()),
     closePage: async (id: string, card: string) => (rust.pages.push(`close ${id} ${card}`), ipc.page?.()),
     onPage: async (cb: (e: object) => void) => ((rust.page = cb), () => {}),
     onChanged: async (cb: (id: string) => void) => ((rust.changed = cb), () => {}),
   },
 }));
+vi.mock("../lib/popoutIpc", async () => ({ cardIpc: (await import("../lib/ipc")).canvas }));
 vi.mock("./chart/export", async (original) => ({ ...(await original<object>()), svgToPngBase64: async (svg: string) => `png of ${svg}` }));
 vi.mock("./document/format", () => ({ formatMarkdown: async (text: string) => (rust.formatted.push(text), { plain: "it takes too long to format" }) }));
 vi.mock("../app/terminals", () => ({ focusTerminal: (key: string) => rust.focused.push(key) }));
@@ -53,7 +55,7 @@ const isOpen = (key: string) => store.get(tabsAtom).find((t) => t.key === key)!.
 beforeEach(async () => {
   vi.stubGlobal("document", { activeElement: null, body: {}, querySelector: () => ({ clientWidth: rust.row }) });
   vi.stubGlobal("navigator", { clipboard: { writeText: async (t: string) => void rust.copied.push(t) } });
-  Object.assign(ipc, { watch: null, list: null, copy: null, page: null });
+  Object.assign(ipc, { watch: null, list: null, copy: null, page: null, popout: null });
   Object.assign(rust, { copied: [], formatted: [], pages: [], row: 1600 });
   store.set(toastsAtom, []);
   store.set(tabsAtom, []);
@@ -303,9 +305,21 @@ describe("copyCard", () => {
 
   it("does nothing for an action the card does not offer", async () => {
     expect(await s.copyCard(card("image/png"), "c-a", "source")).toBe(false);
-    expect(await s.copyCard(card("", "media"), "c-a")).toBe(false);
+    expect(await s.copyCard(card("", "later"), "c-a")).toBe(false);
     expect(await s.copyCard(card("image/png"), "c-a", "png")).toBe(false);
     expect([rust.copied, toasts()]).toEqual([[], []]);
+  });
+});
+
+describe("popoutCard", () => {
+  it("asks for the window, and shows why Rust refused", async () => {
+    expect(await s.popoutCard("1", "c-a")).toBe(true);
+    expect([rust.pages, toasts()]).toEqual([["popout c-a 1"], []]);
+    ipc.popout = async () => {
+      throw "Close a pop-out window first: 6 are open";
+    };
+    expect(await s.popoutCard("1", "c-a")).toBe(false);
+    expect(toasts()).toEqual(["error: Close a pop-out window first: 6 are open"]);
   });
 });
 

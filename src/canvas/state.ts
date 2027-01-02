@@ -14,11 +14,10 @@ import { store, toastError, toastInfo } from "../app/store";
 import { streaks } from "../app/streaks";
 import { activeTabAtom, tabsAtom, updateTab } from "../app/tabState";
 import { focusTerminal } from "../app/terminals";
-import { chartToCsv, chartToJson, svgToPngBase64 } from "./chart/export";
-import { parseChartText, type ChartSpec, type ParseResult } from "./chart/spec";
-import { createDocuments } from "./document/cache";
-import { formatMarkdown } from "./document/format";
-import { arrivedIds, copyActions, nextUnseen, readErrorText, roomToAutoOpen, sortCards, type CanvasCard, type CopyAction } from "./model";
+import { approvedAtom, forgetDocument } from "./cardState";
+import { arrivedIds, nextUnseen, readErrorText, roomToAutoOpen, sortCards, type CanvasCard } from "./model";
+
+export * from "./cardState";
 
 /** Cards per canvas id, newest first; a canvas not read yet has no entry. */
 export const cardsAtom = atom<Record<string, CanvasCard[]>>({});
@@ -36,8 +35,6 @@ export const expandedAtom = atom<Record<string, string>>({});
 export const freshAtom = atom<Record<string, true>>({});
 /** Why the newest read of a canvas failed, per canvas id; cleared by a later read that works. */
 export const errorsAtom = atom<Record<string, string>>({});
-/** Card ids the user chose to draw although cardRender says "ask" (memory only: a restart asks again). */
-export const approvedAtom = atom<Record<string, true>>({});
 /** A page card's window; `reason`: why the last attempt failed or the window ended by itself, until the next attempt. */
 export type PageState = { status: "opening" | "open" | "closed"; reason?: string };
 /** Page cards that are open, being opened, or have a reason to show, by card id. */
@@ -57,11 +54,6 @@ function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-/** Draw a card that asks first ("Render it"), in the list and expanded, until it is deleted or Kansei ends. */
-export function approveCard(cardId: string) {
-  store.set(approvedAtom, { ...store.get(approvedAtom), [cardId]: true });
-}
-
 /** Forget the approvals, page states and formatted documents of the cards of `before` that are not in `now`. */
 function forgetCards(before: readonly CanvasCard[] | undefined, now: readonly CanvasCard[]) {
   let map = store.get(approvedAtom);
@@ -70,7 +62,7 @@ function forgetCards(before: readonly CanvasCard[] | undefined, now: readonly Ca
     if (now.some((n) => n.id === c.id)) continue;
     map = without(map, c.id);
     pages = without(pages, c.id);
-    documents.forget(c.id);
+    forgetDocument(c.id);
   }
   store.set(approvedAtom, map);
   store.set(pagesAtom, pages);
@@ -292,6 +284,17 @@ export function requestClear() {
   if (openCanvas()) store.set(clearConfirmAtom, id);
 }
 
+/** Show a card in a window of its own. False, with a toast, when Rust refused. */
+export async function popoutCard(cardId: string, canvasId: string): Promise<boolean> {
+  try {
+    await canvas.popout(canvasId, cardId);
+    return true;
+  } catch (e) {
+    toastError(e);
+    return false;
+  }
+}
+
 /** Set what a page card shows. Not for a card that is gone: its window ends after it. */
 function setPage(canvasId: string, cardId: string, page: PageState) {
   if (!store.get(cardsAtom)[canvasId]?.some((c) => c.id === cardId)) return;
@@ -332,57 +335,6 @@ export async function closePage(cardId: string, canvasId: string): Promise<boole
     return true;
   } catch (e) {
     toastError(e, "Could not close the page");
-    return false;
-  }
-}
-
-/** A card's stored text, or why it could not be read; never rejects. */
-export async function loadText(canvasId: string, cardId: string): Promise<{ text: string } | { error: string }> {
-  try {
-    return { text: await canvas.text(canvasId, cardId) };
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e) };
-  }
-}
-
-/** The formatted documents of this run, a refusal or a time-out included: none is parsed twice for the same view. */
-const documents = createDocuments(loadText, formatMarkdown);
-export const { get: loadDocument, peek: peekDocument } = documents;
-
-/** A chart card's spec, read and validated; rejects when the card cannot be read. */
-export async function loadChart(canvasId: string, cardId: string): Promise<ParseResult> {
-  return parseChartText(await canvas.text(canvasId, cardId));
-}
-
-async function chartSpec(canvasId: string, cardId: string): Promise<ChartSpec> {
-  const r = await loadChart(canvasId, cardId);
-  if (!r.ok) throw new Error(`This chart could not be read: ${r.error}`);
-  return r.spec;
-}
-
-/** The chart as drawn now: the expanded one when there is one, else the one in the list. */
-async function copyChartPng(canvasId: string, cardId: string): Promise<void> {
-  const svg =
-    document.querySelector<SVGSVGElement>(`[data-canvas-expanded="${cardId}"] svg[data-chart]`) ??
-    document.querySelector<SVGSVGElement>(`[data-canvas-card="${cardId}"] svg[data-chart]`);
-  if (!svg) throw new Error("The chart is not drawn, so there is no image to copy");
-  await canvas.copyPng(canvasId, cardId, await svgToPngBase64(svg));
-}
-
-/** Run a copy action of a card (its first one by default) and say so. False, with a toast, when it failed. */
-export async function copyCard(card: CanvasCard, canvasId: string, action: CopyAction["id"] | undefined = copyActions(card)[0]?.id): Promise<boolean> {
-  if (!action || !copyActions(card).some((a) => a.id === action)) return false;
-  try {
-    if (action === "image") await canvas.copyImage(canvasId, card.id);
-    else if (action === "png") await copyChartPng(canvasId, card.id);
-    else if (action === "csv") await navigator.clipboard.writeText(chartToCsv(await chartSpec(canvasId, card.id)));
-    else if (action === "json") await navigator.clipboard.writeText(chartToJson(await chartSpec(canvasId, card.id)));
-    else if (action === "source" || action === "text") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
-    else await navigator.clipboard.writeText(await canvas.path(canvasId, card.id));
-    toastInfo("Copied");
-    return true;
-  } catch (e) {
-    toastError(e);
     return false;
   }
 }

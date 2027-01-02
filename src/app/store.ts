@@ -2,20 +2,9 @@
 // The app renders without a <Provider>, so every useAtom() in the shell and in
 // panels talks to this same default store, and module code (pty event routing,
 // shortcuts, persistence) can read and write atoms with store.get / store.set.
-import { getDefaultStore } from "jotai";
-import { pushToastAtom } from "../lib/overlay";
 import { files, type Paths } from "../lib/ipc";
 
-export const store = getDefaultStore();
-
-export function toastError(e: unknown, prefix?: string) {
-  const msg = e instanceof Error ? e.message : String(e);
-  store.set(pushToastAtom, { kind: "error", text: prefix ? `${prefix}: ${msg}` : msg });
-}
-
-export function toastInfo(text: string) {
-  store.set(pushToastAtom, { kind: "info", text });
-}
+export { store, toastError, toastInfo } from "./toasts";
 
 let pathsPromise: Promise<Paths> | null = null;
 /** Cached claude_paths() result. */

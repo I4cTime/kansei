@@ -19,9 +19,16 @@ releases yet; everything so far is on `main` as 0.1.x.
   project's `.claude/worktrees/` are whole checkouts, not Claude configuration,
   so they left the file allowlist. Links to them open read-only by the rule for
   project files (see "Terminal links to project files").
+- **A local listener for media** (2027-01-01). Audio and video cards play from a
+  small HTTP listener inside Kansei, because WebKitGTK's player takes no custom
+  scheme. It is bound to 127.0.0.1, starts with the first Play and serves one
+  file per unguessable link, which stops working when the card or its tab goes.
+  See `SECURITY.md`.
 - **Commands from the main window only** (2027-01-01). Kansei's own commands are
   refused for any webview other than the main window's ("not allowed from this
-  window").
+  window"). The one exception is a canvas pop-out window, which may call nine
+  commands to show and copy its own card and open its links. It has no access to
+  Tauri's events or to any core or plugin command.
 - **Panels follow the files on disk** (2026-12-15). A file watcher in the
   Rust core (`notify` 9, inotify) watches what the panels read: `~/.claude`
   settings, `CLAUDE.md`, agents, skills, rules, workflows and the plugin
@@ -76,6 +83,22 @@ releases yet; everything so far is on `main` as 0.1.x.
   to the file manager, as does Ctrl+click. Files Kansei edits open editable as
   before. New command `project_file_read`; `fs_link_check` takes the tab's `cwd`
   and answers `"project"` for such a file.
+- **Canvas pop-out windows** (2027-01-01). "Pop out" on a card shows it in a
+  window of its own (900 x 700) with its copy button, in the main window's theme.
+  At most six are open at a time; a second click brings the card's window to the
+  front. They close with their tab and with the main window, and a card that is
+  deleted meanwhile says so. Page cards keep "Open page". New commands
+  `canvas_popout`, `canvas_card`, `canvas_open_link`, `canvas_popout_feed` and
+  `canvas_popout_theme`.
+- **Canvas media cards** (2027-01-01). The canvas plays audio (mp3, wav, ogg, oga,
+  opus, flac, m4a, aac) and video (mp4, m4v, webm, mkv, mov):
+  `kansei show clip.mp4`, or `--kind media`. Claude gets a fifth tool, `media`
+  (`mcp__kansei_canvas__media`), allowed by its exact name like the others; it
+  takes a file by the rule of `document`. Only the first bytes are read, to check
+  the type, until you press Play. The file is not copied, so a card whose file is
+  moved or deleted shows "File not found: <path>". Copy offers "Copy path". What
+  plays depends on the installed GStreamer plugins; most mp4 files need
+  `gst-libav`. New commands `canvas_media_info` and `canvas_media_url`.
 - **Canvas page cards** (2027-01-01). HTML pages open in a window of their own:
   `kansei show report.html`, or `--kind page` with `-` for stdin, adds a card
   with "Open page", "Close page" and "Copy source", and nothing runs before the

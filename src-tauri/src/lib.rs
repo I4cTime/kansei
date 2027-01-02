@@ -79,19 +79,35 @@ pub fn nvidia_workarounds() {
     }
 }
 
-/// The command handler for the app's own window only. Tauri has no permission
-/// check for an app's own commands, so without this any other webview could
-/// call them.
-fn main_window_only<R: Runtime>(
+/// Whether the window with this label may call this command: the main window
+/// all of them, a canvas pop-out the few it needs, any other window none.
+fn may_call(label: &str, command: &str) -> bool {
+    label == "main"
+        || (label.starts_with(canvas::popout::PREFIX)
+            && canvas::popout::COMMANDS.contains(&command))
+}
+
+/// The command handler behind [`may_call`]. Tauri has no permission check for
+/// an app's own commands, so without this any webview could call them.
+fn guarded<R: Runtime>(
     handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if invoke.message.webview_ref().label() != "main" {
+        if !may_call(
+            invoke.message.webview_ref().label(),
+            invoke.message.command(),
+        ) {
             invoke.resolver.reject("not allowed from this window");
             return true;
         }
         handler(invoke)
     }
+}
+
+/// The app's config, capabilities and page. A function of its own so a test can
+/// ask the real capabilities.
+fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -108,6 +124,8 @@ pub fn run() {
         .manage(watch::WatchState::default())
         .manage(canvas::poll::CanvasState::default())
         .manage(canvas::pages::Pages::default())
+        .manage(canvas::popout::Popouts::default())
+        .manage(canvas::media_server::MediaServer::default())
         .register_asynchronous_uri_scheme_protocol(
             canvas::protocol::SCHEME,
             canvas::protocol::handle,
@@ -121,7 +139,7 @@ pub fn run() {
             board::startup_render();
             Ok(())
         })
-        .invoke_handler(main_window_only(tauri::generate_handler![
+        .invoke_handler(guarded(tauri::generate_handler![
             driver::driver_result,
             #[cfg(debug_assertions)]
             watchdog::debug_block_main,
@@ -182,6 +200,7 @@ pub fn run() {
             hook_events::hook_events_status,
             canvas::canvas_watch,
             canvas::canvas_list,
+            canvas::canvas_card,
             canvas::canvas_text,
             canvas::canvas_delete,
             canvas::canvas_clear,
@@ -189,19 +208,31 @@ pub fn run() {
             canvas::canvas_copy_image,
             canvas::canvas_copy_png,
             canvas::canvas_path,
+            canvas::canvas_media_info,
+            canvas::canvas_media_url,
+            canvas::canvas_open_link,
+            canvas::canvas_popout,
+            canvas::canvas_popout_feed,
+            canvas::canvas_popout_theme,
             canvas::canvas_open_page,
             canvas::canvas_close_page,
             watch::watch_configure,
             watch::watch_status,
         ]))
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
+        .run(|app, event| match event {
+            RunEvent::WindowEvent { label, event, .. } => {
+                canvas::popout::on_window_event(app, &label, &event);
+            }
+            RunEvent::Exit => {
                 watchdog::note("exit");
                 app.state::<pty::PtyState>().kill_all();
                 app.state::<canvas::pages::Pages>().end_all();
+                app.state::<canvas::media_server::MediaServer>()
+                    .forget_where(|_, _| true);
             }
+            _ => {}
         });
 }
 
@@ -211,25 +242,27 @@ mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    #[tauri::command]
-    fn ping() -> &'static str {
-        "pong"
-    }
-
     #[test]
-    fn commands_are_for_the_main_window() {
+    fn a_window_calls_only_what_it_may() {
+        use crate::canvas::popout::COMMANDS;
         use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
 
+        // Answers every command, so a refusal can only come from the guard.
         let app = mock_builder()
-            .invoke_handler(super::main_window_only(tauri::generate_handler![ping]))
+            .invoke_handler(super::guarded(|invoke| {
+                invoke.resolver.resolve("ran");
+                true
+            }))
             .build(mock_context(noop_assets()))
             .unwrap();
-        let ask = |label: &str| {
-            let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+        let window = |label: &str| {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
                 .build()
-                .unwrap();
+                .unwrap()
+        };
+        let ask = |window: &tauri::WebviewWindow<_>, cmd: &str| {
             let request = tauri::webview::InvokeRequest {
-                cmd: "ping".into(),
+                cmd: cmd.into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
                 url: "tauri://localhost".parse().unwrap(),
@@ -237,12 +270,110 @@ mod tests {
                 headers: Default::default(),
                 invoke_key: INVOKE_KEY.to_owned(),
             };
-            get_ipc_response(&window, request).map(|body| body.deserialize::<String>().unwrap())
+            get_ipc_response(window, request).map(|body| body.deserialize::<String>().unwrap())
         };
-        assert_eq!(ask("main"), Ok("pong".into()));
-        for label in ["page", "main2", "Main"] {
-            assert_eq!(ask(label), Err("not allowed from this window".into()));
+        assert_eq!(
+            COMMANDS,
+            [
+                "canvas_card",
+                "canvas_text",
+                "canvas_media_info",
+                "canvas_media_url",
+                "canvas_path",
+                "canvas_copy_image",
+                "canvas_copy_png",
+                "canvas_open_link",
+                "canvas_popout_feed",
+            ]
+        );
+        let unlisted = [
+            "pty_spawn",
+            "pty_write",
+            "fs_read_text",
+            "fs_write_text",
+            "claude_paths",
+            "theme_omarchy",
+            "theme_export_omarchy",
+            "canvas_list",
+            "canvas_delete",
+            "canvas_clear",
+            "canvas_watch",
+            "canvas_open_page",
+            "canvas_popout",
+            "canvas_popout_theme",
+            "canvas_cards",
+            "Canvas_card",
+            "",
+        ];
+        let refused = || Err("not allowed from this window".into());
+
+        let main = window("main");
+        for cmd in COMMANDS.iter().chain(&unlisted) {
+            assert_eq!(ask(&main, cmd), Ok("ran".into()), "{cmd}");
         }
+        let popout = window("canvas-1");
+        for cmd in COMMANDS {
+            assert_eq!(ask(&popout, cmd), Ok("ran".into()), "{cmd}");
+        }
+        for cmd in unlisted {
+            assert_eq!(ask(&popout, cmd), refused(), "{cmd}");
+        }
+        for label in ["page", "main2", "Main", "canvas", "Canvas-1", "x-canvas-1"] {
+            let other = window(label);
+            for cmd in COMMANDS.iter().chain(&unlisted) {
+                assert_eq!(ask(&other, cmd), refused(), "{label} {cmd}");
+            }
+        }
+    }
+
+    /// A name on the list that is no command would be a button that fails.
+    #[test]
+    fn a_pop_out_may_call_commands_that_exist() {
+        let (app, _) = include_str!("lib.rs").split_once("mod tests").unwrap();
+        for cmd in crate::canvas::popout::COMMANDS {
+            assert!(
+                app.contains(&format!("            canvas::{cmd},\n")),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pop_out_gets_no_permission_at_all() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/canvas.json")).unwrap();
+        assert_eq!(file["windows"], serde_json::json!(["canvas-*"]));
+        assert_eq!(file["permissions"], serde_json::json!([]));
+    }
+
+    /// The dev server is for `devCsp`: in a built app its address is whatever
+    /// else listens on that port.
+    #[test]
+    fn a_built_app_may_not_reach_the_dev_server() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = file["app"]["security"]["csp"].as_object().unwrap();
+        let mut local = Vec::new();
+        for (directive, sources) in csp {
+            for source in sources.as_str().unwrap().split(' ') {
+                if ["localhost", "127.0.0.1", "[::1]"]
+                    .iter()
+                    .any(|host| source.contains(host))
+                {
+                    local.push((directive.as_str(), source));
+                }
+            }
+        }
+        local.sort();
+        assert_eq!(
+            local,
+            [
+                // The name Tauri's IPC has where `ipc:` is no scheme.
+                ("connect-src", "http://ipc.localhost"),
+                // The listener that plays media cards.
+                ("media-src", "http://127.0.0.1:*"),
+            ]
+        );
     }
 
     #[test]

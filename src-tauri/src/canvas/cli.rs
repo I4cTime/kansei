@@ -203,7 +203,7 @@ mod tests {
         assert!(err(&["a.png", "--title"]).starts_with("--title needs a value"));
         assert_eq!(
             err(&["--kind", "picture", "a"]),
-            "unknown kind \"picture\": use image, chart, document, page"
+            "unknown kind \"picture\": use image, chart, document, page, media"
         );
         assert!(err(&["--help"]).starts_with("unknown option --help"));
         assert!(err(&["a.png", "b.png"]).starts_with("only one file"));
@@ -313,10 +313,11 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!((&cards[0].id, cards[0].source), (&id, Source::Cli));
 
-        assert_eq!(
-            go(&tmp.path().join("a.mp3"), env()),
-            (1, "media cards are not supported yet".into())
-        );
+        let clip = tmp.path().join("a.webm");
+        fs::write(&clip, b"<!doctype html>").unwrap();
+        let refused = "this is not an audio or video file the canvas plays";
+        assert_eq!(go(&clip, env()), (1, refused.into()));
+        assert_eq!(go(&tmp.path().join("nope.mp3"), env()).0, 1);
         assert_eq!(go(&tmp.path().join("nope.png"), env()).0, 1);
         assert_eq!(
             go(&png, None),
@@ -328,6 +329,15 @@ mod tests {
         assert_eq!(go(&png, Some(tmp.path().into())).0, 2);
         assert_eq!(show(&[], Ok(root.clone()), env()).0, 2);
         assert_eq!(store::list(&canvas).unwrap().0.len(), 1);
+
+        fs::write(&clip, b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81").unwrap();
+        let (code, id) = go(&clip, env());
+        assert_eq!(code, 0);
+        let (card, _) = store::get(&canvas, &id).unwrap();
+        assert_eq!((card.kind, &*card.mime), (Kind::Media, "video/webm"));
+        // The kind does not replace the extension.
+        let args = ["--kind".into(), "media".into(), png.clone().into()];
+        assert_eq!(show(&args, Ok(root.clone()), env()), (1, refused.into()));
 
         let json = tmp.path().join("a.json");
         fs::write(&json, CHART).unwrap();
@@ -343,6 +353,6 @@ mod tests {
                 "type must be one of line, area, bar, scatter, pie".into()
             )
         );
-        assert_eq!(store::list(&canvas).unwrap().0.len(), 2);
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 3);
     }
 }

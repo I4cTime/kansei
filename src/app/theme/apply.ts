@@ -5,6 +5,7 @@
 //   - applies now, then again whenever prefs.theme / effects / claudeTheme change
 //   - fetches the Omarchy theme and follows the "theme:omarchy" event (omarchyAtom),
 //     re-applying while the source is "omarchy"
+//   - hands Rust the applied theme for the pop-out windows, now and after every change
 //   - bumps themeTickAtom on OS colour-scheme changes (the "system" source)
 //
 // Sources:
@@ -24,15 +25,14 @@
 //
 // activeThemeAtom: { source, name, palette, effects } for the Settings swatches.
 import { atom } from "jotai";
-import { files, theme as themeIpc, type OmarchyTheme } from "../../lib/ipc";
+import { canvas, files, theme as themeIpc, type OmarchyTheme } from "../../lib/ipc";
 import { prefsAtom, savePrefs, type Prefs } from "../prefs";
 import { getPaths, joinPath, store, toastError, toastInfo } from "../store";
 import { themeTickAtom } from "../terminalTheme";
-import { claudeThemeFromPalette, paletteToTokens, parsePalette, prettyName, TOKEN_NAMES, type Palette } from "./palette";
-import { findPreset, type Effects } from "./presets";
-
-export type ThemeSource = "system" | "dark" | "light" | "omarchy" | "preset";
-export type ActiveTheme = { source: ThemeSource; name: string; palette: Palette | null; effects: Effects };
+import { paintTheme, type ActiveTheme, type ThemeSource } from "./dom";
+import { sendLatest } from "./latest";
+import { claudeThemeFromPalette, parsePalette, prettyName, type Palette } from "./palette";
+import { findPreset } from "./presets";
 
 export const activeThemeAtom = atom<ActiveTheme>({ source: "system", name: "Match system", palette: null, effects: {} });
 
@@ -40,42 +40,12 @@ export const activeThemeAtom = atom<ActiveTheme>({ source: "system", name: "Matc
 export const omarchyAtom = atom<OmarchyTheme | null | undefined>(undefined);
 
 export const CLAUDE_THEME_SETTING = "custom:kansei";
-const FX = ["glow", "scanlines", "square"] as const;
 const BUILTIN_NAMES = { system: "Match system", dark: "Dark", light: "Light" } as const;
 
 const bumpTheme = () => store.set(themeTickAtom, (n) => n + 1);
 
 function sourceOf(pref: Prefs["theme"]): ThemeSource {
   return pref.startsWith("preset:") ? "preset" : (pref as ThemeSource);
-}
-
-// ---------------------------------------------------------------------------
-// <html>
-
-function clearInline(root: HTMLElement) {
-  for (const name of TOKEN_NAMES) root.style.removeProperty(name);
-  root.style.removeProperty("color-scheme");
-}
-
-function setEffects(root: HTMLElement, fx: Effects) {
-  for (const k of FX) {
-    if (fx[k]) root.setAttribute(`data-fx-${k}`, "");
-    else root.removeAttribute(`data-fx-${k}`);
-  }
-}
-
-function applyBuiltin(root: HTMLElement, dataTheme: "dark" | "light" | null) {
-  clearInline(root);
-  setEffects(root, {});
-  if (dataTheme) root.setAttribute("data-theme", dataTheme);
-  else root.removeAttribute("data-theme");
-}
-
-function applyPalette(root: HTMLElement, p: Palette, fx: Effects) {
-  for (const [name, value] of Object.entries(paletteToTokens(p))) root.style.setProperty(name, value);
-  root.style.setProperty("color-scheme", p.mode);
-  root.setAttribute("data-theme", p.mode);
-  setEffects(root, fx);
 }
 
 // ---------------------------------------------------------------------------
@@ -162,13 +132,11 @@ export async function applyNow(): Promise<ActiveTheme> {
   const activated = source !== lastSource;
   lastSource = source;
   if (activated) omarchyWarned = false;
-  const root = document.documentElement;
 
   let active: ActiveTheme;
   let claude: "on" | "off" | "keep" = "off";
 
   if (source === "system" || source === "dark" || source === "light") {
-    applyBuiltin(root, source === "system" ? null : source);
     active = { source, name: BUILTIN_NAMES[source], palette: null, effects: {} };
   } else if (source === "omarchy") {
     let live = store.get(omarchyAtom);
@@ -185,11 +153,9 @@ export async function applyNow(): Promise<ActiveTheme> {
     }
     const palette = live ? parsePalette(live.palette) : null;
     if (palette && live) {
-      applyPalette(root, palette, {});
       active = { source, name: prettyName(live.name), palette, effects: {} };
       claude = prefs.claudeTheme ? "on" : "off";
     } else {
-      applyBuiltin(root, "dark");
       active = { source, name: live ? prettyName(live.name) : "Omarchy theme not found", palette: null, effects: {} };
       if (!omarchyWarned) toastInfo(live ? `Omarchy theme ${prettyName(live.name)} has no usable palette` : "Omarchy theme not found");
       omarchyWarned = true;
@@ -199,15 +165,14 @@ export async function applyNow(): Promise<ActiveTheme> {
     const preset = findPreset(prefs.theme.slice("preset:".length));
     if (preset) {
       const fx = prefs.effects ? (preset.effects ?? {}) : {};
-      applyPalette(root, preset.palette, fx);
       active = { source, name: preset.name, palette: preset.palette, effects: fx };
       claude = prefs.claudeTheme ? "on" : "off";
     } else {
-      applyBuiltin(root, null);
       active = { source: "system", name: BUILTIN_NAMES.system, palette: null, effects: {} };
     }
   }
 
+  paintTheme(active);
   store.set(activeThemeAtom, active);
   bumpTheme();
   syncClaude(claude, active.palette);
@@ -235,6 +200,12 @@ export function startTheme() {
       if (sourceOf(store.get(prefsAtom).theme) === "omarchy") void applyNow();
     })
     .catch((e) => toastError(e, "Could not watch the Omarchy theme"));
+
+  // Every applyNow sets the atom. A pop-out without it has the built-in theme, which is no reason for a toast.
+  store.sub(
+    activeThemeAtom,
+    sendLatest(() => store.get(activeThemeAtom), canvas.popoutTheme),
+  );
 
   const mq = window.matchMedia("(prefers-color-scheme: light)");
   mq.addEventListener("change", bumpTheme);

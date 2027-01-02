@@ -2,7 +2,8 @@
 //!
 //! `kcanvas://localhost/<canvasId>/<cardId>/asset` answers GET and HEAD with
 //! the stored file. Both ids are checked against their rules, so no path from
-//! a URL ever reaches the file system; everything else is a 404.
+//! a URL ever reaches the file system; everything else is a 404. So is a card
+//! that is not the one of the pop-out window that asks.
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
@@ -12,8 +13,9 @@ use tauri::http::header::{
     ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
 };
 use tauri::http::{HeaderValue, Method, Request, Response, StatusCode};
-use tauri::{Runtime, UriSchemeContext, UriSchemeResponder};
+use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
+use super::popout::Popouts;
 use super::store::{self, Kind};
 use super::{valid_canvas_id, valid_card_id};
 
@@ -63,7 +65,14 @@ fn not_found() -> Response<Vec<u8>> {
     plain(StatusCode::NOT_FOUND, "not found")
 }
 
-fn respond(root: &Path, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// The answer for the webview with this label. A card it may not have is a miss
+/// like any other, so nothing says that the card exists.
+fn respond(
+    popouts: &Popouts,
+    label: &str,
+    root: &Path,
+    req: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let head = req.method() == Method::HEAD;
     if !head && req.method() != Method::GET {
         let mut res = plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
@@ -71,7 +80,8 @@ fn respond(root: &Path, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
             .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
         return res;
     }
-    let mut res = match parse(req.uri().path()) {
+    let own = |t: &Target| popouts.check_card(label, t.canvas, t.card).is_ok();
+    let mut res = match parse(req.uri().path()).filter(own) {
         Some(t) => match t.part {
             Part::Asset => asset(&root.join(t.canvas), t.card),
         },
@@ -137,14 +147,17 @@ fn worker_queue(n: usize) -> mpsc::Sender<Job> {
 /// The scheme handler. WebKitGTK calls it on the GTK main thread, so the file
 /// is read, and the answer given, on a worker.
 pub fn handle<R: Runtime>(
-    _ctx: UriSchemeContext<'_, R>,
+    ctx: UriSchemeContext<'_, R>,
     req: Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
     static QUEUE: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| worker_queue(WORKERS));
+    // wry looks the label up for every request; it is empty when the webview is
+    // gone, and then nothing is served.
+    let (app, label) = (ctx.app_handle().clone(), ctx.webview_label().to_owned());
     let job = Box::new(move || {
         responder.respond(match super::root() {
-            Ok(root) => respond(&root, &req),
+            Ok(root) => respond(&app.state::<Popouts>(), &label, &root, &req),
             Err(_) => not_found(),
         });
     });
@@ -156,13 +169,16 @@ pub fn handle<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::media::tests::MP4;
+    use super::super::popout;
     use super::super::store::tests::{
-        CHART, PNG, SVG, each_hostile_file, in_time, inline, of_kind,
+        CHART, PNG, SVG, each_hostile_file, in_time, inline, media_file, of_kind,
     };
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
 
     const CARD: &str = "1798675200000-0a1b2c3d";
 
@@ -172,6 +188,65 @@ mod tests {
             .uri(uri)
             .body(Vec::new())
             .unwrap()
+    }
+
+    /// What the main window gets.
+    fn respond(root: &Path, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+        super::respond(&Popouts::default(), "main", root, req)
+    }
+
+    #[test]
+    fn a_pop_out_gets_its_own_card_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let add = |canvas: &str| {
+            let card = store::add(&tmp.path().join(canvas), inline(PNG)).unwrap();
+            (canvas.to_owned(), card.id)
+        };
+        let (own, sibling, other) = (add("tab-1"), add("tab-1"), add("tab-2"));
+        let mixed = ("tab-2".to_owned(), own.1.clone());
+        let missing = ("tab-1".to_owned(), CARD.to_owned());
+        let app = mock_builder()
+            .manage(Popouts::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        for (canvas, card) in [&own, &other] {
+            popout::open(app.handle(), tmp.path(), canvas, card).unwrap();
+        }
+        let popouts = app.state::<Popouts>();
+        let get = |label: &str, method: Method, (canvas, card): &(String, String)| {
+            let uri = format!("kcanvas://localhost/{canvas}/{card}/asset");
+            super::respond(&popouts, label, tmp.path(), &request(method, &uri))
+        };
+
+        for (label, card) in [("canvas-1", &own), ("canvas-2", &other)] {
+            let res = get(label, Method::GET, card);
+            assert_eq!((res.status().as_u16(), &res.body()[..]), (200, PNG));
+            assert_eq!(get(label, Method::HEAD, card).status(), 200);
+        }
+        for card in [&own, &sibling, &other] {
+            assert_eq!(get("main", Method::GET, card).body(), PNG);
+        }
+
+        // A refusal is, to the last header, the answer for a card that is not
+        // there.
+        let refused = |label: &str, card: &(String, String)| {
+            for method in [Method::GET, Method::HEAD] {
+                let (res, miss) = (
+                    get(label, method.clone(), card),
+                    get("main", method, &missing),
+                );
+                assert_eq!(res.status(), 404, "{label} {card:?}");
+                assert_eq!(res.headers(), miss.headers());
+                assert_eq!(res.body(), miss.body());
+            }
+        };
+        for card in [&sibling, &other, &mixed, &missing] {
+            refused("canvas-1", card);
+        }
+        refused("canvas-2", &own);
+        for label in ["", "page", "Main", "canvas-", "canvas-9"] {
+            refused(label, &own);
+        }
     }
 
     #[test]
@@ -277,8 +352,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let canvas = tmp.path().join("tab-1");
         let refused = |id: &str, what: &str| {
-            let uri = format!("kcanvas://localhost/tab-1/{id}/asset");
-            for method in [Method::GET, Method::HEAD] {
+            let uri = |part: &str| format!("kcanvas://localhost/tab-1/{id}/{part}");
+            for (method, uri) in [
+                (Method::GET, uri("asset")),
+                (Method::HEAD, uri("asset")),
+                (Method::GET, uri("media")),
+                (Method::HEAD, uri("media")),
+            ] {
                 let res = respond(tmp.path(), &request(method, &uri));
                 assert_eq!(res.status(), 404, "{what}");
                 let mime = res.headers().get("content-type");
@@ -290,6 +370,15 @@ mod tests {
             let card = store::add(&canvas, of_kind(kind, content.as_bytes())).unwrap();
             refused(&card.id, kind.as_str());
         }
+
+        // Media has a listener of its own (`media_server`), and one planted as
+        // an asset is no image either.
+        let clip = tmp.path().join("clip.mp4");
+        fs::write(&clip, MP4).unwrap();
+        let card = store::add(&canvas, media_file(&clip)).unwrap();
+        refused(&card.id, "media");
+        fs::write(canvas.join("cards").join(&card.id).join("asset"), PNG).unwrap();
+        refused(&card.id, "media with an asset");
 
         // Written by hand, or by a build that had pages.
         let card = store::add(&canvas, of_kind(Kind::Document, b"<p>x</p>")).unwrap();

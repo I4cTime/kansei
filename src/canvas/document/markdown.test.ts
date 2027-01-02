@@ -2,8 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
-vi.mock("../../app/store", () => ({ toastError: () => {} }));
+vi.mock("../../lib/popoutIpc", () => ({ cardIpc: { openLink: async () => null } }));
 const { MarkdownView } = await import("./MarkdownView");
 const { cutText, imageText, LIST_TEXT_MAX, MAX_ELEMENTS, webLink } = await import("./markdown");
 const { MAX_ADDRESS, parseMarkdown } = await import("./parse");
