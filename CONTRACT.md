@@ -5141,17 +5141,40 @@ Pop-out:
 - `src/main.tsx` checks the query before anything else and renders only
   `PopoutCard`: the card's body as in the expanded view, its title and its
   copy actions. No tabs, no ptys, no watchers, no panels, and it never
-  writes `tabs.json` or `prefs.json`. The theme is applied at load and
-  follows the theme event. A deleted card shows "This card was deleted".
+  writes `tabs.json` or `prefs.json`. The theme and "your card changed"
+  come through the feed below. A deleted card shows "This card was
+  deleted".
 - The pop-out runs the app's own page, so it is trusted code showing the
-  same content the pane shows; it still gets as little as it needs. The
-  invoke guard lets `main` call everything and a `canvas-*` window call
-  only a fixed list: `canvas_card`, `canvas_text`, `canvas_copy_image`,
-  `canvas_copy_png`, `canvas_path`, `canvas_media_info`,
-  `canvas_media_url` and `canvas_open_link` (http and https without a user name, opened from
-  Rust). Everything else is refused as before ("not allowed from this
-  window"). `capabilities/canvas.json` gives `canvas-*` `core:default` and
-  `core:event:default` only, so no plugin command (opener, dialog).
+  same content the pane shows. It is still built so that script running in
+  one (a rendering bug) gets next to nothing:
+  - `capabilities/canvas.json` gives `canvas-*` no permission at all
+    (`"permissions": []`): no plugin command and none of Tauri's core
+    commands, so a pop-out can neither listen to an event (`pty:data`
+    carries every terminal) nor emit one (the main window acts on events).
+    The pop-out page calls no plugin command; a test pins both.
+  - The invoke guard lets `main` call everything and a `canvas-*` window
+    call only a fixed list: `canvas_card`, `canvas_text`,
+    `canvas_copy_image`, `canvas_copy_png`, `canvas_path`,
+    `canvas_media_info`, `canvas_media_url`, `canvas_open_link` and
+    `canvas_popout_feed`. Everything else is refused as before ("not
+    allowed from this window").
+  - From a `canvas-*` window the commands that name a card work for that
+    window's own card only ("not this window's card" otherwise).
+  - `canvas_open_link` takes http and https without a user name, at most
+    2000 characters, opened from Rust; from a pop-out at most one a second
+    ("Wait a moment before opening another link").
+  - A pop-out window cannot leave the app's page: every navigation to
+    another origin is refused.
+  - `canvas_popout_feed(onEvent)` is how Rust talks to a pop-out, over a
+    Tauri channel, which needs no permission: `{ kind: "theme", theme }`
+    at once when a theme is known and again when it changes, and
+    `{ kind: "changed" }` when the window's canvas changed (the pop-out
+    reads its card again). One feed per window; a second call replaces the
+    first.
+  - `canvas_popout_theme(theme)` (main only) is how the main window hands
+    Rust the theme it applied, at start and on every change; Rust keeps
+    the last one (at most 64 KiB) for new pop-outs. There are no theme
+    events.
 - A page card has no Tauri pop-out: its Pop out button is "Open page".
 - When the main window closes, every pop-out window is closed with it and
   the app exits as before. A pop-out never keeps the app alive.
@@ -5188,7 +5211,8 @@ Media cards:
   - every request: GET or HEAD only, a `Host` header of exactly
     `127.0.0.1:<port>`, a known ticket, and again the checks that the card
     is a media card and `origin` is still a regular file with the right
-    first bytes; anything else gets an empty 404;
+    first bytes; anything else gets an empty 404 (a connection over the
+    limit is just closed);
   - `Range: bytes=a-b`, `a-` and `-n` (206 with `Content-Range`; 416 when
     it cannot be met), the whole file with its true `Content-Length`
     otherwise, sent in pieces of 64 KiB from the open file, so nothing
@@ -5230,5 +5254,8 @@ Known limits: media is decoded by GStreamer inside the app's web process,
 which is not sandboxed; which formats play depends on the installed
 GStreamer plugins (AAC sound and software H.264 need `gst-libav`); a media
 card breaks when its file is moved; the theme of a pop-out follows the
-main window only while that is open, which it always is.
+main window only while that is open, which it always is; `media-src`
+allows `http://127.0.0.1:*`, so script in a webview (there is none from
+card content) could send blind GETs to local ports; a local program can
+hold the listener's 8 places and stop media from playing.
 
