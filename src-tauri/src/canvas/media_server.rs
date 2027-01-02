@@ -168,13 +168,14 @@ struct Slot(Arc<Shared>);
 impl Slot {
     fn take(shared: &Arc<Shared>) -> Option<Self> {
         let most = shared.limits.connections;
-        shared
-            .busy
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < most).then_some(n + 1)
-            })
-            .ok()
-            .map(|_| Self(shared.clone()))
+        // Count first, then look: one thread accepts, so nothing races this,
+        // and a place taken for a moment too many is given straight back.
+        if shared.busy.fetch_add(1, Ordering::SeqCst) < most {
+            Some(Self(shared.clone()))
+        } else {
+            shared.busy.fetch_sub(1, Ordering::SeqCst);
+            None
+        }
     }
 }
 
