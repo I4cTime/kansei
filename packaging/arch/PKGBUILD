@@ -26,7 +26,9 @@ depends=(
 makedepends=('cargo' 'nodejs' 'pnpm' 'git')
 optdepends=('claude-code: the CLI the terminal tabs run'
             'wl-clipboard: copy an image from a canvas card on Wayland'
-            'xclip: copy an image from a canvas card on X11')
+            'xclip: copy an image from a canvas card on X11'
+            'gst-plugins-good: play audio and video in canvas media cards'
+            'gst-libav: AAC sound and H.264 or H.265 video in canvas media cards')
 # Keep the symbol table so stacks the watchdog captures (eu-stack) name the
 # Rust frames: makepkg must not strip, and build() turns off Cargo's own
 # release-profile strip. No separate debug package.
