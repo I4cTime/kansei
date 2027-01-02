@@ -7,7 +7,8 @@
 // another file (scope or project switch) always reseeds. "Touched" is
 // stricter than the panel's `same` (which answers "is there anything to
 // save" and may ignore an empty row the user just added): it is structural
-// equality with the draft of the base (`sameShape`).
+// equality with the draft of the base (`sameShape`), after the panel's
+// `shapeOf` dropped what holds no input (a hook group without rows).
 import { useCallback, useEffect, useState } from "react";
 
 export type SeedDecision = "seed" | "keep";
@@ -63,14 +64,22 @@ export type DraftSpec<T, D> = {
   /** A fresh draft from a result (must not share objects with it). */
   draftOf: (data: T) => D;
   same: (a: D, b: D) => boolean;
+  /** The draft without the parts that hold no input, for the touched check. Default: the draft as is. */
+  shapeOf?: (d: D) => D;
 };
+
+/** Does the draft have the shape of a fresh one from `data`? */
+function hasShapeOf<T, D>(draft: D, data: T, spec: DraftSpec<T, D>): boolean {
+  const shape = spec.shapeOf ?? ((d: D) => d);
+  return sameShape(shape(draft), shape(spec.draftOf(data)));
+}
 
 /** The state after a result arrives. Pure. */
 export function onLoaded<T, D>(s: DraftState<T, D> | null, data: T, spec: DraftSpec<T, D>): DraftState<T, D> {
   const key = spec.keyOf(data);
   // Touched: not the shape of the result it started from, nor of the new one
   // (the form's own save without reseedNext), and no reseed asked for.
-  const touched = !!s && !s.reseed && !sameShape(s.draft, spec.draftOf(s.base)) && !sameShape(s.draft, spec.draftOf(data));
+  const touched = !!s && !s.reseed && !hasShapeOf(s.draft, s.base, spec) && !hasShapeOf(s.draft, data, spec);
   if (!s || seedDecision(s.key, key, touched) === "seed") {
     return { key, base: data, draft: spec.draftOf(data), latest: data, diskMoved: false };
   }
@@ -84,7 +93,7 @@ export function onLoaded<T, D>(s: DraftState<T, D> | null, data: T, spec: DraftS
  */
 export function edited<T, D>(s: DraftState<T, D>, fn: (d: D) => D, spec: DraftSpec<T, D>): DraftState<T, D> {
   const draft = fn(s.draft);
-  if (s.diskMoved && sameShape(draft, spec.draftOf(s.base))) return reverted(s, spec);
+  if (s.diskMoved && hasShapeOf(draft, s.base, spec)) return reverted(s, spec);
   return { ...s, draft };
 }
 

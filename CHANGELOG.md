@@ -407,6 +407,8 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Fixed
 
+- Hooks: a group that was added and then emptied again no longer keeps the form
+  on old content after the file changed on disk (2027-01-01).
 - Canvas image checks can no longer be tricked by a crafted file. A GIF or AVIF
   could state a small size and decode to far more than 64 megapixels, and a
   small SVG could ask for millions of dashes, which could stall the window. Such
