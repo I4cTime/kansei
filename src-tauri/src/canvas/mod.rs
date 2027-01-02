@@ -41,7 +41,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::files::{app_data_dir, blocking};
 use store::CanvasCard;
-pub use store::{plain_text, read_file};
+pub use store::{plain_text, read_plain_file};
 
 /// Set for every pty: the absolute path of the tab's canvas dir.
 pub const ENV: &str = "KANSEI_CANVAS";

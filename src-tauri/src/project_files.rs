@@ -2,10 +2,9 @@
 //!
 //! A link in a terminal may name any file of the project the tab runs in. The
 //! editor sheet shows those without editing them: this is a rule of its own
-//! beside the allowlist in `files.rs`, which stays as it is, and nothing here
-//! writes.
+//! beside the allowlist in `files.rs`, and nothing here writes.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use crate::canvas;
@@ -16,35 +15,35 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Endings of key stores and of files that hold variables with secrets. They
 /// count anywhere after the first dot, so a `server.key.bak` is one too.
-const SECRET_ENDINGS: [&str; 11] = [
-    "env", "htpasswd", "jks", "kdbx", "key", "keystore", "p12", "pem", "pfx", "ppk", "tfstate",
+const SECRET_ENDINGS: [&str; 15] = [
+    "env", "htpasswd", "jks", "kdbx", "key", "keystore", "ovpn", "p12", "p8", "pem", "pfx", "pk8",
+    "ppk", "tfstate", "tfvars",
 ];
 
 /// Names that hold secrets whatever follows the first dot.
-const SECRET_NAMES: [&str; 9] = [
-    "htpasswd",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ecdsa_sk",
-    "id_ed25519",
-    "id_ed25519_sk",
-    "id_rsa",
-    "netrc",
-    "pgpass",
-];
+const SECRET_NAMES: [&str; 3] = ["htpasswd", "netrc", "pgpass"];
 
-/// Names that hold secrets unless the file is source code (`secrets.rs`).
-const SECRET_UNLESS_CODE: [&str; 9] = [
+/// SSH keys, `id_ed25519_work` and the like too, whatever follows.
+const SSH_KEYS: [&str; 4] = ["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa"];
+
+/// Names that hold secrets unless the file is source code (`secrets.rs`), also
+/// with more behind a `-` or `_` (`credentials-prod.json`).
+const SECRET_UNLESS_CODE: [&str; 11] = [
     "client_secret",
     "credential",
     "credentials",
+    "deploy_key",
     "env",
+    "kubeconfig",
     "secret",
     "secrets",
     "service-account",
     "service_account",
     "token",
 ];
+
+/// The signing settings of an Android project.
+const SECRET_PROPERTIES: [&str; 2] = ["key.properties", "keystore.properties"];
 
 const CODE_ENDINGS: [&str; 20] = [
     "c", "cpp", "cs", "css", "d", "go", "h", "html", "java", "js", "jsx", "kt", "mjs", "php", "py",
@@ -54,14 +53,43 @@ const CODE_ENDINGS: [&str; 20] = [
 /// A file name that says it holds secrets, without a leading dot. Short on
 /// purpose: hidden names are refused before this is asked.
 fn secret_like(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+    let name = name.to_lowercase();
+    // What editors and copies leave behind: `server.key~`.
+    let name = name.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '~' | '.'));
     let mut parts = name.split('.');
     let stem = parts.next().unwrap_or_default();
     let endings: Vec<&str> = parts.collect();
+    let stem_is = |words: &[&str]| {
+        words.iter().any(|word| {
+            stem.strip_prefix(word)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['_', '-']))
+        })
+    };
     SECRET_NAMES.contains(&stem)
+        || stem_is(&SSH_KEYS)
         || endings.iter().any(|e| SECRET_ENDINGS.contains(e))
-        || (SECRET_UNLESS_CODE.contains(&stem)
+        || SECRET_PROPERTIES.iter().any(|p| name.starts_with(p))
+        || name.contains("firebase-adminsdk")
+        || (stem_is(&SECRET_UNLESS_CODE)
             && !endings.last().is_some_and(|e| CODE_ENDINGS.contains(e)))
+}
+
+fn named(path: &Path, test: fn(&str) -> bool) -> bool {
+    path.file_name()
+        .is_some_and(|name| test(&name.to_string_lossy()))
+}
+
+/// Where tools that install skills for several agents put them; they link each
+/// one into `.claude/skills/`.
+const SHARED_SKILLS: &str = ".agents/skills";
+
+/// A link in a project's Claude configuration may be read when it leads to
+/// `rel`, a resolved path below the project's root outside that configuration:
+/// a `CLAUDE.md` is often a link to `AGENTS.md`. What the link is called says
+/// nothing, so a hidden file or one named like a secret stays closed.
+pub fn link_target_ok(rel: &Path) -> bool {
+    let shown = rel.strip_prefix(SHARED_SKILLS).unwrap_or(rel);
+    !canvas::has_hidden_part(shown) && !named(shown, secret_like)
 }
 
 /// `below` without `.claude/worktrees/<name>/`, where Claude Code keeps the
@@ -79,6 +107,12 @@ fn in_worktree(below: &Path) -> &Path {
         },
         _ => below,
     }
+}
+
+/// The bytes of the file at `real`, a path without links: one that took the
+/// file's place since it was resolved is refused.
+fn read_resolved(real: &Path) -> io::Result<Vec<u8>> {
+    canvas::read_plain_file(real, MAX_BYTES)
 }
 
 /// The text of `path` when it is a file the sheet may show for a tab that runs
@@ -101,17 +135,13 @@ fn read_in(folder: &Path, path: &str) -> Result<String, &'static str> {
     let below = real
         .strip_prefix(&root)
         .map_err(|_| "outside the project folder")?;
-    let named = |p: &Path, test: fn(&str) -> bool| {
-        p.file_name()
-            .is_some_and(|name| test(&name.to_string_lossy()))
-    };
     if canvas::has_hidden_part(in_worktree(below)) || named(given, |n| n.starts_with('.')) {
         return Err("hidden");
     }
     if named(&real, secret_like) || named(given, secret_like) {
         return Err("may hold secrets");
     }
-    let bytes = canvas::read_file(&real, MAX_BYTES).map_err(|e| match e.kind() {
+    let bytes = read_resolved(&real).map_err(|e| match e.kind() {
         ErrorKind::FileTooLarge => "too large",
         ErrorKind::InvalidInput => "not a regular file",
         _ => "cannot be read",
@@ -327,6 +357,17 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_place_of_the_resolved_file_is_refused() {
+        let (_tmp, root) = project();
+        fs::write(root.join("a.txt"), "hi").unwrap();
+        symlink(root.join("a.txt"), root.join("b.txt")).unwrap();
+        assert_eq!(read_resolved(&root.join("a.txt")).unwrap(), b"hi");
+        assert!(read_resolved(&root.join("b.txt")).is_err());
+        // By its own name a link is fine: it is resolved first.
+        assert!(open(&root, "b.txt").is_ok());
+    }
+
+    #[test]
     fn a_fifo_or_socket_does_not_block() {
         let (_tmp, root) = project();
         let fifo = root.join("pipe.txt");
@@ -385,6 +426,33 @@ mod tests {
             "service-account.json",
             "token",
             "netrc",
+            "server.key~",
+            "server.key ",
+            "server.key. ~",
+            "credentials~",
+            "id_rsa.pub",
+            "id_ed25519_work",
+            "id_rsa-old",
+            "id_ecdsa_sk",
+            "client_secret_12-ab.apps.googleusercontent.com.json",
+            "credentials-prod.json",
+            "secrets-prod.yaml",
+            "service-account-prod.json",
+            "service_account_prod.json",
+            "token-usage.md",
+            "AuthKey_AB12.p8",
+            "key.pk8",
+            "terraform.tfvars",
+            "prod.auto.tfvars.json",
+            "office.ovpn",
+            "kubeconfig",
+            "kubeconfig-prod.yaml",
+            "deploy_key",
+            "deploy_key.pub",
+            "key.properties",
+            "keystore.properties",
+            "keystore.properties.bak",
+            "app-firebase-adminsdk-x1-ab.json",
         ] {
             assert!(secret_like(name), "{name}");
         }
@@ -398,6 +466,16 @@ mod tests {
             "keyboard.ts",
             "key.ts",
             "tokens.json",
+            "token_utils.rs",
+            "secrets-store.ts",
+            "kubeconfig.go",
+            "secretary.md",
+            "environment-prod.json",
+            "id_rsabc.txt",
+            "gradle.properties",
+            "monkey.properties",
+            "firebase.json",
+            "notes~",
             "Makefile",
             "",
         ] {

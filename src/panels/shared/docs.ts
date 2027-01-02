@@ -16,18 +16,17 @@ export async function listDir(dir: string): Promise<Entry[]> {
   return files.list(dir);
 }
 
-export async function readDoc(e: Pick<Entry, "path" | "name" | "modifiedMs">): Promise<Doc> {
-  let meta: Record<string, string> = {};
-  let firstLine = "";
-  try {
-    const text = await files.readText(e.path);
-    const fm = parseFrontmatter(text);
-    meta = fm.data;
-    firstLine = fm.body.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#") && !l.startsWith("//") && !l.startsWith("/*")) ?? "";
-  } catch {
-    // unreadable file still lists by name
-  }
-  return { path: e.path, file: e.name, meta, modifiedMs: e.modifiedMs, firstLine };
+type DocFile = Pick<Entry, "path" | "name" | "modifiedMs">;
+
+export function parseDoc(e: DocFile, text: string): Doc {
+  const fm = parseFrontmatter(text);
+  const firstLine = fm.body.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#") && !l.startsWith("//") && !l.startsWith("/*")) ?? "";
+  return { path: e.path, file: e.name, meta: fm.data, modifiedMs: e.modifiedMs, firstLine };
+}
+
+async function readDoc(e: DocFile): Promise<Doc> {
+  // unreadable file still lists by name
+  return parseDoc(e, await files.readText(e.path).catch(() => ""));
 }
 
 /** All files in `dir` with one of `exts`, read and parsed, sorted by name. */

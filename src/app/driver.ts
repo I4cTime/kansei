@@ -201,7 +201,8 @@ export function installDriver() {
         const key = this.paneKey(pane);
         if (!key) throw new Error("no tab in that pane");
         hoverLink(key, terminals.getEntry(key)?.term ?? null, uri, visible);
-        await new Promise((r) => setTimeout(r, 150));
+        // The check waits 150 ms for the pointer to rest, then reads the file.
+        await new Promise((r) => setTimeout(r, 400));
         return this.strip(pane);
       },
       leave: clearLinkHover,

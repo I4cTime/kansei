@@ -227,7 +227,8 @@ fn open_regular(path: &Path, cap: u64, flags: i32) -> io::Result<File> {
     Ok(f)
 }
 
-/// [`open_regular`] for a file inside a card, where a symlink is refused too.
+/// [`open_regular`] where a symlink at the end of the path is refused too, as
+/// for a file inside a card.
 fn open_plain(path: &Path, cap: u64) -> io::Result<File> {
     open_regular(path, cap, libc::O_NOFOLLOW)
 }
@@ -258,6 +259,11 @@ fn read_capped(r: impl Read, cap: u64) -> io::Result<Vec<u8>> {
 /// symlink is fine.
 pub fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     open_regular(path, cap, 0).and_then(|f| read_capped(f, cap))
+}
+
+/// [`read_file`] for a path without links: a link at its end is refused.
+pub fn read_plain_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    open_plain(path, cap).and_then(|f| read_capped(f, cap))
 }
 
 // ---------------------------------------------------------------------------

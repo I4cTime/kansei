@@ -1,5 +1,6 @@
 // Terminal links: pure helpers for the link target strip and file links
 // (CONTRACT.md "Terminal links"). No DOM, no IPC; tested in links.test.ts.
+import { printable } from "../panels/shared/paths";
 
 /** A `file://` link resolved to a local path, with the line it asks for. */
 export type FileTarget = { path: string; line: number | null };
@@ -180,16 +181,17 @@ export function describeLink(
 ): LinkStripText {
   const mismatch = hostMismatch(opts.visible, uri);
   const kind = linkKind(uri);
+  const url = truncateUrl(printable(uri), opts.max);
   if (kind === "file") {
     const t = fileTarget(uri);
     if (t) {
-      const shown = tildePath(t.path, opts.home) + (t.line ? `:${t.line}` : "");
+      const shown = printable(tildePath(t.path, opts.home)) + (t.line ? `:${t.line}` : "");
       return { target: truncatePath(shown, opts.max), note: fileNote(opts.action ?? null), mismatch };
     }
-    return { target: truncateUrl(uri, opts.max), note: "cannot be opened", mismatch };
+    return { target: url, note: "cannot be opened", mismatch };
   }
-  if (kind === "refused") return { target: truncateUrl(uri, opts.max), note: "cannot be opened", mismatch };
-  return { target: truncateUrl(uri, opts.max), note: null, mismatch };
+  if (kind === "refused") return { target: url, note: "cannot be opened", mismatch };
+  return { target: url, note: null, mismatch };
 }
 
 /** The strip as one line of text (what the driver reads back). */
@@ -198,6 +200,18 @@ export function stripLine(s: LinkStripText): string {
   if (s.note) parts.push(s.note);
   if (s.mismatch) parts.push("different from the text");
   return parts.join(" - ");
+}
+
+/** A line of `text` has more than `max` characters. */
+export function hasLongLine(text: string, max = 10_000): boolean {
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (i < text.length && c !== 10 && c !== 13) continue;
+    if (i - start > max) return true;
+    start = i + 1;
+  }
+  return false;
 }
 
 /** Mouse reports (`ESC [ M`, `ESC [ <`) and focus reports (`ESC [ I`, `ESC [ O`) reach onData too; they are not typed input. */

@@ -373,11 +373,19 @@ Rust:
 - Allowlist extension: a path is allowed when it is under the cwd of a pty that
   is alive (or was spawned this run) AND its relative part is `.claude/**`
   without `.claude/worktrees/**`, `.mcp.json`, `CLAUDE.md` or `CLAUDE.local.md`.
-  Same symlink/`..` rules as `~/.claude`. Worktrees are whole checkouts, not
-  configuration (out since 2027-01-01, also through a link that leads into
-  them): a terminal link opens their files by the rule of `project_file_read`,
-  and a tab or project that runs in a worktree makes it a root of its own. Walk-up roots count as well: `project_root { cwd }` returns the
-  resolved root and the allowlist accepts that root for the same relative set.
+  `..` is refused as for `~/.claude`. Worktrees are whole checkouts, not
+  configuration (out since 2027-01-01): a terminal link opens their files by the
+  rule of `project_file_read`, and a tab or project that runs in a worktree
+  makes it a root of its own. Walk-up roots count as well: `project_root { cwd }`
+  returns the resolved root and the allowlist accepts that root for the same
+  relative set.
+- Symlinks in that set: a write has to land in the set again. A read may also
+  land on another path inside the root (`CLAUDE.md` -> `AGENTS.md`) when no part
+  of it below the root starts with a dot and its name is not `secret_like`
+  (`project_files::link_target_ok`, since 2027-01-01), so a repository cannot
+  ship `.claude/agents/notes.md` -> `../../.env`. `.agents/skills/` is the one
+  hidden folder that counts as visible: skill installers put the files there and
+  link them into `.claude/skills/`. What is below it follows the rule.
 - `project_root` `{ cwd }` -> `{ root: string, exists: { agents, skills, rules, settings, settingsLocal, mcpJson, claudeMd, claudeLocalMd }: boolean map }`; `rules` = `<root>/.claude/rules` is a directory.
 - `mcp_*` gain scope `"projectFile"` with `project` = root: reads/writes
   `<root>/.mcp.json` (create with `{ "mcpServers": {} }` when missing, atomic,
@@ -396,6 +404,15 @@ Front end:
 - Memory panel: the project selector defaults to the entry whose guessedPath
   equals the active tab's root (falling back to home), and follows tab changes
   until the user picks manually.
+
+- Skills panel (`loadSkills` in `src/panels/skills/model.ts`): a folder in the
+  skills dir with a `SKILL.md` is a skill. One whose file the allowlist refuses
+  (a link that leads somewhere else, see above) or that cannot be read is left
+  out and named in a note under the list, "<folder>: not shown (its file is
+  outside what Kansei reads)" or "(its file could not be read)"; the others load
+  (since 2027-01-01). Only a skills dir that cannot be listed is an error. Agents
+  and Workflows list a file they cannot read by its name, Rules with the chip
+  "unreadable".
 
 ## Rules (added 2026-10-31)
 
@@ -2459,6 +2476,7 @@ the `cwd` of the tab the link is in, decides:
 - `mode: "project"`: a text file of the tab's project. The text is read with
   `project_file_read` and then shown in the same sheet, read only (the "read
   only" badge, a note, no Save button, Ctrl+S does nothing), at the link's line.
+  Markdown with a line of over 10,000 characters is not wrapped.
   When that read fails after all, the file manager.
 - `mode: null`: shown in the file manager (`revealItemInDir`), as before.
 - Ctrl+click (Cmd on macOS) shows any existing file link in the file manager.
@@ -2483,8 +2501,8 @@ the click cannot open. Without `cwd` (the tab is gone) the step is skipped.
 
 ### `project_file_read` (`src-tauri/src/project_files.rs`, added 2027-01-01)
 
-The allowlist is unchanged: this is a second, read-only rule, and the other file
-commands do not use it. A file is shown when all of this holds:
+A second, read-only rule beside the allowlist, which left worktrees to it
+("Project scope"). Only this command and `fs_link_check` use it. A file is shown when all of this holds:
 
 - `cwd` is a registered project root (`is_project_root`: the cwd of a pty
   spawned this run, and the roots "Project scope" and "Workspaces" add) and not
@@ -2501,14 +2519,25 @@ commands do not use it. A file is shown when all of this holds:
   ("Project scope"), so their files open read only and a `.env` in one goes to
   the file manager. A tab in home is different: `~/.claude/` is allowed whole.
 - Neither the resolved file name nor the one in the link says that it holds
-  secrets (`secret_like`, case ignored): SSH key names, `netrc`, `pgpass` and
-  `htpasswd` with any ending; `env`, `secret`, `secrets`, `token`,
-  `credential`, `credentials`, `client_secret` and `service-account` unless the
-  ending is one of source code (`secrets.rs` opens); and `key`, `pem`, `p12`,
-  `pfx`, `jks`, `keystore`, `kdbx`, `ppk`, `env`, `htpasswd` or `tfstate`
-  anywhere after the first dot. The content is not searched for secrets.
+  secrets (`secret_like`; case and a tail of `~`, dots and spaces are ignored).
+  Refused are:
+  - `netrc`, `pgpass` and `htpasswd` with any ending, and `id_rsa`, `id_dsa`,
+    `id_ecdsa` and `id_ed25519`, also with more behind a `-` or `_`;
+  - `env`, `secret`, `secrets`, `token`, `credential`, `credentials`,
+    `client_secret`, `service-account`, `service_account`, `kubeconfig` and
+    `deploy_key`, also with more behind a `-` or `_` (`credentials-prod.json`),
+    unless the last ending is one of source code (`secrets.rs` and
+    `token_utils.rs` open);
+  - `env`, `htpasswd`, `jks`, `kdbx`, `key`, `keystore`, `ovpn`, `p12`, `p8`,
+    `pem`, `pfx`, `pk8`, `ppk`, `tfstate` or `tfvars` anywhere after the first
+    dot;
+  - `key.properties`, `keystore.properties` and any name with
+    `firebase-adminsdk` in it.
+
+  The content is not searched for secrets.
 - It is a regular file of at most 2 MiB, opened with `O_NONBLOCK` and checked
-  once open (`canvas::read_file`), so a FIFO or a device cannot block.
+  once open, so a FIFO or a device cannot block, and with `O_NOFOLLOW`, so a link
+  that took the place of the resolved file is refused (`canvas::read_plain_file`).
 - All of it is UTF-8 without NUL bytes (`canvas::plain_text`; a byte order mark
   is dropped).
 
@@ -2529,7 +2558,14 @@ commands do not use it. A file is shown when all of this holds:
   ("checking" until `fs_link_check` answers); a refused scheme adds "cannot
   be opened". Long targets are middle-truncated to the pane's width: a URL
   keeps `scheme://host[:port]` whole and splits the rest evenly, a path keeps
-  two thirds of the room for its end.
+  two thirds of the room for its end. Control characters, line breaks and
+  direction marks show as U+FFFD here and in the sheet's header (`printable` in
+  `src/panels/shared/paths.ts`); the real path is the one that is read.
+- The check: `fs_link_check` runs 150 ms after the pointer came to a file link,
+  one at a time; when one ends, the link hovered by then is asked about, and an
+  answer for another link is dropped. xterm leaves and enters a link under a
+  resting pointer each time its row is drawn: that does not restart the delay,
+  and the strip keeps the last answer of the same link meanwhile.
 - Mismatch: when an OSC 8 link's visible text (read from the buffer range)
   looks like a URL (`scheme://...`, `www.x.y`, `x.y/...`, surrounding
   brackets and trailing punctuation ignored) and its host, lower-cased and
@@ -2549,7 +2585,7 @@ view (plugins, a symlink out of `~/.claude`), outside the allowlist, the
 credentials file, a directory, binary and non-UTF-8 files, a missing path, and
 for a project file with and without `cwd`; `project_files.rs` has the tables for
 its rule. `terminalLinks.test.ts`: what a click does for each mode, with the
-real editor sheet, and the strip's action.
+real editor sheet, and when a hover asks the backend.
 Dev driver `t.links`: `strip(pane?)`, `hover(uri, visible?, pane?)`,
 `leave()`, `print(uri, text, pane?)` (an OSC 8 link into the xterm display,
 not the pty), `open(uri, { ctrl, pane })` (resolves to what happened: "browser",

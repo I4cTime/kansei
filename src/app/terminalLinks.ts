@@ -7,7 +7,8 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { files } from "../lib/ipc";
 import { overlayAtom } from "../lib/overlay";
 import { openEditorIn } from "../panels/shared/EditorSheet";
-import { describeLink, fileTarget, linkKind, tildePath, type FileAction, type LinkStripText } from "./links";
+import { printable } from "../panels/shared/paths";
+import { describeLink, fileTarget, hasLongLine, linkKind, tildePath, type FileAction, type LinkStripText } from "./links";
 import { splitAtom } from "./split";
 import { getPaths, store, toastError } from "./store";
 import { activeKeyAtom, getTab } from "./tabState";
@@ -31,7 +32,6 @@ export const linkHoverAtom = atom<LinkHover | null>(null);
 export type OpenResult = "browser" | "editor" | "manager" | "missing" | "refused" | "busy" | "error";
 
 let home: string | null = null;
-let seq = 0;
 
 /** Approximate width of one strip character (11 px monospace) in px. */
 const CHAR_PX = 6.6;
@@ -63,26 +63,68 @@ export function rangeText(term: Terminal, range: IBufferRange): string {
   return out;
 }
 
+/** How long a file link is under the pointer before the backend is asked about it. */
+const CHECK_DELAY_MS = 150;
+
+/** The pane width of the last hover, to describe its link again. */
+let hoverWidth = 600;
+/** The pending look at the hovered link, and the link that started it. */
+let timer: ReturnType<typeof setTimeout> | null = null;
+let timerFor = "";
+/** One fs_link_check at a time: it may read the whole file. */
+let checking = false;
+/** The last answer, kept while its link stays hovered so a redraw does not go back to "checking". */
+let known: { id: string; action: FileAction } | null = null;
+
+const linkId = (h: { key: string; uri: string }) => `${h.key}\n${h.uri}`;
+
 /**
  * A link in tab `key`'s terminal is under the pointer: show its strip. File
  * links ask fs_link_check how they open and fill in the note when it answers.
+ * xterm leaves and enters the link under a resting pointer again each time its
+ * row is drawn, so the question is put off and never asked twice at once.
  */
 export function hoverLink(key: string, term: Terminal | null, uri: string, visible: string | null, ev?: MouseEvent) {
-  const paneWidth = term?.element?.clientWidth || 600;
+  hoverWidth = term?.element?.clientWidth || 600;
   const box = term?.element?.getBoundingClientRect();
   const top = !!(box && ev && box.bottom - ev.clientY < 48);
-  const id = ++seq;
-  store.set(linkHoverAtom, { key, uri, visible, action: null, strip: describe(uri, visible, null, paneWidth), top });
-  const target = linkKind(uri) === "file" ? fileTarget(uri) : null;
-  if (!target) return;
+  const id = linkId({ key, uri });
+  if (known?.id !== id) known = null;
+  const action = known?.action ?? null;
+  store.set(linkHoverAtom, { key, uri, visible, action, strip: describe(uri, visible, action, hoverWidth), top });
+  lookLater(id);
+}
+
+/** Look at the hovered link after the delay. The same link does not start it again, or steady output would put it off for ever. */
+function lookLater(id: string) {
+  if (timer && timerFor === id) return;
+  if (timer) clearTimeout(timer);
+  timerFor = id;
+  timer = setTimeout(() => {
+    timer = null;
+    if (!store.get(linkHoverAtom)) known = null;
+    checkHovered();
+  }, CHECK_DELAY_MS);
+}
+
+/** Ask how the hovered link opens, unless a check runs: the end of that one looks again. */
+function checkHovered() {
+  const asked = store.get(linkHoverAtom);
+  const target = asked && linkKind(asked.uri) === "file" ? fileTarget(asked.uri) : null;
+  if (checking || !asked || !target) return;
+  checking = true;
+  const id = linkId(asked);
   files
-    .linkCheck(target.path, getTab(key)?.cwd)
+    .linkCheck(target.path, getTab(asked.key)?.cwd)
     .then((c): FileAction => (c.mode === "project" ? "viewer" : c.mode ? "editor" : "manager"))
     .catch((): FileAction => "manager")
     .then((action) => {
+      checking = false;
       const h = store.get(linkHoverAtom);
-      if (id !== seq || !h || h.key !== key) return;
-      store.set(linkHoverAtom, { ...h, action, strip: describe(uri, visible, action, paneWidth) });
+      if (h && linkId(h) === id) {
+        known = { id, action };
+        store.set(linkHoverAtom, { ...h, action, strip: describe(h.uri, h.visible, action, hoverWidth) });
+      } else if (!timer) checkHovered();
     });
 }
 
@@ -92,8 +134,10 @@ export function leaveLink(key: string) {
 }
 
 export function clearLinkHover() {
-  seq++;
-  if (store.get(linkHoverAtom)) store.set(linkHoverAtom, null);
+  const h = store.get(linkHoverAtom);
+  if (!h) return;
+  store.set(linkHoverAtom, null);
+  lookLater(linkId(h));
 }
 
 let tracking = false;
@@ -158,7 +202,7 @@ async function openFileLink(key: string | null, uri: string, reveal: boolean): P
   const cwd = key ? getTab(key)?.cwd : undefined;
   const check = await files.linkCheck(target.path, cwd).catch(() => null);
   if (check && !check.exists) {
-    toastError(tildePath(target.path, home), "File not found");
+    toastError(printable(tildePath(target.path, home)), "File not found");
     return "missing";
   }
   const line = target.line ?? undefined;
@@ -166,7 +210,15 @@ async function openFileLink(key: string | null, uri: string, reveal: boolean): P
     // Read before the sheet opens: a file that changed since the check still has the file manager.
     const text = await files.readProject(cwd, target.path).catch(() => null);
     if (text !== null) {
-      const opened = openEditorIn(store, { path: target.path, readOnly: true, line, note: PROJECT_NOTE, load: async () => text });
+      const opened = openEditorIn(store, {
+        path: target.path,
+        readOnly: true,
+        line,
+        note: PROJECT_NOTE,
+        load: async () => text,
+        // One line of 2 MiB would wrap into tens of thousands of rows.
+        wrap: hasLongLine(text) ? false : undefined,
+      });
       return opened ? "editor" : "busy";
     }
   } else if (!reveal && check?.mode) {

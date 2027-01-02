@@ -8,6 +8,13 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Changed
 
+- **Skills panel** (2027-01-01). One skill whose file Kansei may not or cannot
+  read no longer fails the whole list: the others load and a note names it.
+- **Links in a project's Claude files do not lead to secrets** (2027-01-01). A
+  symlink such as `.claude/agents/notes.md` -> `../../.env` in a repository is no
+  longer read: a linked file has to be visible and not named like a secret.
+  `CLAUDE.md` -> `AGENTS.md` and skills linked from `.agents/skills/` work as
+  before.
 - **Worktree files are not editable from Kansei** (2027-01-01). Files inside a
   project's `.claude/worktrees/` are whole checkouts, not Claude configuration,
   so they left the file allowlist. Links to them open read-only by the rule for

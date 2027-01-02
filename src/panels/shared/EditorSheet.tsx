@@ -9,7 +9,7 @@ import { Badge, Button, IconButton } from "../ui";
 import { EditorView } from "@codemirror/view";
 import { CodeEditor, langForPath, type Lang } from "./CodeEditor";
 import { errText, getPaths } from "./hooks";
-import { basename, tildify } from "./paths";
+import { basename, printable, tildify } from "./paths";
 import { checkSave, conflictText, type DiskText } from "./saveConflict";
 
 export type OpenEditorOptions = {
@@ -25,6 +25,8 @@ export type OpenEditorOptions = {
   note?: ReactNode;
   /** View only: no Save button, Ctrl+S does nothing, the text cannot change. */
   readOnly?: boolean;
+  /** Wrap long lines or not; by default only markdown is wrapped. */
+  wrap?: boolean;
   /** 1-based line to put the cursor on and scroll to (clamped to the document). */
   line?: number;
   /**
@@ -279,19 +281,19 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const shown = tildify(opts.path, home);
+  const shown = printable(tildify(opts.path, home));
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-ui border border-border bg-bg shadow-2xl">
       <div className="flex items-center gap-2 border-b border-border bg-bg-raised px-3 py-2">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm font-medium text-fg">{opts.title ?? basename(opts.path)}</span>
+            <span className="truncate text-sm font-medium text-fg">{opts.title ?? printable(basename(opts.path))}</span>
             {isNew && <Badge tone="accent">new file</Badge>}
             {opts.readOnly && <Badge>read only</Badge>}
             {dirty && !isNew && <Badge tone="warn">unsaved</Badge>}
           </div>
-          <div className="truncate font-mono text-[11px] text-fg-muted" title={opts.path}>
+          <div className="truncate font-mono text-[11px] text-fg-muted" title={printable(opts.path)}>
             {shown}
           </div>
         </div>
@@ -367,7 +369,7 @@ function EditorSheet({ opts, ctl, close }: { opts: OpenEditorOptions; ctl: Ctl; 
             key={editorKey}
             value={initial}
             lang={lang}
-            wrap={lang === "markdown"}
+            wrap={opts.wrap ?? lang === "markdown"}
             onChange={setText}
             readOnly={opts.readOnly}
             autoFocus

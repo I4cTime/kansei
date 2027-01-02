@@ -307,8 +307,9 @@ links go to the system handler. A file link to something Kansei edits (a
 memory note, a rule, a CLAUDE.md) opens in the editor sheet at its line
 (`#L12` or `:12`). Any other text file inside the folder the tab was started in
 opens in the same sheet read-only, up to 2 MiB; hidden files, files in hidden
-folders and files whose name says they hold secrets (`server.key`,
-`credentials.json`) do not. The same goes for the files of a worktree in the
+folders and files whose name says they hold secrets (`server.key`, `id_rsa`,
+`credentials-prod.json`, `terraform.tfvars`, but not source code such as
+`secrets.rs`) do not. The same goes for the files of a worktree in the
 project's `.claude/worktrees/`; the rest of its `.claude/` folder opens
 editable. Everything else is shown in the file manager, as is any file link with
 Ctrl+click. Other schemes are refused with a toast.

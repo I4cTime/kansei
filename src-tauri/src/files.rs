@@ -16,6 +16,8 @@
 //! `PROJECTS.md` (the workspace registry Kansei generates, CONTRACT.md
 //! "Workspaces") are allowed, with the same `..` and symlink rules as `~/.claude`.
 //! `.claude/worktrees/**` is not: those are whole checkouts, not configuration.
+//! A link in that set may be read when it leads to another file of the root that
+//! is neither hidden nor named like a secret (`project_files::link_target_ok`).
 //! `workspace_scan` registers every workspace root, project and subproject.
 
 use std::collections::HashSet;
@@ -341,15 +343,15 @@ impl Roots {
 
     /// Project rule for a path reached through a project root: the resolved
     /// `target` must stay inside the canonical form of a root that `lexical`
-    /// matched. Reads may land anywhere inside that root but in its worktrees;
-    /// writes must land in its allowed set.
+    /// matched. Writes must land in its allowed set; reads may also land on any
+    /// file there that is neither hidden nor named like a secret.
     fn project_target_ok(&self, lexical: &Path, target: &Path, access: Access) -> bool {
         self.projects.iter().any(|(root, c_root)| {
             lexical.strip_prefix(root).is_ok_and(project_rel_ok)
                 && match access {
-                    Access::Read => target
-                        .strip_prefix(c_root)
-                        .is_ok_and(|rel| !rel.starts_with(WORKTREES)),
+                    Access::Read => target.strip_prefix(c_root).is_ok_and(|rel| {
+                        project_rel_ok(rel) || crate::project_files::link_target_ok(rel)
+                    }),
                     Access::Write => target.strip_prefix(c_root).is_ok_and(project_rel_ok),
                 }
         })
@@ -1528,6 +1530,86 @@ mod tests {
             assert_eq!(c(&format!("{p}/{rel}"), Some(&p)).mode, mode, "{rel}");
         }
         assert!(!c(&format!("{p}/nope.rs"), Some(&p)).exists);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_configuration_does_not_open_secrets() {
+        use std::os::unix::fs::symlink;
+        let (f, proj, roots) = project_fixture();
+        for dir in [
+            ".agents/skills/a",
+            ".git",
+            ".claude/skills",
+            ".claude/worktrees/x",
+            "docs",
+            "pkg/.claude/worktrees/x",
+        ] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        for file in [
+            "AGENTS.md",
+            "docs/claude.md",
+            "server.key",
+            ".git/config",
+            ".agents/notes.md",
+            ".agents/skills/a/SKILL.md",
+            ".agents/skills/a/.env",
+            ".claude/shared.md",
+            ".claude/worktrees/x/a.md",
+            "pkg/.claude/worktrees/x/.env",
+        ] {
+            fs::write(proj.join(file), "x").unwrap();
+        }
+        let ask = |at: &str, to: &str, below: &str, access| {
+            let link = proj.join(at);
+            symlink(proj.join(to), &link).unwrap();
+            let got = roots.resolve(&f.home, &s(&link.join(below)), access);
+            fs::remove_file(&link).unwrap();
+            got.is_ok()
+        };
+        for (at, to, below, read) in [
+            ("CLAUDE.md", "AGENTS.md", "", true),
+            ("CLAUDE.md", "docs/claude.md", "", true),
+            ("CLAUDE.md", "server.key", "", false),
+            (".claude/agents/notes.md", "AGENTS.md", "", true),
+            (".claude/agents/notes.md", ".env", "", false),
+            (".claude/agents/notes.md", ".git/config", "", false),
+            (".claude/agents/notes.md", ".agents/notes.md", "", false),
+            (
+                ".claude/agents/notes.md",
+                ".claude/worktrees/x/a.md",
+                "",
+                false,
+            ),
+            (
+                ".claude/agents/notes.md",
+                "pkg/.claude/worktrees/x/.env",
+                "",
+                false,
+            ),
+            (".claude/up", "", "docs/claude.md", true),
+            (".claude/up", "", ".env", false),
+            (".claude/skills/a", ".agents/skills/a", "", true),
+            (".claude/skills/a", ".agents/skills/a", "SKILL.md", true),
+            (".claude/skills/a", ".agents/skills/a", ".env", false),
+        ] {
+            assert_eq!(ask(at, to, below, Access::Read), read, "{at} -> {to}");
+            assert!(!ask(at, to, below, Access::Write), "write {at} -> {to}");
+        }
+        // Inside the configuration nothing changed.
+        for access in [Access::Read, Access::Write] {
+            assert!(ask("CLAUDE.md", ".claude/shared.md", "", access));
+        }
+
+        // The link is no way around the rule for a project's files either.
+        register_project_root(&proj);
+        symlink("../../.env", proj.join(".claude/agents/notes.md")).unwrap();
+        let path = s(&proj.join(".claude/agents/notes.md"));
+        assert_eq!(
+            link_check_in(&roots, &f.home, &path, Some(&s(&proj))),
+            LinkCheck::no(true, "hidden")
+        );
     }
 
     #[cfg(unix)]

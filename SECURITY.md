@@ -53,18 +53,23 @@ own. It reads and writes your Claude Code configuration in place:
   servers; a one-time `~/.claude.json.kansei-bak` backup is kept),
 - a project's `.claude/` (not the checkouts in `.claude/worktrees/`),
   `.mcp.json` and `CLAUDE.md` files for the folder of the active tab,
-- other text files in the folder of a terminal tab, read only, when you click a
-  link to one (not hidden files or files named like secrets; see
-  `CONTRACT.md`, "Terminal links"),
+- other text files in the folder a terminal tab was started in, read only, when
+  you click a link to one (not hidden files or files named like secrets; see
+  `CONTRACT.md`, "Terminal links"). Kansei already reads such a file when the
+  pointer rests on its link, to say how it opens; only that answer reaches the
+  page then. The folder is your whole home when the tab was started there,
 - `PROJECTS.md`, `SCHEDULE.md` and `CLAUDE.md` in your workspace roots,
 - its own data in `~/.local/share/kansei/`.
 
-Every file command goes through an allowlist (see `CONTRACT.md`, "Files
-inside the allowlist" and "Backend behaviour notes"), apart from
-`project_file_read`, which has the read-only rule above and checks the resolved
-path. Allowlist paths must be absolute, `..` is refused, and
-**`~/.claude/.credentials.json` is always refused** for read, write and
-delete, also through a symlink. The Board panel runs the `gh` CLI
+File commands go through an allowlist, except read-only ones with their own
+rule: `project_file_read` and `fs_link_check` (above), `context_read` (files a
+session loads) and `file_executable` (a stat). File contents are not searched
+for secrets. The allowlist is described in `CONTRACT.md`, "Files inside the
+allowlist", "Project scope" and "Backend behaviour notes": paths must be
+absolute, `..` is refused, and **`~/.claude/.credentials.json` is always
+refused** for read, write and delete, also through a symlink. A project's
+`.claude/worktrees/` is outside it, but `~/.claude/worktrees/` stays editable
+like the rest of `~/.claude`. The Board panel runs the `gh` CLI
 with `GITHUB_TOKEN` removed from its environment, and terminal tabs run
 `claude` or a shell as you.
 
