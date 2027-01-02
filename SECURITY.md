@@ -51,17 +51,22 @@ own. It reads and writes your Claude Code configuration in place:
 - files under `~/.claude` (memory, rules, agents, skills, workflows,
   settings, themes, history and transcripts) and `~/.claude.json` (MCP
   servers; a one-time `~/.claude.json.kansei-bak` backup is kept),
-- a project's `.claude/`, `.mcp.json` and `CLAUDE.md` files for the folder
-  of the active tab,
+- a project's `.claude/` (not the checkouts in `.claude/worktrees/`),
+  `.mcp.json` and `CLAUDE.md` files for the folder of the active tab,
+- other text files in the folder of a terminal tab, read only, when you click a
+  link to one (not hidden files or files named like secrets; see
+  `CONTRACT.md`, "Terminal links"),
 - `PROJECTS.md`, `SCHEDULE.md` and `CLAUDE.md` in your workspace roots,
 - its own data in `~/.local/share/kansei/`.
 
 Every file command goes through an allowlist (see `CONTRACT.md`, "Files
-inside the allowlist" and "Backend behaviour notes"). Paths must be absolute,
-`..` is refused, and **`~/.claude/.credentials.json` is always refused** for
-read, write and delete, also through a symlink. The Board panel runs the
-`gh` CLI with `GITHUB_TOKEN` removed from its environment, and terminal tabs
-run `claude` or a shell as you.
+inside the allowlist" and "Backend behaviour notes"), apart from
+`project_file_read`, which has the read-only rule above and checks the resolved
+path. Allowlist paths must be absolute, `..` is refused, and
+**`~/.claude/.credentials.json` is always refused** for read, write and
+delete, also through a symlink. The Board panel runs the `gh` CLI
+with `GITHUB_TOKEN` removed from its environment, and terminal tabs run
+`claude` or a shell as you.
 
 ## Scope
 

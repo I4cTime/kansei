@@ -141,6 +141,7 @@ describe("describeLink", () => {
     expect(d.target).toBe("~/.claude/CLAUDE.md:3");
     expect(stripLine(d)).toBe("~/.claude/CLAUDE.md:3 - opens in editor, Ctrl+click shows in file manager");
     expect(describeLink("file:///etc/hosts", { home, max: 80, action: "manager" }).note).toBe("shows in file manager");
+    expect(describeLink("file:///p/a.ts", { home, max: 80, action: "viewer" }).note).toBe("opens read-only, Ctrl+click shows in file manager");
     expect(describeLink("file:///etc/hosts", { home, max: 80 }).note).toBe("checking");
   });
   it("notes refused schemes and the text mismatch", () => {

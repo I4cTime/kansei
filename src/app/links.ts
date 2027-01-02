@@ -14,8 +14,8 @@ export type LinkStripText = {
   mismatch: boolean;
 };
 
-/** How a file link will open: Kansei's editor sheet, or the file manager. */
-export type FileAction = "editor" | "manager";
+/** How a file link will open: Kansei's editor sheet, the same sheet read only (a project file), or the file manager. */
+export type FileAction = "editor" | "viewer" | "manager";
 
 /** Ellipsis used for middle truncation. */
 export const ELLIPSIS = "…";
@@ -150,6 +150,7 @@ export function hostMismatch(visible: string | null | undefined, uri: string): b
 /** The note for a file link: what a plain click does, and the modifier for the other. */
 export function fileNote(action: FileAction | null): string {
   if (action === "editor") return "opens in editor, Ctrl+click shows in file manager";
+  if (action === "viewer") return "opens read-only, Ctrl+click shows in file manager";
   if (action === "manager") return "shows in file manager";
   return "checking";
 }

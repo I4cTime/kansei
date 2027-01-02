@@ -219,10 +219,10 @@ export const pty = {
 };
 
 /**
- * fs_link_check result. `mode`: "edit" / "view" opens the editor sheet (view = read only), null shows the file
- * manager. `exists` is a stat of any absolute path; `reason` says why `mode` is null (driver only).
+ * fs_link_check result. `mode`: "edit" / "view" opens the editor sheet (view = read only), "project" opens it read
+ * only with the text from project_file_read, null shows the file manager. `exists` is a stat of any absolute path; `reason` says why `mode` is null (driver only).
  */
-export type LinkCheck = { exists: boolean; mode: "edit" | "view" | null; reason: string | null };
+export type LinkCheck = { exists: boolean; mode: "edit" | "view" | "project" | null; reason: string | null };
 
 export const files = {
   paths: () => invoke<Paths>("claude_paths"),
@@ -232,8 +232,10 @@ export const files = {
   list: (path: string) => invoke<Entry[]>("fs_list", { path }),
   exists: (path: string) => invoke<boolean>("fs_exists", { path }),
   mkdir: (path: string) => invoke<null>("fs_mkdir", { path }),
-  /** How a terminal `file://` link opens (CONTRACT.md "Terminal links"). Never fails for a disallowed path. */
-  linkCheck: (path: string) => invoke<LinkCheck>("fs_link_check", { path }),
+  /** How a `file://` link in a tab that runs in `cwd` opens (CONTRACT.md "Terminal links"). Never fails for a disallowed path. */
+  linkCheck: (path: string, cwd?: string) => invoke<LinkCheck>("fs_link_check", { path, cwd }),
+  /** The text of a visible text file inside the tab folder `cwd`, at most 2 MiB. There is no write for it. */
+  readProject: (cwd: string, path: string) => invoke<string>("project_file_read", { cwd, path }),
   /** Absolute path to a regular file (symlinks followed) with an execute bit. Stat only, no allowlist. */
   executable: (path: string) => invoke<boolean>("file_executable", { path }),
 };

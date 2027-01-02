@@ -308,11 +308,7 @@ fn text_input(
             && roots
                 .iter()
                 .filter_map(|root| real.strip_prefix(root).ok())
-                .any(|below| {
-                    !below
-                        .iter()
-                        .any(|part| part.as_encoded_bytes().starts_with(b"."))
-                })
+                .any(|below| !super::has_hidden_part(below))
     };
     match &input {
         Input::File(real) if allowed(real) => Ok(input),

@@ -10,7 +10,7 @@ import { openEditorIn } from "../panels/shared/EditorSheet";
 import { describeLink, fileTarget, linkKind, tildePath, type FileAction, type LinkStripText } from "./links";
 import { splitAtom } from "./split";
 import { getPaths, store, toastError } from "./store";
-import { activeKeyAtom } from "./tabState";
+import { activeKeyAtom, getTab } from "./tabState";
 
 /** The hovered link: which tab's pane shows the strip and what it says. */
 export type LinkHover = {
@@ -76,8 +76,8 @@ export function hoverLink(key: string, term: Terminal | null, uri: string, visib
   const target = linkKind(uri) === "file" ? fileTarget(uri) : null;
   if (!target) return;
   files
-    .linkCheck(target.path)
-    .then((c) => (c.mode ? "editor" : "manager") as FileAction)
+    .linkCheck(target.path, getTab(key)?.cwd)
+    .then((c): FileAction => (c.mode === "project" ? "viewer" : c.mode ? "editor" : "manager"))
     .catch((): FileAction => "manager")
     .then((action) => {
       const h = store.get(linkHoverAtom);
@@ -118,12 +118,13 @@ export function startLinkTracking() {
 type Modifiers = { ctrlKey?: boolean; metaKey?: boolean };
 
 /**
- * Open a link clicked in a terminal. Web and mail links go to the system
- * handler. A file link opens in the editor sheet when fs_link_check allows it
- * (read only for "view"), else it is shown in the file manager; Ctrl+click
- * (Cmd on macOS) always shows it in the file manager. Anything else is refused.
+ * Open a link clicked in tab `key`'s terminal. Web and mail links go to the
+ * system handler. A file link opens in the editor sheet when fs_link_check
+ * allows it (read only for "view" and for a text file of the tab's project),
+ * else it is shown in the file manager; Ctrl+click (Cmd on macOS) always shows
+ * it in the file manager. Anything else is refused.
  */
-export async function openLink(uri: string, ev?: Modifiers): Promise<OpenResult> {
+export async function openLink(key: string | null, uri: string, ev?: Modifiers): Promise<OpenResult> {
   clearLinkHover();
   let url: URL;
   try {
@@ -141,24 +142,35 @@ export async function openLink(uri: string, ev?: Modifiers): Promise<OpenResult>
       return "error";
     }
   }
-  if (url.protocol === "file:") return openFileLink(uri, !!(ev?.ctrlKey || ev?.metaKey));
+  if (url.protocol === "file:") return openFileLink(key, uri, !!(ev?.ctrlKey || ev?.metaKey));
   toastError(uri, "Not a link Kansei can open");
   return "refused";
 }
 
-async function openFileLink(uri: string, reveal: boolean): Promise<OpenResult> {
+const PROJECT_NOTE = "Read-only: Kansei shows the files of a project but does not edit them.";
+
+async function openFileLink(key: string | null, uri: string, reveal: boolean): Promise<OpenResult> {
   const target = fileTarget(uri);
   if (!target) {
     toastError(uri, "Not a link Kansei can open");
     return "refused";
   }
-  const check = await files.linkCheck(target.path).catch(() => null);
+  const cwd = key ? getTab(key)?.cwd : undefined;
+  const check = await files.linkCheck(target.path, cwd).catch(() => null);
   if (check && !check.exists) {
     toastError(tildePath(target.path, home), "File not found");
     return "missing";
   }
-  if (!reveal && check?.mode) {
-    const opened = openEditorIn(store, { path: target.path, readOnly: check.mode === "view", line: target.line ?? undefined });
+  const line = target.line ?? undefined;
+  if (!reveal && check?.mode === "project" && cwd) {
+    // Read before the sheet opens: a file that changed since the check still has the file manager.
+    const text = await files.readProject(cwd, target.path).catch(() => null);
+    if (text !== null) {
+      const opened = openEditorIn(store, { path: target.path, readOnly: true, line, note: PROJECT_NOTE, load: async () => text });
+      return opened ? "editor" : "busy";
+    }
+  } else if (!reveal && check?.mode) {
+    const opened = openEditorIn(store, { path: target.path, readOnly: check.mode === "view", line });
     return opened ? "editor" : "busy";
   }
   try {

@@ -126,7 +126,8 @@ Paths are canonicalised after resolving the parent for not-yet-existing files.
 | `fs_list` | `{ path }` | `Entry[]` sorted dirs first then name |
 | `fs_exists` | `{ path }` | `boolean` |
 | `fs_mkdir` | `{ path }` | `null` |
-| `fs_link_check` | `{ path }` | `{ exists, mode: "edit" \| "view" \| null, reason }`: how a terminal `file://` link opens (see "Terminal links"). Never fails for a disallowed path. |
+| `fs_link_check` | `{ path, cwd? }` | `{ exists, mode: "edit" \| "view" \| "project" \| null, reason }`: how a `file://` link in a terminal that runs in `cwd` opens (see "Terminal links"). Never fails for a disallowed path. |
+| `project_file_read` | `{ cwd, path }` | `string`: a visible text file inside the tab folder `cwd`, at most 2 MiB, by a rule of its own and not the allowlist (`project_files.rs`, see "Terminal links"). Read only: no command writes such a file. |
 | `file_executable` | `{ path }` | `boolean`: absolute path to a regular file (symlinks followed) with an execute bit. Stat only, no allowlist (`projects.rs`). |
 
 ### Memory (`src-tauri/src/memory.rs`)
@@ -370,9 +371,12 @@ Project files: `<p>/.claude/agents/*.md`, `<p>/.claude/skills/*/SKILL.md`, `<p>/
 
 Rust:
 - Allowlist extension: a path is allowed when it is under the cwd of a pty that
-  is alive (or was spawned this run) AND its relative part is `.claude/**`,
-  `.mcp.json`, `CLAUDE.md` or `CLAUDE.local.md`. Same symlink/`..` rules as
-  `~/.claude`. Walk-up roots count as well: `project_root { cwd }` returns the
+  is alive (or was spawned this run) AND its relative part is `.claude/**`
+  without `.claude/worktrees/**`, `.mcp.json`, `CLAUDE.md` or `CLAUDE.local.md`.
+  Same symlink/`..` rules as `~/.claude`. Worktrees are whole checkouts, not
+  configuration (out since 2027-01-01, also through a link that leads into
+  them): a terminal link opens their files by the rule of `project_file_read`,
+  and a tab or project that runs in a worktree makes it a root of its own. Walk-up roots count as well: `project_root { cwd }` returns the
   resolved root and the allowlist accepts that root for the same relative set.
 - `project_root` `{ cwd }` -> `{ root: string, exists: { agents, skills, rules, settings, settingsLocal, mcpJson, claudeMd, claudeLocalMd }: boolean map }`; `rules` = `<root>/.claude/rules` is a directory.
 - `mcp_*` gain scope `"projectFile"` with `project` = root: reads/writes
@@ -2443,7 +2447,8 @@ does not parse, is refused with the toast "Not a link Kansei can open".
 
 File links: the path is the URI's decoded pathname; a `#L<n>` fragment
 (`#L12-L20` and `#L3C4` read as their first line) or a trailing `:<n>` /
-`:<n>:<col>` is a line, stripped from the path. `fs_link_check(path)` decides:
+`:<n>:<col>` is a line, stripped from the path. `fs_link_check(path, cwd)`, with
+the `cwd` of the tab the link is in, decides:
 
 - `exists: false`: toast "File not found: <~ path>", nothing opens.
 - `mode: "edit" | "view"`: the editor sheet opens the path (`openEditorIn`,
@@ -2451,6 +2456,10 @@ File links: the path is the URI's decoded pathname; a `#L<n>` fragment
   cursor on the line and the line scrolled to the middle when there is one
   (`OpenEditorOptions.line`, clamped). An editor with unsaved changes refuses
   as it does from a panel.
+- `mode: "project"`: a text file of the tab's project. The text is read with
+  `project_file_read` and then shown in the same sheet, read only (the "read
+  only" badge, a note, no Save button, Ctrl+S does nothing), at the link's line.
+  When that read fails after all, the file manager.
 - `mode: null`: shown in the file manager (`revealItemInDir`), as before.
 - Ctrl+click (Cmd on macOS) shows any existing file link in the file manager.
 - When the check itself fails, the file manager, as before.
@@ -2465,8 +2474,43 @@ the end of the sample is fine). `mode` is `"edit"` when the write allowlist
 passes too and the path is not below `~/.claude/plugins/` (Claude Code
 manages those; the MCPs panel shows them read only), `"view"` otherwise (for
 example an Omarchy skill symlinked into `~/.claude/skills`). `reason` names
-why `mode` is null, for the driver. The allowlist itself is unchanged, so a
-link to a project's source file still goes to the file manager.
+why `mode` is null, for the driver.
+
+A file that exists and gets no mode from the allowlist is then held against the
+rule below for the given `cwd`: `mode` is `"project"` when it passes. The check
+runs the whole rule, the read included, so the strip never promises a sheet that
+the click cannot open. Without `cwd` (the tab is gone) the step is skipped.
+
+### `project_file_read` (`src-tauri/src/project_files.rs`, added 2027-01-01)
+
+The allowlist is unchanged: this is a second, read-only rule, and the other file
+commands do not use it. A file is shown when all of this holds:
+
+- `cwd` is a registered project root (`is_project_root`: the cwd of a pty
+  spawned this run, and the roots "Project scope" and "Workspaces" add) and not
+  `/`. It is the folder the tab was started in: a `cd` in the shell does not
+  move it, and there is no walk up to the project's root.
+- `path` is absolute and, with every symlink resolved, inside the resolved `cwd`.
+- No part of the resolved path below `cwd` starts with a dot
+  (`canvas::has_hidden_part`, the rule of the canvas `document` tool), nor does
+  the file name in the link. So no `.env`, `.git/` or `.ssh/`. One exception
+  (`in_worktree`): in `<cwd>/.claude/worktrees/<name>/`, where `<name>` has no
+  leading dot, those three parts are not counted. What is below `<name>/`
+  follows the whole rule, and nothing else under `.claude/` opens this way, a
+  file right in `worktrees/` included. The allowlist leaves worktrees out
+  ("Project scope"), so their files open read only and a `.env` in one goes to
+  the file manager. A tab in home is different: `~/.claude/` is allowed whole.
+- Neither the resolved file name nor the one in the link says that it holds
+  secrets (`secret_like`, case ignored): SSH key names, `netrc`, `pgpass` and
+  `htpasswd` with any ending; `env`, `secret`, `secrets`, `token`,
+  `credential`, `credentials`, `client_secret` and `service-account` unless the
+  ending is one of source code (`secrets.rs` opens); and `key`, `pem`, `p12`,
+  `pfx`, `jks`, `keystore`, `kdbx`, `ppk`, `env`, `htpasswd` or `tfstate`
+  anywhere after the first dot. The content is not searched for secrets.
+- It is a regular file of at most 2 MiB, opened with `O_NONBLOCK` and checked
+  once open (`canvas::read_file`), so a FIFO or a device cannot block.
+- All of it is UTF-8 without NUL bytes (`canvas::plain_text`; a byte order mark
+  is dropped).
 
 ### Strip
 
@@ -2480,7 +2524,8 @@ link to a project's source file still goes to the file manager.
   `warn` tokens, 11 px mono.
 - Content (`describeLink` in `src/app/links.ts`): a web or mail link shows the
   URL; a file link shows the path with `~` for home and `:<line>`, then "opens
-  in editor, Ctrl+click shows in file manager" or "shows in file manager"
+  in editor, Ctrl+click shows in file manager", "opens read-only, Ctrl+click
+  shows in file manager" (a project file) or "shows in file manager"
   ("checking" until `fs_link_check` answers); a refused scheme adds "cannot
   be opened". Long targets are middle-truncated to the pane's width: a URL
   keeps `scheme://host[:port]` whole and splits the rest evenly, a path keeps
@@ -2501,11 +2546,14 @@ link to a project's source file still goes to the file manager.
 kept, path end kept), `textHost` and `hostMismatch`, `linkKind` against the
 scheme rules, `describeLink`, `isTypedInput`. Rust: `fs_link_check` for edit,
 view (plugins, a symlink out of `~/.claude`), outside the allowlist, the
-credentials file, a directory, binary and non-UTF-8 files, a missing path.
+credentials file, a directory, binary and non-UTF-8 files, a missing path, and
+for a project file with and without `cwd`; `project_files.rs` has the tables for
+its rule. `terminalLinks.test.ts`: what a click does for each mode, with the
+real editor sheet, and the strip's action.
 Dev driver `t.links`: `strip(pane?)`, `hover(uri, visible?, pane?)`,
 `leave()`, `print(uri, text, pane?)` (an OSC 8 link into the xterm display,
-not the pty), `open(uri, { ctrl })` (resolves to what happened: "browser",
-"editor", "manager", "missing", "refused", "busy" or "error"), `check(path)`,
+not the pty), `open(uri, { ctrl, pane })` (resolves to what happened: "browser",
+"editor", "manager", "missing", "refused", "busy" or "error"), `check(path, cwd?)`,
 `describe`, `fileTarget`, `hoverAtom`.
 
 ## Resume on restart (added 2026-12-14)

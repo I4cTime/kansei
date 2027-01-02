@@ -8,6 +8,10 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Changed
 
+- **Worktree files are not editable from Kansei** (2027-01-01). Files inside a
+  project's `.claude/worktrees/` are whole checkouts, not Claude configuration,
+  so they left the file allowlist. Links to them open read-only by the rule for
+  project files (see "Terminal links to project files").
 - **Commands from the main window only** (2027-01-01). Kansei's own commands are
   refused for any webview other than the main window's ("not allowed from this
   window").
@@ -57,6 +61,14 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Terminal links to project files** (2027-01-01). A link to a text file inside
+  the folder a tab was started in opens in the editor sheet, read-only and at the
+  link's line, instead of the file manager. Not shown that way are hidden files
+  and files in hidden folders, files whose name says they hold secrets, binary
+  files, files over 2 MiB and links that lead out of the folder; those still go
+  to the file manager, as does Ctrl+click. Files Kansei edits open editable as
+  before. New command `project_file_read`; `fs_link_check` takes the tab's `cwd`
+  and answers `"project"` for such a file.
 - **Canvas page cards** (2027-01-01). HTML pages open in a window of their own:
   `kansei show report.html`, or `--kind page` with `-` for stdin, adds a card
   with "Open page", "Close page" and "Copy source", and nothing runs before the

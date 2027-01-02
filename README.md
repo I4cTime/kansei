@@ -305,8 +305,13 @@ always whole), or for a file the path and what a click does; a link whose text
 is a URL on another host is marked "different from the text". Web and mail
 links go to the system handler. A file link to something Kansei edits (a
 memory note, a rule, a CLAUDE.md) opens in the editor sheet at its line
-(`#L12` or `:12`); any other file is shown in the file manager, as is any file
-link with Ctrl+click. Other schemes are refused with a toast.
+(`#L12` or `:12`). Any other text file inside the folder the tab was started in
+opens in the same sheet read-only, up to 2 MiB; hidden files, files in hidden
+folders and files whose name says they hold secrets (`server.key`,
+`credentials.json`) do not. The same goes for the files of a worktree in the
+project's `.claude/worktrees/`; the rest of its `.claude/` folder opens
+editable. Everything else is shown in the file manager, as is any file link with
+Ctrl+click. Other schemes are refused with a toast.
 
 **Find**: Ctrl+Shift+F (or "Find in terminal" in the palette) opens a find
 bar at the top right of the focused terminal pane. It searches the scrollback
