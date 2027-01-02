@@ -629,13 +629,16 @@ export const activity = {
   notify: (a: { title: string; body: string }) => invoke<boolean>("notify", a),
 };
 
+/** `reason`: why the window ended, when it was not simply closed. */
+export type CanvasPageEvent = { canvasId: string; cardId: string; open: boolean; reason?: string | null };
+
 /** The canvas (CONTRACT.md "Canvas"); a canvas id is a tab's `Tab.canvas`. */
 export const canvas = {
   /** The canvases of the open tabs; a change in one of them fires canvas:changed. */
   watch: (ids: string[]) => invoke<null>("canvas_watch", { ids }),
   /** Newest first. */
   list: (canvasId: string) => invoke<CanvasCard[]>("canvas_list", { canvasId }),
-  /** The stored text of a card (an SVG image's source). */
+  /** The stored text of a card (an SVG image's source, a page's HTML). */
   text: (canvasId: string, cardId: string) => invoke<string>("canvas_text", { canvasId, cardId }),
   remove: (canvasId: string, cardId: string) => invoke<null>("canvas_delete", { canvasId, cardId }),
   clear: (canvasId: string) => invoke<null>("canvas_clear", { canvasId }),
@@ -649,6 +652,11 @@ export const canvas = {
   copyPng: (canvasId: string, cardId: string, pngBase64: string) => invoke<null>("canvas_copy_png", { canvasId, cardId, pngBase64 }),
   /** The card's content URL on the kcanvas protocol. */
   url: (canvasId: string, cardId: string, name?: "asset" | "media") => cardUrl(convertFileSrc("", "kcanvas"), canvasId, cardId, name),
+  /** Open a page card in a window of its own, outside the app; rejects with the reason when it cannot. */
+  openPage: (canvasId: string, cardId: string) => invoke<null>("canvas_open_page", { canvasId, cardId }),
+  closePage: (canvasId: string, cardId: string) => invoke<null>("canvas_close_page", { canvasId, cardId }),
+  /** A page's window opened or ended. */
+  onPage: (cb: (e: CanvasPageEvent) => void): Promise<UnlistenFn> => listen<CanvasPageEvent>("canvas:page", (ev) => cb(ev.payload)),
   onChanged: (cb: (canvasId: string) => void): Promise<UnlistenFn> => listen<{ canvasId: string }>("canvas:changed", (ev) => cb(ev.payload.canvasId)),
 };
 

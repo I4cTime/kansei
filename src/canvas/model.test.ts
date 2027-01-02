@@ -16,6 +16,7 @@ import {
   imageLabel,
   kindLabel,
   nextUnseen,
+  pageLabel,
   pixelSize,
   readErrorText,
   roomToAutoOpen,
@@ -167,6 +168,14 @@ describe("cardRender", () => {
   });
 });
 
+describe("pages", () => {
+  it("say their size and offer their source", () => {
+    expect(pageLabel({ bytes: 512 })).toBe("HTML page, 512 B");
+    expect(pageLabel({ bytes: 3482 })).toBe(`HTML page, ${cardBytes(3482)}`);
+    expect(copyActions({ kind: "page", mime: "text/html; charset=utf-8" })).toEqual([{ id: "source", label: "Copy source" }]);
+  });
+});
+
 describe("copyActions", () => {
   const ids = (patch: Partial<CanvasCard>) => copyActions(card(1, patch)).map((a) => a.id);
 
@@ -189,7 +198,7 @@ describe("copyActions", () => {
   });
 
   it("offers nothing yet for the other kinds", () => {
-    for (const kind of ["page", "media", "later" as "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
+    for (const kind of ["media", "later" as "media"] as const) expect(ids({ kind, origin: "/a/b" })).toEqual([]);
   });
 });
 

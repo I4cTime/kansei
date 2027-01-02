@@ -28,6 +28,7 @@ vi.mock("../lib/ipc", () => ({
     list: async (id: string) => disk.cards[id] ?? [],
     gc: async (keep: string[]) => void disk.gc.push(keep),
     onChanged: async (cb: (id: string) => void) => ((disk.changed = cb), () => {}),
+    onPage: async () => () => {},
   },
 }));
 

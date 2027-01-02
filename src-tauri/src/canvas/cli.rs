@@ -203,7 +203,7 @@ mod tests {
         assert!(err(&["a.png", "--title"]).starts_with("--title needs a value"));
         assert_eq!(
             err(&["--kind", "picture", "a"]),
-            "unknown kind \"picture\": use image, chart, document"
+            "unknown kind \"picture\": use image, chart, document, page"
         );
         assert!(err(&["--help"]).starts_with("unknown option --help"));
         assert!(err(&["a.png", "b.png"]).starts_with("only one file"));
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_documents_and_refuses_pages() {
+    fn shows_documents_and_pages() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let root = base.join("canvas");
@@ -233,18 +233,31 @@ mod tests {
         let plain = file("plain.TXT", b"<script>x</script>");
         // The user runs this, so the rule for the tool's path does not hold.
         let hidden = file(".notes", b"a");
-        for (args, title) in [
-            (&[&*notes][..], "notes.md"),
-            (&[&plain], "plain.TXT"),
-            (&["--kind", "document", &hidden], ".notes"),
+        let html = file("report.html", b"<h1>Report</h1>");
+        for (args, title, kind, mime) in [
+            (&[&*notes][..], "notes.md", "document", "text/markdown"),
+            (&[&plain], "plain.TXT", "document", "text/markdown"),
+            (
+                &["--kind", "document", &hidden],
+                ".notes",
+                "document",
+                "text/markdown",
+            ),
+            (&[&html], "report.html", "page", "text/html"),
+            (
+                &["--title", "T", "--kind", "page", &notes],
+                "T",
+                "page",
+                "text/html",
+            ),
         ] {
             let (code, id) = go(args);
             assert_eq!(code, 0, "{id}");
             let json = canvas.join("cards").join(&id).join("card.json");
             let json: serde_json::Value = serde_json::from_slice(&fs::read(json).unwrap()).unwrap();
-            assert_eq!(json["kind"], "document");
+            assert_eq!(json["kind"], kind);
             assert_eq!(json["title"], title);
-            assert_eq!(json["mime"], "text/markdown; charset=utf-8");
+            assert_eq!(json["mime"], format!("{mime}; charset=utf-8"));
             assert!(json.get("render").is_none());
             assert_eq!(json["origin"], *args.last().unwrap());
             assert!(json["sha256"].is_null());
@@ -256,8 +269,11 @@ mod tests {
         f.set_len(Kind::Document.cap() + 1).unwrap();
         let big = big.to_str().unwrap();
         let bad = file("bad.md", b"\xff\xfea");
-        let html = file("report.html", b"<h1>Report</h1>");
-        let no_pages = "pages are not supported in this build";
+        let big_page = base.join("big.htm");
+        let f = fs::File::create(&big_page).unwrap();
+        f.set_len(Kind::Page.cap() + 1).unwrap();
+        let big_page = big_page.to_str().unwrap();
+        let bad_page = file("bad.html", b"<p>\0");
         for (args, want) in [
             (
                 &[big][..],
@@ -267,14 +283,18 @@ mod tests {
                 &[&bad],
                 "not text: a document has to be UTF-8 without NUL bytes",
             ),
-            (&[&html], no_pages),
-            (&["x.HTM"], no_pages),
-            (&["--kind", "page", &notes], no_pages),
-            (&["--kind", "page", "-"], no_pages),
+            (
+                &[big_page],
+                &*format!("could not read {big_page}: over the 4 MiB limit"),
+            ),
+            (
+                &[&bad_page],
+                "not text: a page has to be UTF-8 without NUL bytes",
+            ),
         ] {
             assert_eq!(go(args), (1, want.to_owned()));
         }
-        assert_eq!(store::list(&canvas).unwrap().0.len(), 3);
+        assert_eq!(store::list(&canvas).unwrap().0.len(), 5);
     }
 
     #[test]

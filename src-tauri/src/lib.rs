@@ -21,19 +21,75 @@ mod watch;
 mod watchdog;
 mod workspace;
 
-use tauri::{Manager, RunEvent};
+use tauri::ipc::Invoke;
+use tauri::{Manager, RunEvent, Runtime};
 
 mod driver;
 
 /// Run the subcommand named by the first argument and return its exit code, or
-/// None to start the app. Nothing here may initialise GTK or Tauri.
+/// None to start the app. Nothing here may initialise GTK or Tauri, except the
+/// page window, which is a GTK program of its own.
 pub fn headless(args: &[std::ffi::OsString]) -> Option<i32> {
     let (name, rest) = args.split_first()?;
     match name.to_str()? {
         "show" => Some(canvas::cli::run(rest)),
         "canvas-mcp" => Some(canvas::mcp::run()),
         "canvas-hook" => Some(canvas::hook::run()),
+        #[cfg(target_os = "linux")]
+        "page-view" => Some(canvas::page_view::run(rest)),
         _ => None,
+    }
+}
+
+/// Two NVIDIA driver settings, forced whenever the NVIDIA driver is present.
+/// They override the session: a gaming profile in ~/.config/environment.d
+/// exports `__GL_SYNC_TO_VBLANK=1`, and honouring it brought the hidden-workspace
+/// hang back (stalls of 36 to 115 s on 2026-11-01). Set `KANSEI_NVIDIA_ENV=keep`
+/// to leave the environment alone. Must run before GTK and EGL initialise and
+/// before any thread starts, so `main` and the page window (`canvas::page_view`)
+/// call it, not the Tauri setup hook.
+///
+/// - `__NV_DISABLE_EXPLICIT_SYNC=1`: WebKitGTK's DMA-BUF renderer dies on
+///   NVIDIA's explicit-sync Wayland protocol ("Missing acquire timeline", Gdk
+///   Error 71). Turning explicit sync off keeps the GPU renderer; the software
+///   fallback (WEBKIT_DISABLE_DMABUF_RENDERER) types with visible lag.
+/// - `__GL_SYNC_TO_VBLANK=0`: with the default swap interval, eglSwapBuffers in
+///   libnvidia-egl-wayland waits for the compositor's frame callback. A window
+///   on a hidden Hyprland workspace never gets one, so any repaint (a tab
+///   printing output) blocked the GTK main thread until the workspace was
+///   shown again, 20 to 60 s in practice ("Application Not Responding").
+///   Swap interval 0 returns at once; GTK's frame clock still paces drawing.
+pub fn nvidia_workarounds() {
+    #[cfg(target_os = "linux")]
+    {
+        if !std::path::Path::new("/proc/driver/nvidia").exists() {
+            return;
+        }
+        if std::env::var_os("KANSEI_NVIDIA_ENV").is_some_and(|v| v == "keep") {
+            return;
+        }
+        for (key, value) in [
+            ("__NV_DISABLE_EXPLICIT_SYNC", "1"),
+            ("__GL_SYNC_TO_VBLANK", "0"),
+        ] {
+            // SAFETY: single-threaded at this point, nothing has read the env yet.
+            unsafe { std::env::set_var(key, value) };
+        }
+    }
+}
+
+/// The command handler for the app's own window only. Tauri has no permission
+/// check for an app's own commands, so without this any other webview could
+/// call them.
+fn main_window_only<R: Runtime>(
+    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if invoke.message.webview_ref().label() != "main" {
+            invoke.resolver.reject("not allowed from this window");
+            return true;
+        }
+        handler(invoke)
     }
 }
 
@@ -50,6 +106,7 @@ pub fn run() {
         .manage(driver::DriverState::default())
         .manage(watch::WatchState::default())
         .manage(canvas::poll::CanvasState::default())
+        .manage(canvas::pages::Pages::default())
         .register_asynchronous_uri_scheme_protocol(
             canvas::protocol::SCHEME,
             canvas::protocol::handle,
@@ -63,7 +120,7 @@ pub fn run() {
             board::startup_render();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(main_window_only(tauri::generate_handler![
             driver::driver_result,
             #[cfg(debug_assertions)]
             watchdog::debug_block_main,
@@ -130,15 +187,18 @@ pub fn run() {
             canvas::canvas_copy_image,
             canvas::canvas_copy_png,
             canvas::canvas_path,
+            canvas::canvas_open_page,
+            canvas::canvas_close_page,
             watch::watch_configure,
             watch::watch_status,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 watchdog::note("exit");
                 app.state::<pty::PtyState>().kill_all();
+                app.state::<canvas::pages::Pages>().end_all();
             }
         });
 }
@@ -148,6 +208,40 @@ mod tests {
     use super::headless;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+
+    #[tauri::command]
+    fn ping() -> &'static str {
+        "pong"
+    }
+
+    #[test]
+    fn commands_are_for_the_main_window() {
+        use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
+
+        let app = mock_builder()
+            .invoke_handler(super::main_window_only(tauri::generate_handler![ping]))
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let ask = |label: &str| {
+            let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+            let request = tauri::webview::InvokeRequest {
+                cmd: "ping".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: Default::default(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_owned(),
+            };
+            get_ipc_response(&window, request).map(|body| body.deserialize::<String>().unwrap())
+        };
+        assert_eq!(ask("main"), Ok("pong".into()));
+        for label in ["page", "main2", "Main"] {
+            assert_eq!(ask(label), Err("not allowed from this window".into()));
+        }
+    }
 
     #[test]
     fn only_a_known_first_argument_runs_headless() {
@@ -165,6 +259,7 @@ mod tests {
             &["--flag", "show"],
             &["canvas"],
             &["canvas-mcp2"],
+            &["page-view2"],
         ] {
             assert_eq!(headless(&os(app)), None, "{app:?}");
         }

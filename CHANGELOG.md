@@ -8,6 +8,9 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Changed
 
+- **Commands from the main window only** (2027-01-01). Kansei's own commands are
+  refused for any webview other than the main window's ("not allowed from this
+  window").
 - **Panels follow the files on disk** (2026-12-15). A file watcher in the
   Rust core (`notify` 9, inotify) watches what the panels read: `~/.claude`
   settings, `CLAUDE.md`, agents, skills, rules, workflows and the plugin
@@ -54,6 +57,21 @@ releases yet; everything so far is on `main` as 0.1.x.
 
 ### Added
 
+- **Canvas page cards** (2027-01-01). HTML pages open in a window of their own:
+  `kansei show report.html`, or `--kind page` with `-` for stdin, adds a card
+  with "Open page", "Close page" and "Copy source", and nothing runs before the
+  click. Claude gets a fourth tool, `page` (`mcp__kansei_canvas__page`), allowed
+  by its exact name like the others; it takes the HTML itself or a `.html` or
+  `.htm` file by the rule of `document`. The page, up to 4 MiB, runs in a helper
+  process (`kansei page-view`) with limits on memory, tasks and CPU. Its scripts
+  run, but it has no network, name lookups, storage or sound and cannot read
+  files, so everything has to be inline. A fixed bar above the page warns against
+  typing passwords into it, and the card says why a page was stopped. At most
+  four page windows are open at a time, and each closes with its card, its tab or
+  Kansei. Pages need a Wayland session, Linux 5.12 or newer, systemd 254 or newer with user scopes,
+  `bubblewrap` and `xdg-dbus-proxy`; they do not open from the AppImage yet, and
+  screen readers cannot see them. New commands `canvas_open_page` and
+  `canvas_close_page`, and the event `canvas:page`.
 - **Canvas document cards** (2027-01-01). The canvas shows markdown documents:
   `kansei show notes.md` (`.txt` too), or `--kind document` with `-` for stdin.
   Claude gets a third tool, `document` (`mcp__kansei_canvas__document`), allowed
@@ -63,8 +81,8 @@ releases yet; everything so far is on `main` as 0.1.x.
   of up to 2 MiB; raw HTML is shown as text, images are not loaded and only http
   and https links are live. One that has too many parts, is nested too deeply or
   takes more than 5 seconds to format is shown as plain text. Copy offers "Copy
-  text". HTML pages were held back: a page cannot be drawn safely inside the
-  app's own window, so they will come with a renderer in a process of its own.
+  text". HTML pages are not drawn inside the app; they open in a window of their
+  own (see "Canvas page cards").
 - **Canvas chart cards** (2027-01-01). The canvas draws charts: line, area, bar,
   scatter and pie, in the theme's colours, with a legend from two series on and
   the values under the pointer. `kansei show sales.json`, or `--kind chart` with

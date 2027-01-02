@@ -99,7 +99,11 @@ pub fn start(app: &AppHandle) {
         .spawn(move || {
             loop {
                 thread::sleep(TICK);
-                for id in app.state::<CanvasState>().changed(SystemTime::now()) {
+                let changed = app.state::<CanvasState>().changed(SystemTime::now());
+                if !changed.is_empty() {
+                    super::end_orphaned_pages(&app);
+                }
+                for id in changed {
                     super::emit_changed(&app, &id);
                 }
             }

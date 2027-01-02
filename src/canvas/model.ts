@@ -152,13 +152,18 @@ export function imageLabel(card: Pick<CanvasCard, "mime">, size: { w: number; h:
   return isSvg(card) ? "SVG" : pixelSize(size);
 }
 
+/** A page card's line: "HTML page, 3.4 KB". */
+export function pageLabel(card: Pick<CanvasCard, "bytes">): string {
+  return `HTML page, ${cardBytes(card.bytes)}`;
+}
+
 export type CopyAction = { id: "image" | "source" | "path" | "png" | "csv" | "json" | "text"; label: string };
 
 /**
  * What Copy offers for a card, the main action first. An image: the picture
  * (for an SVG its text) and its path (canvas_path). A chart: the drawing, the
- * data and the spec. A document: its text. Nothing for the kinds this build
- * does not draw.
+ * data and the spec. A document: its text. A page: its HTML. Nothing for the
+ * kinds this build does not draw.
  */
 export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction[] {
   if (card.kind === "chart") {
@@ -169,6 +174,7 @@ export function copyActions(card: Pick<CanvasCard, "kind" | "mime">): CopyAction
     ];
   }
   if (card.kind === "document") return [{ id: "text", label: "Copy text" }];
+  if (card.kind === "page") return [{ id: "source", label: "Copy source" }];
   if (card.kind !== "image") return [];
   return [isSvg(card) ? { id: "source", label: "Copy source" } : { id: "image", label: "Copy image" }, { id: "path", label: "Copy path" }];
 }
