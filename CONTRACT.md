@@ -5146,9 +5146,9 @@ Pop-out:
 - The pop-out runs the app's own page, so it is trusted code showing the
   same content the pane shows; it still gets as little as it needs. The
   invoke guard lets `main` call everything and a `canvas-*` window call
-  only a fixed list: reading one card and its text, the copy commands,
-  `canvas_media_info`, what applying the theme needs, and
-  `canvas_open_link` (http and https without a user name, opened from
+  only a fixed list: `canvas_card`, `canvas_text`, `canvas_copy_image`,
+  `canvas_copy_png`, `canvas_path`, `canvas_media_info`,
+  `canvas_media_url` and `canvas_open_link` (http and https without a user name, opened from
   Rust). Everything else is refused as before ("not allowed from this
   window"). `capabilities/canvas.json` gives `canvas-*` `core:default` and
   `core:event:default` only, so no plugin command (opener, dialog).
@@ -5172,20 +5172,41 @@ Media cards:
   a fifth tool, `media { path, title? }`, allowed by its exact name. A
   `path` follows the rule of the `document` tool with the media
   extensions. No hook.
-- The protocol gains `kcanvas://localhost/<canvasId>/<cardId>/media`, for
-  media cards only. Every request checks again that the card is a media
-  card and that `origin` is still a regular file with the right first
-  bytes. GET and HEAD, `Range: bytes=a-b` (206, `Content-Range`,
-  `Accept-Ranges: bytes`), at most 4 MiB per response, the card's audio or
-  video mime and `X-Content-Type-Options: nosniff`. The protocol still
-  never answers `text/html`. CSP: `media-src 'self' kcanvas:`.
+- Media does not go through the `kcanvas` protocol, which keeps serving
+  images only. WebKitGTK's media player refuses custom schemes outright up
+  to 2.54.4 (its source element takes `http`, `https` and `blob` only), and
+  from 2.54.5 wry can only hand it a whole buffer, so a large video would
+  sit in memory twice. Media is served by a small HTTP listener inside
+  Kansei instead:
+  - bound to `127.0.0.1` on a port the system picks, started when the first
+    media URL is asked for;
+  - `canvas_media_url(canvasId, cardId)` returns
+    `http://127.0.0.1:<port>/m/<ticket>`: a ticket is 128 random bits,
+    stands for one card, and is forgotten when the card or its canvas goes
+    and when the app exits. Nothing else is served: no listing, no other
+    path, no other file;
+  - every request: GET or HEAD only, a `Host` header of exactly
+    `127.0.0.1:<port>`, a known ticket, and again the checks that the card
+    is a media card and `origin` is still a regular file with the right
+    first bytes; anything else gets an empty 404;
+  - `Range: bytes=a-b`, `a-` and `-n` (206 with `Content-Range`; 416 when
+    it cannot be met), the whole file with its true `Content-Length`
+    otherwise, sent in pieces of 64 KiB from the open file, so nothing
+    large is held in memory; the card's audio or video mime,
+    `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+    `Accept-Ranges: bytes`, `Connection: close`;
+  - at most 8 connections at a time, 8 KiB of request head, 10 s to send
+    the head and 30 s without progress on a write.
+  CSP: `media-src 'self' http://127.0.0.1:*`. A ticket in a URL is the only
+  thing between another local program and one media file the user was
+  shown anyway.
 - Nothing of a media file is read by the webview until the user presses
   Play. The card body shows "Audio" or "Video", the file name, the size and
   a Play button (`data-canvas-play`); Play mounts `<audio controls
   autoplay>` or `<video controls autoplay>` on the `media` URL. Reason: the
   decoders run in the app's web process, so a file is decoded only when the
-  user chooses to, as with their own player. A playing element stays
-  mounted while its card is.
+  user chooses to, as with their own player. Play asks for the media URL
+  first. A playing element stays mounted while its card is.
 - `canvas_media_info(canvasId, cardId)` gives `{ exists, bytes }`; a card
   whose file is gone shows "File not found: <path>" and no Play button. A
   file the installed GStreamer cannot play shows "This file could not be
@@ -5195,9 +5216,10 @@ Media cards:
   seconds)`, `t.canvas.media(cardId)` giving `{ state, currentTime,
   duration, error }`, and `t.canvas.popout(cardId)`.
 
-To prove live: audio and video play and seek through the `media` route
-(if WebKitGTK cannot use ranges on a custom scheme, stop and decide on the
-loopback listener of the stage 1 design); a 200 MB video starts without
+To prove live: audio and video play and seek through the listener, in the
+dev instance and in a build that serves the app from `tauri://localhost`
+(a page there must be allowed to load media from `http://127.0.0.1`); a
+200 MB video starts without
 being read whole; a renamed text file is refused; a card whose file is
 deleted says so; a pop-out opens for an image, a chart, a document and a
 media card, copies work in it, a command outside the list is refused from
@@ -5206,5 +5228,7 @@ a pop-out on a hidden workspace.
 
 Known limits: media is decoded by GStreamer inside the app's web process,
 which is not sandboxed; which formats play depends on the installed
-GStreamer plugins; a media card breaks when its file is moved.
+GStreamer plugins (AAC sound and software H.264 need `gst-libav`); a media
+card breaks when its file is moved; the theme of a pop-out follows the
+main window only while that is open, which it always is.
 
