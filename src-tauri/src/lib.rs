@@ -9,6 +9,7 @@ mod mcp;
 mod mcp_health;
 mod memory;
 mod plugins;
+mod project_files;
 mod projects;
 mod pty;
 mod scratch;
@@ -138,6 +139,7 @@ pub fn run() {
             files::fs_mkdir,
             files::fs_link_check,
             files::project_root,
+            project_files::project_file_read,
             memory::memory_projects,
             memory::memory_graph,
             context::context_stack,

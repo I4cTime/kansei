@@ -33,6 +33,15 @@ export function tildify(p: string, home: string | undefined): string {
   return p.startsWith(h + "/") ? "~" + p.slice(h.length) : p;
 }
 
+/**
+ * `text` for display: control characters, line breaks and the marks that turn
+ * the direction of text around become U+FFFD, as with those a path can read as
+ * another one. The same characters `clean_title` takes out of a canvas title.
+ */
+export function printable(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "\ufffd");
+}
+
 /** lower-case, a-z0-9 and single hyphens. */
 export function slugify(s: string): string {
   return s

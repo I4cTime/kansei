@@ -178,10 +178,10 @@ export function installDriver() {
     /**
      * Terminal links: strip(pane?) is the link strip's text in a pane ("left" default, "right", or a tab key; null
      * while hidden); hover(uri, visible?, pane?) shows the strip as a pointer over that link would; leave();
-     * print(uri, text, pane?) writes an OSC 8 link into the pane's xterm display (not its pty); open(uri, { ctrl })
+     * print(uri, text, pane?) writes an OSC 8 link into the pane's xterm display (not its pty); open(uri, { ctrl, pane })
      * runs the click path and resolves to "browser" | "editor" | "manager" | "missing" | "refused" | "busy" |
-     * "error" (http, https and mailto really open the browser, a file link outside the editor's files really opens
-     * the file manager); check(path) is fs_link_check; describe / fileTarget are the pure helpers; hoverAtom.
+     * "error" (http, https and mailto really open the browser, a file link the editor sheet does not show really
+     * opens the file manager); check(path, cwd?) is fs_link_check; describe / fileTarget are the pure helpers; hoverAtom.
      */
     links: {
       hoverAtom: linkHoverAtom,
@@ -201,7 +201,8 @@ export function installDriver() {
         const key = this.paneKey(pane);
         if (!key) throw new Error("no tab in that pane");
         hoverLink(key, terminals.getEntry(key)?.term ?? null, uri, visible);
-        await new Promise((r) => setTimeout(r, 150));
+        // The check waits 150 ms for the pointer to rest, then reads the file.
+        await new Promise((r) => setTimeout(r, 400));
         return this.strip(pane);
       },
       leave: clearLinkHover,
@@ -212,7 +213,9 @@ export function installDriver() {
         term.write(`\r\n\x1b]8;;${uri}\x07${text}\x1b]8;;\x07\r\n`);
         return true;
       },
-      open: (uri: string, mods?: { ctrl?: boolean }) => openLink(uri, { ctrlKey: !!mods?.ctrl }),
+      open(uri: string, mods?: { ctrl?: boolean; pane?: string }) {
+        return openLink(this.paneKey(mods?.pane), uri, { ctrlKey: !!mods?.ctrl });
+      },
       check: files.linkCheck,
       describe: describeLink,
       fileTarget,

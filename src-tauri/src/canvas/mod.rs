@@ -41,6 +41,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::files::{app_data_dir, blocking};
 use store::CanvasCard;
+pub use store::{plain_text, read_plain_file};
 
 /// Set for every pty: the absolute path of the tab's canvas dir.
 pub const ENV: &str = "KANSEI_CANVAS";
@@ -53,6 +54,13 @@ const ORPHAN_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 // ---------------------------------------------------------------------------
 // Paths and ids
 // ---------------------------------------------------------------------------
+
+/// A part of `below`, the path of a file under its root, starts with a dot.
+pub fn has_hidden_part(below: &Path) -> bool {
+    below
+        .iter()
+        .any(|part| part.as_encoded_bytes().starts_with(b"."))
+}
 
 fn root_under(data_dir: &Path) -> PathBuf {
     data_dir.join("canvas")

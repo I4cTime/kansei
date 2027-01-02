@@ -3,6 +3,7 @@ import {
   ELLIPSIS,
   describeLink,
   fileTarget,
+  hasLongLine,
   hostMismatch,
   isTypedInput,
   linkKind,
@@ -141,13 +142,31 @@ describe("describeLink", () => {
     expect(d.target).toBe("~/.claude/CLAUDE.md:3");
     expect(stripLine(d)).toBe("~/.claude/CLAUDE.md:3 - opens in editor, Ctrl+click shows in file manager");
     expect(describeLink("file:///etc/hosts", { home, max: 80, action: "manager" }).note).toBe("shows in file manager");
+    expect(describeLink("file:///p/a.ts", { home, max: 80, action: "viewer" }).note).toBe("opens read-only, Ctrl+click shows in file manager");
     expect(describeLink("file:///etc/hosts", { home, max: 80 }).note).toBe("checking");
+  });
+  it("marks characters that would disguise a path", () => {
+    const d = describeLink("file:///p/a%E2%80%AEgnp.sh%0Ab%1b", { home, max: 80, action: "viewer" });
+    expect(d.target).toBe("/p/a\ufffdgnp.sh\ufffdb\ufffd");
+    expect(fileTarget("file:///p/a%E2%80%AEgnp.sh")!.path).toBe("/p/a\u202egnp.sh");
+    expect(describeLink("https://a.dev/\u202ex", { max: 80 }).target).toBe("https://a.dev/\ufffdx");
+    expect(describeLink("file:///p/r%C3%A9sum%C3%A9%20%E6%97%A5.md", { home, max: 80 }).target).toBe("/p/r\u00e9sum\u00e9 \u65e5.md");
   });
   it("notes refused schemes and the text mismatch", () => {
     expect(describeLink("javascript:alert(1)", { max: 80 }).note).toBe("cannot be opened");
     const d = describeLink("https://evil.example/login", { max: 80, visible: "https://github.com/login" });
     expect(d.mismatch).toBe(true);
     expect(stripLine(d)).toBe("https://evil.example/login - different from the text");
+  });
+});
+
+describe("hasLongLine", () => {
+  it("looks at each line, whatever ends it", () => {
+    const line = "a".repeat(10_000);
+    for (const end of ["", "\n", "\r\n", "\r"]) expect(hasLongLine(line + end + line.slice(end ? 0 : 10_000))).toBe(false);
+    expect(hasLongLine(`${line}a`)).toBe(true);
+    expect(hasLongLine(`x\n${line}a\ny`)).toBe(true);
+    expect(hasLongLine("")).toBe(false);
   });
 });
 

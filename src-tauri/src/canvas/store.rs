@@ -227,7 +227,8 @@ fn open_regular(path: &Path, cap: u64, flags: i32) -> io::Result<File> {
     Ok(f)
 }
 
-/// [`open_regular`] for a file inside a card, where a symlink is refused too.
+/// [`open_regular`] where a symlink at the end of the path is refused too, as
+/// for a file inside a card.
 fn open_plain(path: &Path, cap: u64) -> io::Result<File> {
     open_regular(path, cap, libc::O_NOFOLLOW)
 }
@@ -258,6 +259,11 @@ fn read_capped(r: impl Read, cap: u64) -> io::Result<Vec<u8>> {
 /// symlink is fine.
 pub fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     open_regular(path, cap, 0).and_then(|f| read_capped(f, cap))
+}
+
+/// [`read_file`] for a path without links: a link at its end is refused.
+pub fn read_plain_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    open_plain(path, cap).and_then(|f| read_capped(f, cap))
 }
 
 // ---------------------------------------------------------------------------
@@ -382,18 +388,23 @@ fn check_image(bytes: &[u8], source: Source) -> Result<(&'static str, Render), S
     Ok((mime, if auto { Render::Auto } else { Render::Ask }))
 }
 
-/// The content of a document or a page as text, without a byte order mark.
-fn check_text(kind: Kind, mut bytes: Vec<u8>) -> Result<String, String> {
+/// `bytes` as text without a byte order mark; None unless they are UTF-8
+/// without NUL bytes.
+pub fn plain_text(mut bytes: Vec<u8>) -> Option<String> {
     if bytes.starts_with(b"\xef\xbb\xbf") {
         bytes.drain(..3);
     }
     String::from_utf8(bytes)
         .ok()
         .filter(|text| !text.contains('\0'))
-        .ok_or_else(|| {
-            let kind = kind.as_str();
-            format!("not text: a {kind} has to be UTF-8 without NUL bytes")
-        })
+}
+
+/// The content of a document or a page as text.
+fn check_text(kind: Kind, bytes: Vec<u8>) -> Result<String, String> {
+    plain_text(bytes).ok_or_else(|| {
+        let kind = kind.as_str();
+        format!("not text: a {kind} has to be UTF-8 without NUL bytes")
+    })
 }
 
 /// Read the content and check it against its kind's rule.

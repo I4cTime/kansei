@@ -15,6 +15,9 @@
 //! root only `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and
 //! `PROJECTS.md` (the workspace registry Kansei generates, CONTRACT.md
 //! "Workspaces") are allowed, with the same `..` and symlink rules as `~/.claude`.
+//! `.claude/worktrees/**` is not: those are whole checkouts, not configuration.
+//! A link in that set may be read when it leads to another file of the root that
+//! is neither hidden nor named like a secret (`project_files::link_target_ok`).
 //! `workspace_scan` registers every workspace root, project and subproject.
 
 use std::collections::HashSet;
@@ -248,8 +251,15 @@ fn project_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// The part of a project below its root that Kansei may touch.
+/// Below a project's root, where Claude Code keeps the project's worktrees.
+pub const WORKTREES: &str = ".claude/worktrees";
+
+/// The part of a project below its root that Kansei may touch. Worktrees are
+/// whole checkouts, not configuration: `project_files.rs` has their rule.
 fn project_rel_ok(rel: &Path) -> bool {
+    if rel.starts_with(WORKTREES) {
+        return false;
+    }
     let mut parts = rel.components();
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(first)), None) => {
@@ -333,13 +343,15 @@ impl Roots {
 
     /// Project rule for a path reached through a project root: the resolved
     /// `target` must stay inside the canonical form of a root that `lexical`
-    /// matched. Reads may land anywhere inside that root; writes must land in
-    /// its allowed set.
+    /// matched. Writes must land in its allowed set; reads may also land on any
+    /// file there that is neither hidden nor named like a secret.
     fn project_target_ok(&self, lexical: &Path, target: &Path, access: Access) -> bool {
         self.projects.iter().any(|(root, c_root)| {
             lexical.strip_prefix(root).is_ok_and(project_rel_ok)
                 && match access {
-                    Access::Read => target.starts_with(c_root),
+                    Access::Read => target.strip_prefix(c_root).is_ok_and(|rel| {
+                        project_rel_ok(rel) || crate::project_files::link_target_ok(rel)
+                    }),
                     Access::Write => target.strip_prefix(c_root).is_ok_and(project_rel_ok),
                 }
         })
@@ -718,7 +730,8 @@ pub fn mkdir(path: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// How a `file://` link clicked in a terminal can open: in the editor sheet
-/// (`mode` "edit" or "view") or, with `mode` null, only in the file manager.
+/// (`mode` "edit", "view" or "project") or, with `mode` null, only in the file
+/// manager.
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkCheck {
@@ -798,12 +811,30 @@ pub fn link_check_with(roots: &Roots, home: &Path, path: &str) -> LinkCheck {
     }
 }
 
+/// [`link_check_with`], then for a file it leaves to the file manager the rule
+/// for a project's files: "project" when `project_file_read` shows it to a tab
+/// that runs in `cwd`.
+fn link_check_in(roots: &Roots, home: &Path, path: &str, cwd: Option<&str>) -> LinkCheck {
+    let check = link_check_with(roots, home, path);
+    let Some(cwd) = cwd.filter(|_| check.exists && check.mode.is_none()) else {
+        return check;
+    };
+    match crate::project_files::read(cwd, path) {
+        Ok(_) => LinkCheck {
+            exists: true,
+            mode: Some("project"),
+            reason: None,
+        },
+        Err(why) => LinkCheck::no(true, why),
+    }
+}
+
 #[tauri::command]
-pub async fn fs_link_check(path: String) -> Result<LinkCheck, String> {
+pub async fn fs_link_check(path: String, cwd: Option<String>) -> Result<LinkCheck, String> {
     blocking(move || {
         let home = home_dir()?;
         let roots = Roots::current()?;
-        Ok(link_check_with(&roots, &home, &path))
+        Ok(link_check_in(&roots, &home, &path, cwd.as_deref()))
     })
     .await
 }
@@ -1462,6 +1493,173 @@ mod tests {
             &format!("{h}/.claude/skills/linked/SKILL.md"),
         );
         assert_eq!(got.mode, Some("view"));
+    }
+
+    #[test]
+    fn link_check_shows_a_project_file_read_only() {
+        let (f, proj, roots) = project_fixture();
+        register_project_root(&proj);
+        fs::write(proj.join("CLAUDE.md"), "# x").unwrap();
+        let p = s(&proj);
+        let c = |path: &str, cwd: Option<&str>| link_check_in(&roots, &f.home, path, cwd);
+        let main = format!("{p}/src/main.rs");
+        assert_eq!(c(&main, Some(&p)).mode, Some("project"));
+        // Without a folder, or from a tab in another one: the file manager.
+        assert_eq!(c(&main, None).mode, None);
+        assert_eq!(
+            c(&main, Some(&s(&f.home.join(".claude")))),
+            LinkCheck::no(true, "no project folder")
+        );
+        assert_eq!(
+            c(&format!("{p}/.env"), Some(&p)),
+            LinkCheck::no(true, "hidden")
+        );
+        // A worktree is a checkout, the rest of `.claude/` is configuration.
+        // What is editable stays editable; a missing file stays missing.
+        fs::create_dir_all(proj.join(".claude/worktrees/x")).unwrap();
+        for (rel, mode) in [
+            (".claude/worktrees/x/a.rs", Some("project")),
+            (".claude/worktrees/x/CLAUDE.md", Some("project")),
+            (".claude/worktrees/x/.env", None),
+            (".claude/worktrees/x/secrets.yaml", None),
+            (".claude/settings.json", Some("edit")),
+            (".claude/agents/a.md", Some("edit")),
+            ("CLAUDE.md", Some("edit")),
+        ] {
+            fs::write(proj.join(rel), "x").unwrap();
+            assert_eq!(c(&format!("{p}/{rel}"), Some(&p)).mode, mode, "{rel}");
+        }
+        assert!(!c(&format!("{p}/nope.rs"), Some(&p)).exists);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_configuration_does_not_open_secrets() {
+        use std::os::unix::fs::symlink;
+        let (f, proj, roots) = project_fixture();
+        for dir in [
+            ".agents/skills/a",
+            ".git",
+            ".claude/skills",
+            ".claude/worktrees/x",
+            "docs",
+            "pkg/.claude/worktrees/x",
+        ] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        for file in [
+            "AGENTS.md",
+            "docs/claude.md",
+            "server.key",
+            ".git/config",
+            ".agents/notes.md",
+            ".agents/skills/a/SKILL.md",
+            ".agents/skills/a/.env",
+            ".claude/shared.md",
+            ".claude/worktrees/x/a.md",
+            "pkg/.claude/worktrees/x/.env",
+        ] {
+            fs::write(proj.join(file), "x").unwrap();
+        }
+        let ask = |at: &str, to: &str, below: &str, access| {
+            let link = proj.join(at);
+            symlink(proj.join(to), &link).unwrap();
+            let got = roots.resolve(&f.home, &s(&link.join(below)), access);
+            fs::remove_file(&link).unwrap();
+            got.is_ok()
+        };
+        for (at, to, below, read) in [
+            ("CLAUDE.md", "AGENTS.md", "", true),
+            ("CLAUDE.md", "docs/claude.md", "", true),
+            ("CLAUDE.md", "server.key", "", false),
+            (".claude/agents/notes.md", "AGENTS.md", "", true),
+            (".claude/agents/notes.md", ".env", "", false),
+            (".claude/agents/notes.md", ".git/config", "", false),
+            (".claude/agents/notes.md", ".agents/notes.md", "", false),
+            (
+                ".claude/agents/notes.md",
+                ".claude/worktrees/x/a.md",
+                "",
+                false,
+            ),
+            (
+                ".claude/agents/notes.md",
+                "pkg/.claude/worktrees/x/.env",
+                "",
+                false,
+            ),
+            (".claude/up", "", "docs/claude.md", true),
+            (".claude/up", "", ".env", false),
+            (".claude/skills/a", ".agents/skills/a", "", true),
+            (".claude/skills/a", ".agents/skills/a", "SKILL.md", true),
+            (".claude/skills/a", ".agents/skills/a", ".env", false),
+        ] {
+            assert_eq!(ask(at, to, below, Access::Read), read, "{at} -> {to}");
+            assert!(!ask(at, to, below, Access::Write), "write {at} -> {to}");
+        }
+        // Inside the configuration nothing changed.
+        for access in [Access::Read, Access::Write] {
+            assert!(ask("CLAUDE.md", ".claude/shared.md", "", access));
+        }
+
+        // The link is no way around the rule for a project's files either.
+        register_project_root(&proj);
+        symlink("../../.env", proj.join(".claude/agents/notes.md")).unwrap();
+        let path = s(&proj.join(".claude/agents/notes.md"));
+        assert_eq!(
+            link_check_in(&roots, &f.home, &path, Some(&s(&proj))),
+            LinkCheck::no(true, "hidden")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktrees_are_not_configuration() {
+        use std::os::unix::fs::symlink;
+        let (f, proj, roots) = project_fixture();
+        let tree = proj.join(".claude/worktrees/x");
+        fs::create_dir_all(tree.join(".claude")).unwrap();
+        fs::write(tree.join("a.rs"), "old").unwrap();
+        fs::write(tree.join("CLAUDE.md"), "old").unwrap();
+        symlink(tree.join("a.rs"), proj.join(".claude/agents/link.md")).unwrap();
+        symlink("worktrees", proj.join(".claude/trees")).unwrap();
+        for rel in [
+            ".claude/worktrees",
+            ".claude/worktrees/x/a.rs",
+            ".claude/worktrees/x/.claude/settings.json",
+            ".claude/agents/link.md",
+            ".claude/trees/x/a.rs",
+        ] {
+            for access in [Access::Read, Access::Write] {
+                let path = s(&proj.join(rel));
+                assert!(roots.resolve(&f.home, &path, access).is_err(), "{rel}");
+            }
+        }
+
+        // The commands, which know the project as a terminal's folder.
+        register_project_root(&proj);
+        let path = s(&tree.join("a.rs"));
+        let denied = format!("path not allowed: {path}");
+        assert_eq!(write_text(&path, "new"), Err(denied.clone()));
+        assert_eq!(read_text(&path), Err(denied));
+        assert!(write_text(&s(&proj.join(".claude/agents/link.md")), "new").is_err());
+        assert!(write_text(&s(&tree.join("new.rs")), "new").is_err());
+        assert!(delete(&path).is_err());
+        assert!(!tree.join("new.rs").exists());
+        assert_eq!(fs::read_to_string(tree.join("a.rs")).unwrap(), "old");
+        assert_eq!(
+            write_text(&s(&proj.join(".claude/agents/a.md")), "new"),
+            Ok(())
+        );
+
+        // A terminal in the worktree makes it a project with its own set.
+        let roots = roots.with_projects([tree.clone()]);
+        let ok = |rel: &str| {
+            let path = s(&tree.join(rel));
+            roots.resolve(&f.home, &path, Access::Write).is_ok()
+        };
+        assert!(ok("CLAUDE.md") && ok(".claude/settings.json"));
+        assert!(!ok("a.rs"));
     }
 
     #[test]

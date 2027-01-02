@@ -171,7 +171,7 @@ function ensureEntry(key: string): Entry {
     // not http(s) before it reaches us; openLink decides what may open.
     // hover / leave drive the link target strip (CONTRACT.md "Terminal links").
     linkHandler: {
-      activate: (ev, uri) => void openLink(uri, ev),
+      activate: (ev, uri) => void openLink(key, uri, ev),
       hover: (ev, uri, range) => hoverLink(key, term, uri, rangeText(term, range), ev),
       leave: () => leaveLink(key),
       allowNonHttpProtocols: true,
@@ -182,7 +182,7 @@ function ensureEntry(key: string): Entry {
   const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT });
   term.loadAddon(search);
   term.loadAddon(
-    new WebLinksAddon((ev, uri) => void openLink(uri, ev), {
+    new WebLinksAddon((ev, uri) => void openLink(key, uri, ev), {
       hover: (ev, uri) => hoverLink(key, term, uri, null, ev),
       leave: () => leaveLink(key),
     }),
