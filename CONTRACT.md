@@ -5124,3 +5124,87 @@ selection made in a page (expected: nothing of the page is pasted); a
 `<select>` opened near the top against the
 fixed bar; dragging a link out of the page; the "not responding" bar and
 "Stop page".
+
+### Pop-out and media cards (design, 2027-01-01; kansei#54, kansei#55)
+
+The last two canvas stages, built together. Where this section and the
+stage 1 design above disagree ("Pop-out", the `media` kind, the protocol's
+`media` route), this section holds.
+
+Pop-out:
+
+- `canvas_popout(canvasId, cardId)` (main window only) opens a second Tauri
+  window, label `canvas-<n>`, 900 x 700, title "<card title> - Kansei", on
+  `index.html?popout=<canvasId>/<cardId>`. A card that is already popped out
+  gets its window focused, not a second one. At most 6 pop-out windows
+  ("Close a pop-out window first: 6 are open").
+- `src/main.tsx` checks the query before anything else and renders only
+  `PopoutCard`: the card's body as in the expanded view, its title and its
+  copy actions. No tabs, no ptys, no watchers, no panels, and it never
+  writes `tabs.json` or `prefs.json`. The theme is applied at load and
+  follows the theme event. A deleted card shows "This card was deleted".
+- The pop-out runs the app's own page, so it is trusted code showing the
+  same content the pane shows; it still gets as little as it needs. The
+  invoke guard lets `main` call everything and a `canvas-*` window call
+  only a fixed list: reading one card and its text, the copy commands,
+  `canvas_media_info`, what applying the theme needs, and
+  `canvas_open_link` (http and https without a user name, opened from
+  Rust). Everything else is refused as before ("not allowed from this
+  window"). `capabilities/canvas.json` gives `canvas-*` `core:default` and
+  `core:event:default` only, so no plugin command (opener, dialog).
+- A page card has no Tauri pop-out: its Pop out button is "Open page".
+- When the main window closes, every pop-out window is closed with it and
+  the app exits as before. A pop-out never keeps the app alive.
+- No `kcanvas` URL becomes a top-level document, as before.
+
+Media cards:
+
+- `media`: no `asset`; the card points at `origin`, stored as the resolved
+  path of an existing regular file. The extension decides the type: audio
+  `mp3 wav ogg oga opus flac m4a aac`, video `mp4 m4v webm mkv mov`. The
+  file's first bytes must also be a container that goes with the extension
+  (ID3 or an MPEG audio frame, RIFF/WAVE, OggS, fLaC, ADTS, an ISO `ftyp`
+  box, EBML); anything else is refused ("this is not an audio or video file
+  the canvas plays"). `card.json` has `media: "audio" | "video"`, the mime
+  from the extension, and `bytes` at the time it was added. Files are not
+  copied: videos are large and live in project folders.
+- Producers: `kansei show clip.mp4` (by extension; `--kind media` too), and
+  a fifth tool, `media { path, title? }`, allowed by its exact name. A
+  `path` follows the rule of the `document` tool with the media
+  extensions. No hook.
+- The protocol gains `kcanvas://localhost/<canvasId>/<cardId>/media`, for
+  media cards only. Every request checks again that the card is a media
+  card and that `origin` is still a regular file with the right first
+  bytes. GET and HEAD, `Range: bytes=a-b` (206, `Content-Range`,
+  `Accept-Ranges: bytes`), at most 4 MiB per response, the card's audio or
+  video mime and `X-Content-Type-Options: nosniff`. The protocol still
+  never answers `text/html`. CSP: `media-src 'self' kcanvas:`.
+- Nothing of a media file is read by the webview until the user presses
+  Play. The card body shows "Audio" or "Video", the file name, the size and
+  a Play button (`data-canvas-play`); Play mounts `<audio controls
+  autoplay>` or `<video controls autoplay>` on the `media` URL. Reason: the
+  decoders run in the app's web process, so a file is decoded only when the
+  user chooses to, as with their own player. A playing element stays
+  mounted while its card is.
+- `canvas_media_info(canvasId, cardId)` gives `{ exists, bytes }`; a card
+  whose file is gone shows "File not found: <path>" and no Play button. A
+  file the installed GStreamer cannot play shows "This file could not be
+  played".
+- Copy: "Copy path".
+- Dev driver: `t.canvas.play(cardId, { muted })`, `t.canvas.seek(cardId,
+  seconds)`, `t.canvas.media(cardId)` giving `{ state, currentTime,
+  duration, error }`, and `t.canvas.popout(cardId)`.
+
+To prove live: audio and video play and seek through the `media` route
+(if WebKitGTK cannot use ranges on a custom scheme, stop and decide on the
+loopback listener of the stage 1 design); a 200 MB video starts without
+being read whole; a renamed text file is refused; a card whose file is
+deleted says so; a pop-out opens for an image, a chart, a document and a
+media card, copies work in it, a command outside the list is refused from
+it, it closes with the main window, and the watchdog log stays quiet with
+a pop-out on a hidden workspace.
+
+Known limits: media is decoded by GStreamer inside the app's web process,
+which is not sandboxed; which formats play depends on the installed
+GStreamer plugins; a media card breaks when its file is moved.
+
