@@ -405,7 +405,8 @@ was stopped: it used too much memory". At most four page windows can be open, an
 each closes when its card is deleted, its tab closes or Kansei exits. A page can
 imitate another program inside its own area, so a bar above it, which the page
 cannot draw over, always says "Page made by a tool. Do not type passwords here,
-and check anything you copy from it."
+and check anything you copy from it." A page window never holds the
+middle-click selection, so copy from a page with Ctrl+C.
 
 Pages need Linux with Wayland and the rest of what
 [Requirements](#requirements) lists for them; when something is missing, the
