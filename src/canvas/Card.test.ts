@@ -7,8 +7,7 @@ import type { CanvasCard } from "./model";
 import type { PageState } from "./state";
 
 const docs = vi.hoisted(() => ({ known: null as unknown, asked: [] as string[] }));
-vi.mock("../app/store", () => ({ toastError: () => {} }));
-vi.mock("../lib/ipc", () => ({ canvas: { url: (_c: string, id: string) => (docs.asked.push(id), "kcanvas://x") } }));
+vi.mock("../lib/popoutIpc", () => ({ cardIpc: { url: (_c: string, id: string) => (docs.asked.push(id), "kcanvas://x") } }));
 vi.mock("./state", async () => ({ pagesAtom: (await import("jotai")).atom({}) }));
 vi.mock("./cardState", async () => ({
   approvedAtom: (await import("jotai")).atom({}),

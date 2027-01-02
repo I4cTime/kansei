@@ -28,6 +28,7 @@ vi.mock("../lib/ipc", () => ({
     onChanged: async (cb: (id: string) => void) => ((rust.changed = cb), () => {}),
   },
 }));
+vi.mock("../lib/popoutIpc", async () => ({ cardIpc: (await import("../lib/ipc")).canvas }));
 vi.mock("./chart/export", async (original) => ({ ...(await original<object>()), svgToPngBase64: async (svg: string) => `png of ${svg}` }));
 vi.mock("./document/format", () => ({ formatMarkdown: async (text: string) => (rust.formatted.push(text), { plain: "it takes too long to format" }) }));
 vi.mock("../app/terminals", () => ({ focusTerminal: (key: string) => rust.focused.push(key) }));

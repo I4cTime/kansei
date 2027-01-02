@@ -104,6 +104,12 @@ fn guarded<R: Runtime>(
     }
 }
 
+/// The app's config, capabilities and page. A function of its own so a test can
+/// ask the real capabilities.
+fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     files::migrate_legacy_dirs();
@@ -206,12 +212,14 @@ pub fn run() {
             canvas::canvas_media_url,
             canvas::canvas_open_link,
             canvas::canvas_popout,
+            canvas::canvas_popout_feed,
+            canvas::canvas_popout_theme,
             canvas::canvas_open_page,
             canvas::canvas_close_page,
             watch::watch_configure,
             watch::watch_status,
         ]))
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while building tauri application")
         .run(|app, event| match event {
             RunEvent::WindowEvent { label, event, .. } => {
@@ -275,6 +283,7 @@ mod tests {
                 "canvas_copy_image",
                 "canvas_copy_png",
                 "canvas_open_link",
+                "canvas_popout_feed",
             ]
         );
         let unlisted = [
@@ -291,6 +300,7 @@ mod tests {
             "canvas_watch",
             "canvas_open_page",
             "canvas_popout",
+            "canvas_popout_theme",
             "canvas_cards",
             "Canvas_card",
             "",
@@ -329,14 +339,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pop_out_gets_events_and_no_plugin() {
+    fn a_pop_out_gets_no_permission_at_all() {
         let file: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/canvas.json")).unwrap();
         assert_eq!(file["windows"], serde_json::json!(["canvas-*"]));
-        assert_eq!(
-            file["permissions"],
-            serde_json::json!(["core:default", "core:event:default"])
-        );
+        assert_eq!(file["permissions"], serde_json::json!([]));
     }
 
     #[test]

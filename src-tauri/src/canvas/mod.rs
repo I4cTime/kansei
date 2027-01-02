@@ -43,7 +43,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
 use crate::files::{app_data_dir, blocking};
 use store::CanvasCard;
@@ -296,15 +297,17 @@ struct ChangedEvent<'a> {
     canvas_id: &'a str,
 }
 
-/// Tell the webview that a canvas gained or lost cards.
-fn emit_changed(app: &AppHandle, canvas_id: &str) {
+/// Tell the main window, and the pop-outs of the canvas, that it gained or lost
+/// cards.
+fn emit_changed<R: Runtime>(app: &AppHandle<R>, canvas_id: &str) {
     // Emit fails only while the app shuts down; nobody is left to tell.
     let _ = app.emit("canvas:changed", ChangedEvent { canvas_id });
+    app.state::<popout::Popouts>().changed(canvas_id);
 }
 
-/// Close the page windows and forget the media URLs whose card is gone, whoever removed it: a command, or
-/// another process that made room for a new card. A pop-out stays and says that
-/// its card was deleted; it goes with its canvas.
+/// Close the page windows and forget the media URLs whose card is gone, whoever
+/// removed it: a command, or another process that made room for a new card. A
+/// pop-out stays and says that its card was deleted; it goes with its canvas.
 fn end_orphans(app: &AppHandle) {
     let Ok(root) = root() else { return };
     app.state::<pages::Pages>()
@@ -361,8 +364,13 @@ pub async fn canvas_list(canvas_id: String) -> Result<Vec<CanvasCard>, String> {
 
 /// One card, for a window that shows nothing else.
 #[tauri::command]
-pub async fn canvas_card(canvas_id: String, card_id: String) -> Result<CanvasCard, String> {
+pub async fn canvas_card<R: Runtime>(
+    window: WebviewWindow<R>,
+    canvas_id: String,
+    card_id: String,
+) -> Result<CanvasCard, String> {
     blocking(move || {
+        popout::check_card(&window, &canvas_id, &card_id)?;
         let (card, _) = store::get(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
         Ok(card)
     })
@@ -370,8 +378,16 @@ pub async fn canvas_card(canvas_id: String, card_id: String) -> Result<CanvasCar
 }
 
 #[tauri::command]
-pub async fn canvas_text(canvas_id: String, card_id: String) -> Result<String, String> {
-    blocking(move || store::text(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
+pub async fn canvas_text<R: Runtime>(
+    window: WebviewWindow<R>,
+    canvas_id: String,
+    card_id: String,
+) -> Result<String, String> {
+    blocking(move || {
+        popout::check_card(&window, &canvas_id, &card_id)?;
+        store::text(&canvas_dir(&root()?, &canvas_id)?, &card_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -421,8 +437,13 @@ pub async fn canvas_gc(app: AppHandle, keep: Vec<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn canvas_copy_image(canvas_id: String, card_id: String) -> Result<(), String> {
+pub async fn canvas_copy_image<R: Runtime>(
+    window: WebviewWindow<R>,
+    canvas_id: String,
+    card_id: String,
+) -> Result<(), String> {
     blocking(move || {
+        popout::check_card(&window, &canvas_id, &card_id)?;
         let (mime, asset) = store::open_image(&canvas_dir(&root()?, &canvas_id)?, &card_id)?;
         clipboard::copy_file(&mime, asset)
     })
@@ -431,12 +452,14 @@ pub async fn canvas_copy_image(canvas_id: String, card_id: String) -> Result<(),
 
 /// Copy a chart card as the picture the webview made of it.
 #[tauri::command]
-pub async fn canvas_copy_png(
+pub async fn canvas_copy_png<R: Runtime>(
+    window: WebviewWindow<R>,
     canvas_id: String,
     card_id: String,
     png_base64: String,
 ) -> Result<(), String> {
     blocking(move || {
+        popout::check_card(&window, &canvas_id, &card_id)?;
         let canvas = canvas_dir(&root()?, &canvas_id)?;
         let png = clipboard::decode_png(&png_base64)?;
         clipboard::copy_file("image/png", store::chart_png(&canvas, &card_id, &png)?)
@@ -445,28 +468,43 @@ pub async fn canvas_copy_png(
 }
 
 #[tauri::command]
-pub async fn canvas_path(canvas_id: String, card_id: String) -> Result<String, String> {
-    blocking(move || store::path(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
-}
-
-/// Whether the file of a media card is still there, and its size now.
-#[tauri::command]
-pub async fn canvas_media_info(
-    canvas_id: String,
-    card_id: String,
-) -> Result<store::MediaInfo, String> {
-    blocking(move || store::media_info(&canvas_dir(&root()?, &canvas_id)?, &card_id)).await
-}
-
-/// The URL that plays a media card, on a listener of the app's own.
-#[tauri::command]
-pub async fn canvas_media_url(
-    app: AppHandle,
+pub async fn canvas_path<R: Runtime>(
+    window: WebviewWindow<R>,
     canvas_id: String,
     card_id: String,
 ) -> Result<String, String> {
     blocking(move || {
-        app.state::<media_server::MediaServer>()
+        popout::check_card(&window, &canvas_id, &card_id)?;
+        store::path(&canvas_dir(&root()?, &canvas_id)?, &card_id)
+    })
+    .await
+}
+
+/// Whether the file of a media card is still there, and its size now.
+#[tauri::command]
+pub async fn canvas_media_info<R: Runtime>(
+    window: WebviewWindow<R>,
+    canvas_id: String,
+    card_id: String,
+) -> Result<store::MediaInfo, String> {
+    blocking(move || {
+        popout::check_card(&window, &canvas_id, &card_id)?;
+        store::media_info(&canvas_dir(&root()?, &canvas_id)?, &card_id)
+    })
+    .await
+}
+
+/// The URL that plays a media card, on a listener of the app's own.
+#[tauri::command]
+pub async fn canvas_media_url<R: Runtime>(
+    window: WebviewWindow<R>,
+    canvas_id: String,
+    card_id: String,
+) -> Result<String, String> {
+    blocking(move || {
+        popout::check_card(&window, &canvas_id, &card_id)?;
+        window
+            .state::<media_server::MediaServer>()
             .url(&root()?, &canvas_id, &card_id)
     })
     .await
@@ -474,8 +512,30 @@ pub async fn canvas_media_url(
 
 /// Open a link of a document in the browser.
 #[tauri::command]
-pub async fn canvas_open_link(url: String) -> Result<(), String> {
-    blocking(move || popout::open_link(&url)).await
+pub async fn canvas_open_link<R: Runtime>(
+    window: WebviewWindow<R>,
+    url: String,
+) -> Result<(), String> {
+    blocking(move || popout::open_link(&window, &url)).await
+}
+
+/// How a pop-out hears of the theme and of changes of its canvas: it may not
+/// listen to events. Returns at once; the page waits for the first theme.
+#[tauri::command]
+pub async fn canvas_popout_feed<R: Runtime>(
+    window: WebviewWindow<R>,
+    on_event: Channel<popout::PopoutEvent>,
+) -> Result<(), String> {
+    popout::subscribe(&window, on_event)
+}
+
+/// The theme the main window applied, for the pop-outs.
+#[tauri::command]
+pub async fn canvas_popout_theme(
+    popouts: State<'_, popout::Popouts>,
+    theme: serde_json::Value,
+) -> Result<(), String> {
+    popouts.set_theme(theme)
 }
 
 /// Show a card in a second window of the app, or bring the one it has to the

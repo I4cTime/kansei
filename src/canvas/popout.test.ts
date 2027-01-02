@@ -1,11 +1,22 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanvasCard } from "./model";
 import { parsePopout } from "./popout";
 
-vi.mock("../lib/ipc", () => ({ canvas: { url: () => "kcanvas://localhost/c/1/asset" } }));
+const rust = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][] }));
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: () => "kcanvas://localhost/",
+  invoke: async (command: string, args: Record<string, unknown>) => void rust.calls.push([command, args]),
+  Channel: class {
+    onmessage: ((m: unknown) => void) | null = null;
+  },
+}));
 const { nextLoaded, PopoutCard, PopoutView } = await import("./PopoutCard");
+const { onCardChanged, startFeed } = await import("./popoutFeed");
+const { cardIpc, POPOUT_COMMANDS } = await import("../lib/popoutIpc");
+const { readTheme } = await import("../app/theme/dom");
+const { PRESETS } = await import("../app/theme/presets");
 
 const ID = "0000000000001-0000000a";
 
@@ -94,15 +105,101 @@ function loads(...entries: string[]): { own: string[]; packages: string[] } {
   return { own: [...own].sort(), packages: [...packages].sort() };
 }
 
+describe("the feed of a pop-out window", () => {
+  const html = { set: {} as Record<string, string>, style: { setProperty: (k: string, v: string) => void (html.set[k] = v), removeProperty: (k: string) => void delete html.set[k] }, setAttribute: (k: string, v: string) => void (html.set[k] = v), removeAttribute: (k: string) => void delete html.set[k] };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", { documentElement: html });
+    html.set = {};
+    rust.calls.length = 0;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const start = () => {
+    const ready = vi.fn();
+    void startFeed().then(ready);
+    expect(rust.calls.map((c) => c[0])).toEqual(["canvas_popout_feed"]);
+    const send = (rust.calls[0][1].onEvent as { onmessage: (m: unknown) => void }).onmessage;
+    return { ready, send };
+  };
+  const night = { source: "preset", name: PRESETS[0].name, palette: PRESETS[0].palette, effects: { glow: true } };
+
+  it("paints each theme, and is ready with the first one", async () => {
+    const { ready, send } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ready).not.toHaveBeenCalled();
+    send({ kind: "theme", theme: night });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ready).toHaveBeenCalled();
+    expect(html.set).toMatchObject({ "--bg": PRESETS[0].palette.background, "data-theme": "dark", "data-fx-glow": "" });
+    send({ kind: "theme", theme: { source: "light", name: "Light", palette: null, effects: {} } });
+    expect(html.set).toEqual({ "data-theme": "light" });
+  });
+
+  it("ignores what is no theme, and is ready without one", async () => {
+    const { ready, send } = start();
+    for (const theme of [null, "dark", {}, { ...night, source: "x" }, { ...night, palette: undefined }, { ...night, palette: { ...night.palette, background: "url(http://a.b)" } }]) send({ kind: "theme", theme });
+    send({ kind: "later" });
+    expect(html.set).toEqual({});
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ready).toHaveBeenCalled();
+  });
+
+  it("lets only known tokens, colours and effects through", () => {
+    const t = readTheme({ ...night, palette: { ...night.palette, muted: "red;--x:1", "--evil": "#000000" }, effects: { glow: "yes", square: true, evil: true } });
+    expect(t?.effects).toEqual({ square: true });
+    expect(Object.keys(t!.palette!).sort()).toEqual(Object.keys(night.palette).sort());
+    for (const [k, v] of Object.entries(t!.palette!)) expect(v, k).toMatch(k === "mode" ? /^dark$/ : /^#[0-9a-f]{6}$/);
+    expect(readTheme(night)).toEqual(night);
+  });
+
+  it("tells the card about a change, and once when the feed has begun", async () => {
+    const read = vi.fn();
+    const stop = onCardChanged(read);
+    const { send } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    send({ kind: "changed" });
+    expect(read).toHaveBeenCalledTimes(2);
+    stop();
+    send({ kind: "changed" });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("what a pop-out window may ask of Rust", () => {
+  const graph = loads("canvas/PopoutCard.tsx", "canvas/popoutFeed.ts", "canvas/popout.ts", "canvas/document/markdown.worker.ts");
+
+  it("is nine commands, each of them used", async () => {
+    rust.calls.length = 0;
+    for (const f of Object.values(cardIpc)) await (f as (...a: unknown[]) => unknown)("a", "b", "c");
+    const nine = ["canvas_card", "canvas_copy_image", "canvas_copy_png", "canvas_media_info", "canvas_media_url", "canvas_open_link", "canvas_path", "canvas_popout_feed", "canvas_text"];
+    expect([...POPOUT_COMMANDS].sort()).toEqual(nine);
+    expect(rust.calls.map((c) => c[0]).sort()).toEqual(nine);
+  });
+
+  it("goes through lib/popoutIpc.ts only, with no events, windows or plugins", () => {
+    expect(graph.packages.filter((p) => p.startsWith("@tauri-apps"))).toEqual(["@tauri-apps/api/core"]);
+    expect(graph.own.filter((f) => /@tauri-apps|__TAURI|\binvoke\b/.test(sources[f]))).toEqual(["lib/popoutIpc.ts"]);
+    // One call, and its command is one of the list by type.
+    expect(sources["lib/popoutIpc.ts"].match(/\binvoke\s*[<(]/g)).toHaveLength(1);
+    expect(graph.own).not.toContain("lib/ipc.ts");
+    // The scan does see them in the app's own window.
+    expect(loads("app/App.tsx").packages).toEqual(expect.arrayContaining(["@tauri-apps/api/event", "@tauri-apps/plugin-opener"]));
+  });
+});
+
 describe("what a pop-out window loads", () => {
   it("is the card's code only: no tabs, prefs, terminals, panels' stores or plugins", () => {
-    const { own, packages } = loads("canvas/PopoutCard.tsx", "canvas/popoutTheme.ts");
+    const { own, packages } = loads("canvas/PopoutCard.tsx", "canvas/popoutFeed.ts");
     expect(own).toMatchInlineSnapshot(`
       [
         "app/ToastHost.tsx",
-        "app/store.ts",
         "app/theme/dom.ts",
         "app/theme/palette.ts",
+        "app/toasts.ts",
         "app/ui.tsx",
         "canvas/PopoutCard.tsx",
         "canvas/cardParts.tsx",
@@ -123,9 +220,9 @@ describe("what a pop-out window loads", () => {
         "canvas/document/format.ts",
         "canvas/document/markdown.ts",
         "canvas/model.ts",
-        "canvas/popoutTheme.ts",
-        "lib/ipc.ts",
+        "canvas/popoutFeed.ts",
         "lib/overlay.ts",
+        "lib/popoutIpc.ts",
         "panels/shared/format.ts",
         "panels/shared/paths.ts",
       ]
@@ -133,7 +230,6 @@ describe("what a pop-out window loads", () => {
     expect(packages).toMatchInlineSnapshot(`
       [
         "@tauri-apps/api/core",
-        "@tauri-apps/api/event",
         "jotai",
         "lucide-react",
         "react",

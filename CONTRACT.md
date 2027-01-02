@@ -5163,6 +5163,9 @@ Pop-out:
   - `canvas_open_link` takes http and https without a user name, at most
     2000 characters, opened from Rust; from a pop-out at most one a second
     ("Wait a moment before opening another link").
+  - The `kcanvas` protocol follows the same rule: `main` gets every
+    card, a `canvas-*` window its own card, any other window nothing (the
+    same 404 as a card that does not exist).
   - A pop-out window cannot leave the app's page: every navigation to
     another origin is refused.
   - `canvas_popout_feed(onEvent)` is how Rust talks to a pop-out, over a
@@ -5173,7 +5176,8 @@ Pop-out:
     first.
   - `canvas_popout_theme(theme)` (main only) is how the main window hands
     Rust the theme it applied, at start and on every change; Rust keeps
-    the last one (at most 64 KiB) for new pop-outs. There are no theme
+    the last one (under 6 KiB, so a feed message is always sent inline)
+    for new pop-outs. There are no theme
     events.
 - A page card has no Tauri pop-out: its Pop out button is "Open page".
 - When the main window closes, every pop-out window is closed with it and

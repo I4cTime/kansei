@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CanvasCard } from "../model";
 
 const asked = vi.hoisted(() => [] as string[]);
-vi.mock("../../lib/ipc", () => ({ canvas: { url: () => void asked.push("url"), mediaUrl: async () => void asked.push("mediaUrl"), mediaInfo: async () => void asked.push("mediaInfo") } }));
+vi.mock("../../lib/popoutIpc", () => ({ cardIpc: { url: () => void asked.push("url"), mediaUrl: async () => void asked.push("mediaUrl"), mediaInfo: async () => void asked.push("mediaInfo") } }));
 const { MediaBody, MediaCard } = await import("./MediaCard");
 
 const video = { id: "1", kind: "media", title: "", mime: "video/mp4", media: "video", bytes: 2048, origin: "/v/a clip.mp4" } as CanvasCard;

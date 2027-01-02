@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { FileMusic, FileVideo } from "lucide-react";
 import { basename } from "../../panels/shared/paths";
 import { Button } from "../../app/ui";
-import { canvas, type MediaInfo } from "../../lib/ipc";
+import { cardIpc, type MediaInfo } from "../../lib/popoutIpc";
 import { IMAGE_MAX_SHARE, cardBytes, cardTitle, isAudio, type CanvasCard } from "../model";
 
 /** Where each card was last, in seconds, so Play goes on there after the element was gone (expanding, another tab). */
@@ -34,7 +34,7 @@ export function MediaCard({ card, canvasId, expanded, covered = false, listHeigh
   // Asked again after an error: the file may be gone since.
   useEffect(() => {
     let gone = false;
-    canvas.mediaInfo(canvasId, card.id).then(
+    cardIpc.mediaInfo(canvasId, card.id).then(
       (i) => gone || setInfo(i),
       (e) => gone || setInfo({ failed: e instanceof Error ? e.message : String(e) }),
     );
@@ -47,7 +47,7 @@ export function MediaCard({ card, canvasId, expanded, covered = false, listHeigh
     setError(null);
     setAsking(true);
     try {
-      setSrc(await canvas.mediaUrl(canvasId, card.id));
+      setSrc(await cardIpc.mediaUrl(canvasId, card.id));
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
       setError({ text, detail: text });

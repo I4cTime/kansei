@@ -2,8 +2,8 @@
 // pop-out window (PopoutCard.tsx). That window has no tabs and no prefs, so
 // neither may be imported here; the pane's own state is in state.ts.
 import { atom } from "jotai";
-import { canvas } from "../lib/ipc";
-import { store, toastError, toastInfo } from "../app/store";
+import { cardIpc } from "../lib/popoutIpc";
+import { store, toastError, toastInfo } from "../app/toasts";
 import { chartToCsv, chartToJson, svgToPngBase64 } from "./chart/export";
 import { parseChartText, type ChartSpec, type ParseResult } from "./chart/spec";
 import { createDocuments } from "./document/cache";
@@ -21,7 +21,7 @@ export function approveCard(cardId: string) {
 /** A card's stored text, or why it could not be read; never rejects. */
 export async function loadText(canvasId: string, cardId: string): Promise<{ text: string } | { error: string }> {
   try {
-    return { text: await canvas.text(canvasId, cardId) };
+    return { text: await cardIpc.text(canvasId, cardId) };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
@@ -33,7 +33,7 @@ export const { get: loadDocument, peek: peekDocument, forget: forgetDocument } =
 
 /** A chart card's spec, read and validated; rejects when the card cannot be read. */
 export async function loadChart(canvasId: string, cardId: string): Promise<ParseResult> {
-  return parseChartText(await canvas.text(canvasId, cardId));
+  return parseChartText(await cardIpc.text(canvasId, cardId));
 }
 
 async function chartSpec(canvasId: string, cardId: string): Promise<ChartSpec> {
@@ -48,19 +48,19 @@ async function copyChartPng(canvasId: string, cardId: string): Promise<void> {
     document.querySelector<SVGSVGElement>(`[data-canvas-expanded="${cardId}"] svg[data-chart]`) ??
     document.querySelector<SVGSVGElement>(`[data-canvas-card="${cardId}"] svg[data-chart]`);
   if (!svg) throw new Error("The chart is not drawn, so there is no image to copy");
-  await canvas.copyPng(canvasId, cardId, await svgToPngBase64(svg));
+  await cardIpc.copyPng(canvasId, cardId, await svgToPngBase64(svg));
 }
 
 /** Run a copy action of a card (its first one by default) and say so. False, with a toast, when it failed. */
 export async function copyCard(card: CanvasCard, canvasId: string, action: CopyAction["id"] | undefined = copyActions(card)[0]?.id): Promise<boolean> {
   if (!action || !copyActions(card).some((a) => a.id === action)) return false;
   try {
-    if (action === "image") await canvas.copyImage(canvasId, card.id);
+    if (action === "image") await cardIpc.copyImage(canvasId, card.id);
     else if (action === "png") await copyChartPng(canvasId, card.id);
     else if (action === "csv") await navigator.clipboard.writeText(chartToCsv(await chartSpec(canvasId, card.id)));
     else if (action === "json") await navigator.clipboard.writeText(chartToJson(await chartSpec(canvasId, card.id)));
-    else if (action === "source" || action === "text") await navigator.clipboard.writeText(await canvas.text(canvasId, card.id));
-    else await navigator.clipboard.writeText(await canvas.path(canvasId, card.id));
+    else if (action === "source" || action === "text") await navigator.clipboard.writeText(await cardIpc.text(canvasId, card.id));
+    else await navigator.clipboard.writeText(await cardIpc.path(canvasId, card.id));
     toastInfo("Copied");
     return true;
   } catch (e) {

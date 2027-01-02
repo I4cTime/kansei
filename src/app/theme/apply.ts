@@ -5,7 +5,7 @@
 //   - applies now, then again whenever prefs.theme / effects / claudeTheme change
 //   - fetches the Omarchy theme and follows the "theme:omarchy" event (omarchyAtom),
 //     re-applying while the source is "omarchy"
-//   - tells pop-out windows the applied theme, on request and after every change
+//   - hands Rust the applied theme for the pop-out windows, now and after every change
 //   - bumps themeTickAtom on OS colour-scheme changes (the "system" source)
 //
 // Sources:
@@ -25,7 +25,7 @@
 //
 // activeThemeAtom: { source, name, palette, effects } for the Settings swatches.
 import { atom } from "jotai";
-import { files, theme as themeIpc, type OmarchyTheme } from "../../lib/ipc";
+import { canvas, files, theme as themeIpc, type OmarchyTheme } from "../../lib/ipc";
 import { prefsAtom, savePrefs, type Prefs } from "../prefs";
 import { getPaths, joinPath, store, toastError, toastInfo } from "../store";
 import { themeTickAtom } from "../terminalTheme";
@@ -200,9 +200,8 @@ export function startTheme() {
     })
     .catch((e) => toastError(e, "Could not watch the Omarchy theme"));
 
-  const share = () => void themeIpc.sendApplied(store.get(activeThemeAtom)).catch((e) => console.warn("theme:applied failed", e));
-  store.sub(activeThemeAtom, share);
-  themeIpc.onAsked(share).catch((e) => console.warn("no theme for pop-out windows", e));
+  // Every applyNow sets the atom. A pop-out without it has the built-in theme, which is no reason for a toast.
+  store.sub(activeThemeAtom, () => void canvas.popoutTheme(store.get(activeThemeAtom)).catch(() => {}));
 
   const mq = window.matchMedia("(prefers-color-scheme: light)");
   mq.addEventListener("change", bumpTheme);

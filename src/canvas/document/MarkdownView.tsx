@@ -4,13 +4,13 @@
 // in the browser. Images are never loaded.
 import { memo, type ReactNode } from "react";
 import Markdown, { type Components, type Options } from "react-markdown";
-import { toastError } from "../../app/store";
-import { canvas } from "../../lib/ipc";
+import { toastError } from "../../app/toasts";
+import { cardIpc } from "../../lib/popoutIpc";
 import { imageText, webLink, type MdNode } from "./markdown";
 
 function open(url: string) {
   // By Rust, not the opener plugin: a pop-out window may not use plugins.
-  canvas.openLink(url).catch((e) => toastError(e, "Could not open the browser"));
+  cardIpc.openLink(url).catch((e) => toastError(e, "Could not open the browser"));
 }
 
 function Link({ href, children }: { href?: string; children?: ReactNode }) {

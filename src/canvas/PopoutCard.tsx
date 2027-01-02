@@ -1,10 +1,11 @@
 // A card in a window of its own (CONTRACT.md "Canvas", Pop-out): a slim header
 // and the body as in the expanded view. The whole content of that window, which
-// may call only a few commands: nothing imported here may reach the tabs, the
-// prefs or the terminals, so never state.ts.
+// has no Tauri permissions and may call only a few commands (lib/popoutIpc.ts):
+// nothing imported here may reach lib/ipc.ts, the tabs, the prefs or the
+// terminals, so never state.ts.
 import { useEffect, useState } from "react";
 import { ToastHost } from "../app/ToastHost";
-import { canvas } from "../lib/ipc";
+import { cardIpc } from "../lib/popoutIpc";
 import { CardIcon, CopyButton } from "./cardParts";
 import { ChartCard } from "./cards/ChartCard";
 import { DocumentCard } from "./cards/DocumentCard";
@@ -12,6 +13,7 @@ import { ImageCard } from "./cards/ImageCard";
 import { MediaCard } from "./cards/MediaCard";
 import { cardTitle, type CanvasCard } from "./model";
 import type { PopoutTarget } from "./popout";
+import { onCardChanged } from "./popoutFeed";
 
 /** canvas_card's error for a card that is gone. */
 const DELETED = "This card was deleted";
@@ -32,16 +34,15 @@ export function PopoutCard({ target }: { target: PopoutTarget | "invalid" }) {
     if (!canvasId || !cardId) return;
     let gone = false;
     const load = () =>
-      canvas.card(canvasId, cardId).then(
+      cardIpc.card(canvasId, cardId).then(
         (c) => gone || setCard((had) => nextLoaded(had, c)),
         (e) => gone || setCard((had) => nextLoaded(had, { failed: e instanceof Error ? e.message : String(e) })),
       );
-    // Listen first, so a deletion in between is not missed.
-    const stop = canvas.onChanged((id) => id === canvasId && void load());
-    stop.catch((e) => console.warn("no canvas changes", e)).then(load);
+    const stop = onCardChanged(() => void load());
+    void load();
     return () => {
       gone = true;
-      stop.then((off) => off(), () => {});
+      stop();
     };
   }, [canvasId, cardId]);
 
