@@ -27,7 +27,7 @@
         "img-src": "'self' data: blob: kcanvas:",
         "media-src": "'self' http://127.0.0.1:*",
         "font-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost ws://localhost:1420 http://localhost:1420",
+        "connect-src": "'self' ipc: http://ipc.localhost",
         "worker-src": "'self' blob:",
         "object-src": "'none'",
         "base-uri": "'self'",

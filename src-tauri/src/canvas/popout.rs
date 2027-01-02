@@ -63,22 +63,15 @@ pub enum PopoutEvent {
     Changed,
 }
 
+type Feed = Channel<PopoutEvent>;
+
 struct Popout {
     canvas: String,
     card: String,
     label: String,
     /// None until its page has subscribed.
-    feed: Option<Channel<PopoutEvent>>,
+    feed: Option<Feed>,
     last_link: Option<Instant>,
-}
-
-impl Popout {
-    fn send(&self, event: &PopoutEvent) {
-        if let Some(feed) = &self.feed {
-            // Fails only for a window that is going away.
-            let _ = feed.send(event.clone());
-        }
-    }
 }
 
 #[derive(Default)]
@@ -96,7 +89,14 @@ struct Inner {
 
 /// The pop-out windows of the running app.
 #[derive(Default)]
-pub struct Popouts(Mutex<Inner>);
+pub struct Popouts {
+    inner: Mutex<Inner>,
+    /// Held while messages are chosen and sent, so every window gets them in
+    /// one order. Always taken before `inner`, which is free again by the time
+    /// of the send: a send can wait for the main thread, and the main thread
+    /// takes `inner` in [`on_window_event`]. So never take this one there.
+    sending: Mutex<()>,
+}
 
 /// What [`Popouts::claim`] found.
 #[derive(Debug, PartialEq, Eq)]
@@ -109,7 +109,20 @@ enum Claim {
 
 impl Popouts {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Send what `choose` takes out of the state, in the order of the calls.
+    fn send<T>(&self, choose: impl FnOnce(&mut Inner) -> (Vec<Feed>, Option<PopoutEvent>, T)) -> T {
+        let _turn = self.sending.lock().unwrap_or_else(|p| p.into_inner());
+        let (feeds, event, rest) = choose(&mut self.lock());
+        if let Some(event) = event {
+            for feed in feeds {
+                // Fails only for a window that is going away.
+                let _ = feed.send(event.clone());
+            }
+        }
+        rest
     }
 
     /// Take a label for the card before its window is made, so two calls at
@@ -186,18 +199,17 @@ impl Popouts {
         Ok(())
     }
 
-    // The three below send under the lock: a send only queues a script for the
-    // window, and every window must get two themes in the order they were set.
-
-    fn subscribe(&self, label: &str, feed: Channel<PopoutEvent>) -> Result<(), String> {
-        let mut inner = self.lock();
-        let Inner { open, theme, .. } = &mut *inner;
-        let popout = find(open, label)?;
-        popout.feed = Some(feed);
-        if let Some(theme) = theme {
-            popout.send(theme);
-        }
-        Ok(())
+    fn subscribe(&self, label: &str, feed: Feed) -> Result<(), String> {
+        // The channel this one replaces, or this one when it is refused, is
+        // dropped out here: that runs a script in the window too.
+        let replaced = self.send(|inner| match find(&mut inner.open, label) {
+            Ok(popout) => {
+                let old = popout.feed.replace(feed.clone());
+                (vec![feed.clone()], inner.theme.clone(), Ok(old))
+            }
+            Err(e) => (Vec::new(), None, Err(e)),
+        });
+        replaced.map(drop)
     }
 
     /// Keep the theme for later pop-outs and send it to the open ones.
@@ -207,19 +219,21 @@ impl Popouts {
         if message.len() >= MAX_THEME_MESSAGE {
             return Err("theme too large".into());
         }
-        let mut inner = self.lock();
-        for popout in &inner.open {
-            popout.send(&event);
-        }
-        inner.theme = Some(event);
+        self.send(|inner| {
+            inner.theme = Some(event.clone());
+            let feeds = inner.open.iter().filter_map(|p| p.feed.clone());
+            (feeds.collect(), Some(event), ())
+        });
         Ok(())
     }
 
     /// Tell the pop-outs of a canvas that it changed.
     pub fn changed(&self, canvas: &str) {
-        for popout in self.lock().open.iter().filter(|p| p.canvas == canvas) {
-            popout.send(&PopoutEvent::Changed);
-        }
+        self.send(|inner| {
+            let of_canvas = inner.open.iter().filter(|p| p.canvas == canvas);
+            let feeds = of_canvas.filter_map(|p| p.feed.clone());
+            (feeds.collect(), Some(PopoutEvent::Changed), ())
+        });
     }
 }
 
@@ -268,13 +282,16 @@ fn app_url(config: &Config) -> Option<Url> {
     dev.or_else(|| Url::parse("tauri://localhost").ok())
 }
 
-/// Whether a pop-out may go to `to`: only to the app's own page, whatever the
-/// path. Compared by hand, as the `Url::origin` of a `tauri:` address equals
-/// nothing, not even itself.
+/// Whether a pop-out may go to `to`: only to the address it was opened with,
+/// so it can reload. The fragment may differ. The same page without the query,
+/// or with another, would be the whole app or another card.
 fn may_navigate(own: &Url, to: &Url) -> bool {
-    own.scheme() == to.scheme()
-        && own.host_str() == to.host_str()
-        && own.port_or_known_default() == to.port_or_known_default()
+    let whole = |url: &Url| {
+        let mut url = url.clone();
+        url.set_fragment(None);
+        url
+    };
+    whole(own) == whole(to)
 }
 
 /// Show a card in a window of its own, or bring the one it has to the front.
@@ -288,7 +305,11 @@ pub fn open<R: Runtime>(
     if card.kind == Kind::Page {
         return Err("a page opens in a window of its own: use Open page".into());
     }
-    let own = app_url(app.config()).ok_or("the app has no address")?;
+    // The ids have no character that means something in a URL.
+    let url = format!("index.html?popout={canvas_id}%2F{card_id}");
+    let own = app_url(app.config())
+        .and_then(|app| app.join(&url).ok())
+        .ok_or("the app has no address")?;
     let popouts = app.state::<Popouts>();
     let label = match popouts.claim(canvas_id, card_id)? {
         Claim::New(label) => label,
@@ -302,8 +323,6 @@ pub fn open<R: Runtime>(
             });
         }
     };
-    // The ids have no character that means something in a URL.
-    let url = format!("index.html?popout={canvas_id}%2F{card_id}");
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title(format!(
             "{} - Kansei",
@@ -577,6 +596,83 @@ mod tests {
         }
     }
 
+    /// A send may wait for the main thread, which takes the same lock when a
+    /// window goes. So may the end of a channel.
+    #[test]
+    fn nothing_is_sent_or_dropped_under_the_lock() {
+        struct Probe(Arc<Popouts>, Arc<Mutex<Vec<bool>>>);
+        impl Probe {
+            fn look(&self) {
+                let free = self.0.inner.try_lock().is_ok();
+                self.1.lock().unwrap().push(free);
+            }
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.look();
+            }
+        }
+        let popouts = Arc::new(Popouts::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let feed = || {
+            let probe = Probe(popouts.clone(), seen.clone());
+            Channel::new(move |_| {
+                probe.look();
+                Ok(())
+            })
+        };
+        popouts.claim("a", CARD).unwrap();
+        popouts.subscribe("canvas-1", feed()).unwrap();
+        popouts.set_theme(json!(1)).unwrap();
+        popouts.changed("a");
+        // The stored theme is sent, then the first channel ends.
+        popouts.subscribe("canvas-1", feed()).unwrap();
+        // One that is refused ends at once, the last one with its window.
+        assert!(popouts.subscribe("canvas-9", feed()).is_err());
+        popouts.forget("canvas-1");
+        assert_eq!(*seen.lock().unwrap(), [true; 6]);
+    }
+
+    #[test]
+    fn every_window_gets_the_themes_in_one_order() {
+        let popouts = Popouts::default();
+        popouts.claim("a", CARD).unwrap();
+        popouts.claim("b", CARD).unwrap();
+        let (first, all) = feed();
+        popouts.subscribe("canvas-1", first).unwrap();
+        popouts.set_theme(json!("start")).unwrap();
+        // The second window subscribes again and again meanwhile.
+        let late = std::thread::scope(|s| {
+            for thread in 0..4 {
+                let popouts = &popouts;
+                s.spawn(move || {
+                    for n in 0..100 {
+                        popouts.set_theme(json!([thread, n])).unwrap();
+                    }
+                });
+            }
+            let again = || {
+                let (channel, heard) = feed();
+                popouts.subscribe("canvas-2", channel).unwrap();
+                heard
+            };
+            (0..50).map(|_| again()).collect::<Vec<_>>()
+        });
+        let all = drain(&all);
+        assert_eq!(all.len(), 401);
+        for heard in &late {
+            // Each heard one stretch of what the first window heard, from the
+            // theme of that moment on.
+            let heard = drain(heard);
+            let from = all.iter().position(|t| *t == heard[0]).unwrap();
+            assert_eq!(heard, all[from..from + heard.len()]);
+        }
+        // The one that stayed ended on the theme that was kept.
+        let (last, heard) = feed();
+        popouts.subscribe("canvas-2", last).unwrap();
+        assert_eq!(drain(&heard), all[400..]);
+    }
+
     #[test]
     fn the_largest_theme_still_goes_inline() {
         let popouts = Popouts::default();
@@ -684,15 +780,30 @@ mod tests {
     #[test]
     fn a_pop_out_stays_on_the_apps_page() {
         let url = |s: &str| Url::parse(s).unwrap();
-        let build = url("tauri://localhost");
-        let dev = url("http://localhost:1420");
-        for to in ["", "/", "/index.html?popout=a%2Fb", "/other/path#x"] {
-            assert!(may_navigate(&build, &url(&format!("{build}{to}"))), "{to}");
-            assert!(
-                may_navigate(&dev, &url(&format!("http://localhost:1420{to}"))),
-                "{to}"
-            );
-        }
+        const OWN: &str = "/index.html?popout=a%2Fb";
+        let [build, dev] = ["tauri://localhost", "http://localhost:1420"].map(|app| {
+            let own = url(&format!("{app}{OWN}"));
+            let may = |to: &str| may_navigate(&own, &url(&format!("{app}{to}")));
+            assert!(may(OWN));
+            assert!(may(&format!("{OWN}#part")));
+            for to in [
+                "",
+                "/",
+                "/#part",
+                "/index.html",
+                "/index.html?",
+                "/index.html#?popout=a%2Fb",
+                "/index.html?popout=a%2Fc",
+                "/index.html?popout=a%2Fb&x=1",
+                "/?popout=a%2Fb",
+                "/other.html?popout=a%2Fb",
+            ] {
+                assert!(!may(to), "{app}{to}");
+            }
+            // One that has a fragment already may drop it.
+            assert!(may_navigate(&url(&format!("{own}#part")), &own));
+            own
+        });
         for to in [
             "https://example.com",
             "https://localhost:1420",
@@ -710,8 +821,12 @@ mod tests {
             "blob:http://localhost:1420/0a1b",
             "about:blank",
         ] {
-            assert!(!may_navigate(&build, &url(to)), "{to}");
-            assert!(!may_navigate(&dev, &url(to)), "{to}");
+            // Also when it has the path and the query.
+            for to in [to.to_owned(), format!("{to}{OWN}")] {
+                let to = url(&to);
+                assert!(!may_navigate(&build, &to), "{to}");
+                assert!(!may_navigate(&dev, &to), "{to}");
+            }
         }
         assert!(!may_navigate(&build, &dev) && !may_navigate(&dev, &build));
     }
@@ -745,9 +860,11 @@ mod tests {
         let main = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        // The address Tauri gave the window is the one it may stay on.
-        let own = app_url(app.config()).unwrap();
-        assert!(may_navigate(&own, &popout.url().unwrap()));
+        // `open` works out the address the window may stay on by itself: it must
+        // be the one Tauri gave it, or the page would never load.
+        let page = format!("index.html?popout=tab-1%2F{}", card.id);
+        let own = app_url(app.config()).unwrap().join(&page).unwrap();
+        assert_eq!(popout.url().unwrap(), own);
 
         let listen = json!({ "event": "pty:data", "target": { "kind": "Any" }, "handler": 3 });
         for (cmd, args) in [

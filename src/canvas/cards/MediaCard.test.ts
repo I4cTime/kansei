@@ -1,4 +1,4 @@
-import { createElement, type ComponentProps } from "react";
+import { createElement, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CanvasCard } from "../model";
@@ -12,7 +12,7 @@ const audio = { ...video, mime: "audio/mpeg", media: "audio", origin: "/v/song.m
 const draw = (more: Partial<ComponentProps<typeof MediaBody>> = {}) => {
   asked.length = 0;
   return renderToStaticMarkup(
-    createElement(MediaBody, { card: video, expanded: false, listHeight: 500, info: { exists: true, bytes: 1024 }, src: null, asking: false, error: null, onPlay: () => {}, onError: () => {}, ...more }),
+    createElement(MediaBody, { card: video, expanded: false, listHeight: 500, info: { exists: true, bytes: 1024 }, src: null, asking: false, error: null, onPlay: () => {}, onCheck: () => {}, onError: () => {}, ...more }),
   );
 };
 const words = (out: string) => out.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -43,14 +43,30 @@ describe("MediaBody", () => {
     expect(words(draw({ info: { failed: "no root" } }))).toContain("no root Play");
   });
 
-  it("names a file that is gone and offers no Play", () => {
+  it("names a file that is gone and offers to look again, but no Play", () => {
     for (const error of [null, { text: "the file of this card is gone", detail: "x" }]) {
       const out = draw({ info: { exists: false, bytes: 0 }, error });
       expect(out).toContain('data-canvas-media="missing"');
       expect(words(out)).toContain("File not found: /v/a clip.mp4");
-      expect(out).not.toContain("<button");
+      expect(out).not.toContain("data-canvas-play");
+      expect(out.match(/<button/g)).toHaveLength(1);
+      expect(out).toMatch(/data-canvas-media-check="true"[^>]*>Check again</);
       noPlayer(out);
     }
+  });
+
+  it("goes back to Play when Check again finds the file", () => {
+    let info = { exists: false, bytes: 0 };
+    const props = () => ({ card: video, expanded: false, listHeight: 500, info, src: null, asking: false, error: null, onPlay: () => {}, onCheck: () => void (info = { exists: true, bytes: 1024 }), onError: () => {} });
+    /** The click handler of the element with a data attribute. */
+    const click = (node: ReactNode, name: string): (() => void) | undefined => {
+      if (Array.isArray(node)) return node.map((n) => click(n, name)).find(Boolean);
+      if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+      return name in node.props ? (node.props.onClick as () => void) : click(node.props.children as ReactNode, name);
+    };
+    click(MediaBody(props()), "data-canvas-media-check")!();
+    expect(words(draw(props()))).toBe("Video, 1.0 KB a clip.mp4 Play");
+    expect(click(MediaBody(props()), "data-canvas-media-check")).toBeUndefined();
   });
 
   it("plays from the address Rust gave, as video or audio", () => {

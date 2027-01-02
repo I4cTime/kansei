@@ -29,9 +29,11 @@ export function MediaCard({ card, canvasId, expanded, covered = false, listHeigh
   const [src, setSrc] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<MediaError | null>(null);
+  /** Grows to ask Rust about the file again. */
+  const [asks, setAsks] = useState(0);
   const body = useRef<HTMLDivElement>(null);
 
-  // Asked again after an error: the file may be gone since.
+  // Asked again after an error, as the file may be gone since, and when the list shows again after an expanded card.
   useEffect(() => {
     let gone = false;
     cardIpc.mediaInfo(canvasId, card.id).then(
@@ -41,7 +43,20 @@ export function MediaCard({ card, canvasId, expanded, covered = false, listHeigh
     return () => {
       gone = true;
     };
-  }, [canvasId, card.id, error]);
+  }, [canvasId, card.id, error, covered, asks]);
+
+  const check = () => {
+    setError(null);
+    setAsks((n) => n + 1);
+  };
+
+  // Someone who comes back to the window may have put the file back.
+  const missing = isMissing(info);
+  useEffect(() => {
+    if (!missing) return;
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [missing]);
 
   const play = async () => {
     setError(null);
@@ -82,6 +97,7 @@ export function MediaCard({ card, canvasId, expanded, covered = false, listHeigh
         asking={asking}
         error={error}
         onPlay={() => void play()}
+        onCheck={check}
         onError={(detail) => {
           positions.delete(card.id);
           setSrc(null);
@@ -102,11 +118,15 @@ type MediaBodyProps = Omit<MediaCardProps, "covered" | "canvasId"> & {
   asking: boolean;
   error: MediaError | null;
   onPlay: () => void;
+  /** Look for a missing file again. */
+  onCheck: () => void;
   onError: (detail: string) => void;
 };
 
+const isMissing = (info: MediaBodyProps["info"]) => !!info && "exists" in info && !info.exists;
+
 /** What a media card shows for its state. */
-export function MediaBody({ card, expanded, listHeight, info, src, asking, error, onPlay, onError }: MediaBodyProps) {
+export function MediaBody({ card, expanded, listHeight, info, src, asking, error, onPlay, onCheck, onError }: MediaBodyProps) {
   const audio = isAudio(card);
   if (src) {
     const media = {
@@ -144,7 +164,7 @@ export function MediaBody({ card, expanded, listHeight, info, src, asking, error
   }
 
   const Icon = audio ? FileMusic : FileVideo;
-  const missing = !!info && "exists" in info && !info.exists;
+  const missing = isMissing(info);
   const bytes = info && "exists" in info && info.exists ? info.bytes : card.bytes;
   const state = missing ? "missing" : error !== null ? "error" : "idle";
   return (
@@ -154,7 +174,12 @@ export function MediaBody({ card, expanded, listHeight, info, src, asking, error
         {audio ? "Audio" : "Video"}, {cardBytes(bytes)}
       </div>
       {missing ? (
-        <div className="max-w-[420px] [overflow-wrap:anywhere]">File not found: {card.origin}</div>
+        <>
+          <div className="max-w-[420px] [overflow-wrap:anywhere]">File not found: {card.origin}</div>
+          <Button size="sm" className="border border-border text-fg" onClick={onCheck} data-canvas-media-check>
+            Check again
+          </Button>
+        </>
       ) : (
         <>
           <div className="max-w-full truncate text-fg" title={card.origin ?? undefined}>

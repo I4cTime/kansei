@@ -346,6 +346,36 @@ mod tests {
         assert_eq!(file["permissions"], serde_json::json!([]));
     }
 
+    /// The dev server is for `devCsp`: in a built app its address is whatever
+    /// else listens on that port.
+    #[test]
+    fn a_built_app_may_not_reach_the_dev_server() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = file["app"]["security"]["csp"].as_object().unwrap();
+        let mut local = Vec::new();
+        for (directive, sources) in csp {
+            for source in sources.as_str().unwrap().split(' ') {
+                if ["localhost", "127.0.0.1", "[::1]"]
+                    .iter()
+                    .any(|host| source.contains(host))
+                {
+                    local.push((directive.as_str(), source));
+                }
+            }
+        }
+        local.sort();
+        assert_eq!(
+            local,
+            [
+                // The name Tauri's IPC has where `ipc:` is no scheme.
+                ("connect-src", "http://ipc.localhost"),
+                // The listener that plays media cards.
+                ("media-src", "http://127.0.0.1:*"),
+            ]
+        );
+    }
+
     #[test]
     fn only_a_known_first_argument_runs_headless() {
         let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();

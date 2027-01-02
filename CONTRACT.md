@@ -5166,8 +5166,10 @@ Pop-out:
   - The `kcanvas` protocol follows the same rule: `main` gets every
     card, a `canvas-*` window its own card, any other window nothing (the
     same 404 as a card that does not exist).
-  - A pop-out window cannot leave the app's page: every navigation to
-    another origin is refused.
+  - A pop-out window cannot leave its page: a navigation is allowed only
+    to the window's own address (origin, path and query; the fragment may
+    differ), so a reload works and neither another site nor the full app
+    loads in it.
   - `canvas_popout_feed(onEvent)` is how Rust talks to a pop-out, over a
     Tauri channel, which needs no permission: `{ kind: "theme", theme }`
     at once when a theme is known and again when it changes, and
@@ -5236,7 +5238,8 @@ Media cards:
   user chooses to, as with their own player. Play asks for the media URL
   first. A playing element stays mounted while its card is.
 - `canvas_media_info(canvasId, cardId)` gives `{ exists, bytes }`; a card
-  whose file is gone shows "File not found: <path>" and no Play button. A
+  whose file is gone shows "File not found: <path>" and "Check again" in place of Play (it
+  asks again; so does the window regaining focus). A
   file the installed GStreamer cannot play shows "This file could not be
   played".
 - Copy: "Copy path".

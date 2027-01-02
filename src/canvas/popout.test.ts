@@ -89,8 +89,8 @@ function loads(...entries: string[]): { own: string[]; packages: string[] } {
   const visit = (file: string) => {
     if (own.has(file)) return;
     own.add(file);
-    for (const m of sources[file].matchAll(/^(?:import|export)\s+(?!type\b)(?:[^"';]*?\sfrom\s+)?"([^"]+)"|\bimport\("([^"]+)"\)/gm)) {
-      const name = m[1] ?? m[2];
+    for (const m of sources[file].matchAll(/^(?:import|export)\s+(?!type\b)(?:[^"';]*?\sfrom\s+)?(["'])([^"']+)\1|\bimport\(\s*(["'])([^"']+)\3\s*\)/gm)) {
+      const name = m[2] ?? m[4];
       if (!name.startsWith(".")) {
         packages.add(name);
         continue;
@@ -169,6 +169,15 @@ describe("the feed of a pop-out window", () => {
   });
 });
 
+/** Code in a file that loads other code in a way `loads` cannot follow. */
+function hiddenLoads(text: string): string[] {
+  const rest = text.replace('new Worker(new URL("./markdown.worker.ts", import.meta.url)', "");
+  return [/\bimport\s*\((?!\s*(["'])[^"'\n]+\1\s*\))/g, /\bimport\.meta\.glob/g, /\bnew\s+(?:\w+\s*\.\s*)*(?:Shared)?Worker\b/g].flatMap((r) => rest.match(r) ?? []);
+}
+
+// The barrier is Rust: the empty permission list and the invoke guard for
+// `canvas-*` windows. These tests only keep the page honest, so that it never
+// comes to need more; script that runs in a pop-out is not bound by them.
 describe("what a pop-out window may ask of Rust", () => {
   const graph = loads("canvas/PopoutCard.tsx", "canvas/popoutFeed.ts", "canvas/popout.ts", "canvas/document/markdown.worker.ts");
 
@@ -186,8 +195,16 @@ describe("what a pop-out window may ask of Rust", () => {
     // One call, and its command is one of the list by type.
     expect(sources["lib/popoutIpc.ts"].match(/\binvoke\s*[<(]/g)).toHaveLength(1);
     expect(graph.own).not.toContain("lib/ipc.ts");
+    for (const f of graph.own) expect(hiddenLoads(sources[f]), f).toEqual([]);
     // The scan does see them in the app's own window.
     expect(loads("app/App.tsx").packages).toEqual(expect.arrayContaining(["@tauri-apps/api/event", "@tauri-apps/plugin-opener"]));
+  });
+});
+
+describe("hiddenLoads", () => {
+  it("finds what the walk over the imports cannot follow", () => {
+    for (const ok of ['import("./a")', "import('./a')", 'import( "./a" )', 'import { a } from "./a"', 'new Worker(new URL("./markdown.worker.ts", import.meta.url), {})']) expect(hiddenLoads(ok), ok).toEqual([]);
+    for (const bad of ["import(name)", "import(`./a`)", 'import("./" + name)', 'import.meta.glob("./*")', "new Worker(url)", 'new Worker(new URL("./other.ts", import.meta.url))', "new SharedWorker(url)", "new window.Worker(url)"]) expect(hiddenLoads(bad), bad).toHaveLength(1);
   });
 });
 

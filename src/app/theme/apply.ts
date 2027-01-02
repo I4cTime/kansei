@@ -30,6 +30,7 @@ import { prefsAtom, savePrefs, type Prefs } from "../prefs";
 import { getPaths, joinPath, store, toastError, toastInfo } from "../store";
 import { themeTickAtom } from "../terminalTheme";
 import { paintTheme, type ActiveTheme, type ThemeSource } from "./dom";
+import { sendLatest } from "./latest";
 import { claudeThemeFromPalette, parsePalette, prettyName, type Palette } from "./palette";
 import { findPreset } from "./presets";
 
@@ -201,7 +202,10 @@ export function startTheme() {
     .catch((e) => toastError(e, "Could not watch the Omarchy theme"));
 
   // Every applyNow sets the atom. A pop-out without it has the built-in theme, which is no reason for a toast.
-  store.sub(activeThemeAtom, () => void canvas.popoutTheme(store.get(activeThemeAtom)).catch(() => {}));
+  store.sub(
+    activeThemeAtom,
+    sendLatest(() => store.get(activeThemeAtom), canvas.popoutTheme),
+  );
 
   const mq = window.matchMedia("(prefers-color-scheme: light)");
   mq.addEventListener("change", bumpTheme);
